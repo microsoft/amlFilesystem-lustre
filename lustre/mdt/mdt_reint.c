@@ -816,7 +816,7 @@ static int mdt_create(struct mdt_thread_info *info, struct mdt_lock_handle *lhc)
 
 		lhc = &info->mti_lh[MDT_LH_CHILD];
 		rc = mdt_object_stripes_lock(info, parent, child, lhc, einfo,
-					     MDS_INODELOCK_UPDATE, LCK_PW);
+					     MDS_INODELOCK_UPDATE, LCK_TXN);
 		if (rc)
 			GOTO(put_child, rc);
 
@@ -2834,7 +2834,7 @@ lock_parent:
 			mdt_rename_source_unlock(info, sobj, lhs, lhl, 1);
 
 		rc = mdt_object_stripes_lock(info, tpobj, tobj, lht, einfo,
-					     MDS_INODELOCK_UPDATE, LCK_PW);
+					     MDS_INODELOCK_UPDATE, LCK_TXN);
 		if (rc)
 			GOTO(put_target, rc);
 

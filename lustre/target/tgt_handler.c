@@ -1494,7 +1494,7 @@ int tgt_blocking_ast(struct ldlm_lock *lock, struct ldlm_lock_desc *desc,
 	}
 
 	if (flag == LDLM_CB_CANCELING &&
-	    (lock->l_granted_mode & (LCK_EX | LCK_PW | LCK_GROUP)) &&
+	    (lock->l_granted_mode & (LCK_EX | LCK_PW | LCK_GROUP | LCK_TXN)) &&
 	    (tgt->lut_sync_lock_cancel == SYNC_LOCK_CANCEL_ALWAYS ||
 	     (tgt->lut_sync_lock_cancel == SYNC_LOCK_CANCEL_BLOCKING &&
 	      (lock->l_flags & LDLM_FL_CBPENDING))) &&

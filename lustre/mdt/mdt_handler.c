@@ -4910,7 +4910,8 @@ static void mdt_save_lock(struct mdt_thread_info *info, struct lustre_handle *h,
 	if (lustre_handle_is_used(h)) {
 		bool has_trans = tsi && tsi->tsi_has_trans;
 
-		if (decref || !has_trans || !(mode & (LCK_PW | LCK_EX))) {
+		if (decref || !has_trans ||
+		    !(mode & (LCK_PW | LCK_EX | LCK_TXN))) {
 			mdt_fid_unlock(h, mode);
 		} else {
 			struct mdt_device *mdt = info->mti_mdt;
@@ -4986,7 +4987,7 @@ static void mdt_save_remote_lock(struct mdt_thread_info *info,
 		     (MDS_INODELOCK_XATTR | MDS_INODELOCK_UPDATE)))
 			mo_invalidate(info->mti_env, mdt_object_child(o));
 
-		if (decref || !req || !(mode & (LCK_PW | LCK_EX)) ||
+		if (decref || !req || !(mode & (LCK_PW | LCK_EX | LCK_TXN)) ||
 		    !tgt_ses_info(info->mti_env)->tsi_has_trans) {
 			ldlm_lock_decref_and_cancel(h, mode);
 			ldlm_lock_put(lock);

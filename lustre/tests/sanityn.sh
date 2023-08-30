@@ -1590,6 +1590,11 @@ test_33c() {
 			"$LFS mkdir -i 1 $DIR/$tdir/remote.1" \
 			"$LFS mkdir -i 2 $DIR/$tdir/remote.2"
 	fi
+	if (( MDS1_VERSION >= $(version_code 2.15.57.130) )); then
+		test_33_run "create striped dir and stat it" \
+			"$LFS mkdir -c $MDSCOUNT $DIR/$tdir/striped.2" \
+			"stat $DIR2/$tdir/striped.2"
+	fi
 	test_33_run "create local dir after remote dir creation transaction commit" \
 		"$LFS mkdir -i 1 $DIR/$tdir/remote.3; \
 		 do_facet mds2 $LCTL set_param -n osd*.*MDT0001.force_sync 1;
