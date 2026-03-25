@@ -6,6 +6,7 @@ lsrc         = ec_base.c ec_base_aliases.c
 EXTRA_DIST   = GFNI_VENDORED.md
 
 libec_a_CPPFLAGS = -I . $(EC_GFNI_CFLAGS)
+libec_a_CFLAGS = -fPIC
 
 noinst_LIBRARIES = libec.a
 libec_a_SOURCES = $(lsrc)

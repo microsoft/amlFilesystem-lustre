@@ -1,0 +1,222 @@
+.TH EC_PERF_BENCH 8 2026-10-15 Lustre "Lustre Configuration Utilities"
+.SH NAME
+ec_perf_bench \- benchmark erasure code parity computation
+.SH SYNOPSIS
+.SY ec_perf_bench
+.RB [ -a "] [" -h ]
+.RB [ --cpus
+.IR CPULIST " |"
+.B --core-type
+.BR big | little ]
+.RB [ --rt ]
+.RB [ --error-on
+.IR MBPS ]
+.RB [ -i
+.IR INTERVAL ]
+.RB [ -k
+.IR DSTRIPES ]
+.RB [ -p
+.IR PSTRIPES ]
+.RB [ --ec
+.IR DSTRIPES + PSTRIPES ]
+.RB [ -r
+.IR RUNTIME ]
+.RB [ -s
+.IR STRIPESIZE ]
+.RB [ -t
+.IR THREADS ]
+.YS
+.SH DESCRIPTION
+.B ec_perf_bench
+measures how fast the Lustre erasure code library computes parity stripes
+on the local CPU, without any file system I/O.
+Each thread repeatedly encodes
+.I DSTRIPES
+data stripes into
+.I PSTRIPES
+parity stripes for
+.I RUNTIME
+seconds.
+Recovering lost stripes is the same computation with a different matrix,
+so it is not measured separately.
+.PP
+The tool first prints the EC implementation the library will use, the CPU
+model, speed and online logical CPU count, which accelerated
+instruction sets the CPU supports, and, on a hybrid CPU, how many CPUs
+and physical cores of each core type the process may run on.
+A core is big or little as
+.I /sys/devices/cpu_core
+and
+.I /sys/devices/cpu_atom
+list them (Intel P- and E-cores), or else by
+.I cpu_capacity
+(Arm big.LITTLE).
+When an accelerated implementation is selected, it also prints a rough
+estimate of its peak GF(2^8) multiply rate per core, which is an upper bound
+and not comparable with the measured throughput.
+It then prints the throughput of each thread every
+.I INTERVAL
+seconds, and at the end the average throughput of each thread and the
+aggregate across all threads, with the time each was measured over.
+Throughput counts the source (data stripe) bytes processed per second.
+The average of each thread names the CPU it ran on at its start and at
+its end, with the core type on a hybrid CPU, as a thread that is not
+pinned may move between CPUs.
+Each thread records when each of its encode calls ends, and every rate is
+taken between such call ends, so it is exact however large the stripes
+are; an interval in which a thread completes no call prints
+.B -
+for it, and its next figure covers both intervals.
+The aggregate is the sum of the average throughputs of the threads, each
+measured over its own run, so threads that start at slightly different
+times do not change it; when the threads ran together for noticeably
+less time than they ran, a note gives that time.
+The tool links its own copy of the library, so the numbers show what
+that copy achieves, not necessarily what the kernel client or
+.B liblustreapi
+achieve.
+Per-thread figures are in MB/s (10^6 bytes), and the aggregate is in
+GB/s (10^9 bytes).
+.PP
+By default the stripes are small enough for the data of each encode
+call to stay in the level 1 data cache.
+This is deliberate: the tool measures the EC computation itself, so
+that it can compare implementations and catch regressions in them, and
+not the speed of the caches, memory or storage.
+The figures are therefore higher than what a client achieves when it
+encodes file data, which also has to come from and go to memory; use
+.B -s
+with a larger stripe size to include that.
+.SH OPTIONS
+.TP
+.BR -a ", " --affinity
+Pin each thread to a CPU from the process's allowed affinity mask: one CPU
+on each physical core first, big cores before little ones, and then their
+SMT siblings, cycling through them when there are more threads than CPUs.
+.B --cpus
+and
+.B --core-type
+pin the threads themselves and take precedence over it.
+.TP
+.BR --core-type \ \fBbig\fR|\fBlittle
+Pin each thread to a CPU of its own of that core type, one on each
+physical core first and then their SMT siblings, and fail if there are
+more threads than such CPUs.
+On a CPU with one core type, every core is big.
+.TP
+.BR --cpus \ \fICPULIST
+Pin thread
+.I i
+to the
+.IR i th
+CPU of
+.I CPULIST
+(for example
+.BR 0-3,8 ),
+cycling through it when there are more threads.
+It cannot be used with
+.BR --core-type .
+.TP
+.BR --error-on \ \fIMBPS
+Exit with
+.B ERANGE
+if the average throughput of any thread is below
+.I MBPS
+MB/s (10^6 bytes per second), naming each such thread and its CPU, so
+that a test can fail on a slow CPU.
+.TP
+.B --rt
+Run each thread
+.B SCHED_FIFO
+at the lowest real-time priority, so that other tasks cannot preempt it
+on its CPU, and return it to
+.B SCHED_OTHER
+when it ends.
+A real-time thread that never sleeps keeps its CPU from every other
+task, so the threads may use at most half of the CPUs they may run on:
+those of the
+.BR --core-type ,
+those in
+.IR CPULIST ,
+or all the CPUs the process may use.
+It needs
+.B CAP_SYS_NICE
+or a large enough
+.BR RLIMIT_RTPRIO ,
+and fails before the run without it.
+In a virtual machine the hypervisor can still take the CPU away.
+.TP
+.BR -h ", " --help
+Display a brief help message.
+.TP
+.BR -i ", " --interval \ \fIINTERVAL
+Seconds between the throughput lines, which may be fractional
+(default 1).
+.TP
+.BR -k ", " --dstripes \ \fIDSTRIPES
+Number of data stripes (default 5).
+.TP
+.BR -p ", " --pstripes \ \fIPSTRIPES
+Number of parity stripes (default 2).
+.I DSTRIPES
+plus
+.I PSTRIPES
+must not exceed 256.
+.TP
+.BR --ec \ \fIDSTRIPES\fB+\fIPSTRIPES
+Number of data and parity stripes, in the form used by
+.BR "lfs setstripe --ec" ,
+the same as
+.B -k
+.I DSTRIPES
+.B -p
+.IR PSTRIPES .
+.TP
+.BR -r ", " --runtime \ \fIRUNTIME
+Run time in seconds, which may be fractional (default 5).
+.TP
+.BR -s ", " --stripesize \ \fISTRIPESIZE
+Stripe size in bytes.
+By default it is the largest power of two, at least 1024, at which the
+.I DSTRIPES
+plus
+.I PSTRIPES
+stripes of one encode call fit in the smallest level 1 data cache of the
+CPUs the threads may use (32 KiB if the cache size is not known), so
+that the run measures the computation rather than the caches or memory.
+A larger
+.I STRIPESIZE
+measures the parity computation with the data in the level 2 or 3 cache
+or in memory.
+.TP
+.BR -t ", " --threads \ \fITHREADS
+Number of threads (default 1).
+.SH EXIT STATUS
+0 on success,
+.B ERANGE
+when a thread is below
+.BR --error-on ,
+or another errno value on an error.
+.SH EXAMPLES
+Measure 8+2 parity computation with four threads, each pinned to a CPU:
+.RS
+.EX
+.B # ec_perf_bench -a -t 4 --ec 8+2
+.EE
+.RE
+.PP
+Measure the big cores of a hybrid CPU, one thread on each:
+.RS
+.EX
+.B # ec_perf_bench --core-type big -t 8
+.EE
+.RE
+.SH AVAILABILITY
+.B ec_perf_bench
+is part of the
+.BR lustre (7)
+filesystem package since release 2.18.0
+.\" Added in commit v2_17_62
+.SH SEE ALSO
+.BR lfs-setstripe (1),
+.BR lustre (7)

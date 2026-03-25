@@ -3902,6 +3902,51 @@ test_8r() {
 }
 run_test 8r "EC parity uses other raid sets' data before other mirrors"
 
+test_9() {
+	local bench=$LUSTRE/utils/ec_perf_bench
+	local geom k m out
+
+	[[ -x $bench ]] || bench=$(command -v ec_perf_bench)
+	[[ -x "$bench" ]] || skip "ec_perf_bench not installed"
+
+	# Record the CPU, EC implementation and throughput for each
+	# geometry so results can be compared across runs and builds.
+	# VM throughput is not stable, so only the exit status and the
+	# presence of the throughput summary line are checked.
+	for geom in "5 2" "8 3" "16 4"; do
+		read k m <<< "$geom"
+		echo "ec_perf_bench k=$k m=$m"
+		out=$($bench -r 3 --ec $k+$m 2>&1) ||
+			error "ec_perf_bench k=$k m=$m failed: $out"
+		echo "$out"
+		grep -q "Observed aggregate throughput" <<< "$out" ||
+			error "ec_perf_bench k=$k m=$m: no throughput"
+	done
+
+	# placement: every node has CPU 0 and at least one big core
+	out=$($bench -r 0.5 -i 0.25 -t 2 -a 2>&1) ||
+		error "ec_perf_bench -a failed: $out"
+	echo "$out"
+	out=$($bench -r 0.5 --cpus 0 2>&1) ||
+		error "ec_perf_bench --cpus 0 failed: $out"
+	echo "$out"
+	grep -q "Thread 0 (cpu 0[ )]" <<< "$out" ||
+		error "ec_perf_bench --cpus 0 did not run on CPU 0"
+	out=$($bench -r 0.5 --core-type big 2>&1) ||
+		error "ec_perf_bench --core-type big failed: $out"
+	echo "$out"
+	$bench -r 0.5 -t 100000 --core-type big > /dev/null 2>&1 &&
+		error "--core-type ran more threads than CPUs"
+
+	# --error-on fails with ERANGE when a thread is below it
+	out=$($bench -r 0.5 --error-on 1 2>&1) ||
+		error "ec_perf_bench --error-on 1 failed: $out"
+	$bench -r 0.5 --error-on 1000000000 > /dev/null 2>&1
+	(( $? == 34 )) || error "--error-on 1000000000 did not fail with ERANGE"
+	return 0
+}
+run_test 9 "EC parity computation benchmark"
+
 test_10() {
 	local tf=${DIR}/${tdir}/$tfile
 

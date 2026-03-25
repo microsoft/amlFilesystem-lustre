@@ -6,7 +6,7 @@ AM_LDFLAGS := $(UTILS_LDFLAGS)
 
 if UTILS
 
-SUBDIRS = . erasurecode
+SUBDIRS = erasurecode .
 
 if SELINUX_POLICY
 SUBDIRS += selinux
@@ -36,7 +36,8 @@ bin_SCRIPTS   = llstat llobdstat lljobstat plot-llstat
 bin_PROGRAMS  = lfs
 sbin_SCRIPTS  = ldlm_debug_upcall
 sbin_PROGRAMS = lctl l_getidentity llverdev llverfs lustre_rsync \
-		ll_decode_linkea llsom_sync l_foreign_symlink ll_fid_path_copy
+		ll_decode_linkea llsom_sync l_foreign_symlink ll_fid_path_copy \
+		ec_perf_bench
 noinst_PROGRAMS =
 
 if TESTS
@@ -98,6 +99,14 @@ lustre_rsync_DEPENDENCIES := liblustreapi.la
 ll_fid_path_copy_SOURCES = ll_fid_path_copy.c
 ll_fid_path_copy_LDADD := liblustreapi.la $(PTHREAD_LIBS)
 ll_fid_path_copy_DEPENDENCIES := liblustreapi.la
+
+ec_perf_bench_SOURCES = ec_perf_bench.c
+ec_perf_bench_CPPFLAGS = -I$(srcdir)/erasurecode $(EC_GFNI_CFLAGS)
+ec_perf_bench_LDADD := erasurecode/libec.a -lpthread
+ec_perf_bench_DEPENDENCIES := erasurecode/libec.a
+
+erasurecode/libec.a:
+	$(MAKE) -C erasurecode libec.a
 
 llsom_sync_LDADD := liblustreapi.la
 llsom_sync_DEPENDENCIES := liblustreapi.la

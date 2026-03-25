@@ -39,12 +39,13 @@ x86_64|amd64)
 esac
 AC_MSG_RESULT([$ec_gfni])
 AM_CONDITIONAL([EC_GFNI], [test "x$ec_gfni" = "xyes"])
-# -DLUSTRE_EC_GFNI is scoped to the libec.a build (via libec_a_CPPFLAGS)
-# rather than defined globally in config.h: the GFNI dispatch in
-# ec_base_aliases.c must only be active where the GFNI kernel objects
-# are actually linked (libec.a).  ec_base_aliases.c is also compiled
-# into liblustreapi, which does not link the GFNI objects, so a global
-# define would leave liblustreapi with undefined references.
+# -DLUSTRE_EC_GFNI is scoped to libec.a and its user ec_perf_bench
+# (via libec_a_CPPFLAGS and ec_perf_bench_CPPFLAGS) rather than defined
+# globally in config.h: the GFNI dispatch in ec_base_aliases.c must only
+# be active where the GFNI kernel objects are actually linked (libec.a).
+# ec_base_aliases.c is also compiled into liblustreapi, which does not
+# link the GFNI objects, so a global define would leave liblustreapi
+# with undefined references.
 EC_GFNI_CFLAGS=""
 if test "x$ec_gfni" = "xyes"; then
 	EC_GFNI_CFLAGS="-DLUSTRE_EC_GFNI"
