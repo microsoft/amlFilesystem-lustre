@@ -544,7 +544,10 @@ find_with_lock:
 
 		init_wait(&wait);
 		add_wait_queue(&entry->ue_waitq, &wait);
-		set_current_state(TASK_INTERRUPTIBLE);
+		/* A caught signal must not fail the caller's syscall, and a
+		 * slow upcall must not raise the load average
+		 */
+		set_current_state(TASK_KILLABLE | TASK_NOLOAD);
 		write_unlock(&cache->uc_lock);
 
 		left = schedule_timeout(expiry);

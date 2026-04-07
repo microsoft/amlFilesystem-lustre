@@ -96,6 +96,18 @@ struct gss_rsc {
 	struct work_struct	sc_work;
 };
 
+/*
+ * Module-level SELinux policy cache entry data.
+ * Stored in upcall_cache_entry.u.sepol for the sptlrpc_sepol_cache.
+ */
+struct sepol_cache_data {
+	ktime_t		scd_mtime;	/* mtime of on-disk policy file */
+	int		scd_rc;		/* helper error until next check */
+	char		scd_sepol[LUSTRE_NODEMAP_SEPOL_LENGTH + 1];
+	/* OBD of the caller running the first upcall, NULL afterwards */
+	struct obd_device *scd_obd;
+};
+
 struct upcall_cache_entry {
 	struct list_head	ue_hash;
 	uint64_t		ue_key;
@@ -111,6 +123,7 @@ struct upcall_cache_entry {
 		struct gss_rsi		rsi;
 		struct gss_rsc		rsc;
 		struct gssiam_desc       gssiam;
+		struct sepol_cache_data	sepol;
 	} u;
 };
 

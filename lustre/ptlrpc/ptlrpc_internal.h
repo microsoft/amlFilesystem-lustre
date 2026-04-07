@@ -31,6 +31,9 @@ struct ldlm_res_id;
 struct ptlrpc_request_set;
 extern int test_req_buffer_pressure;
 extern int send_sepol;
+int sptlrpc_sepol_cache_push(__s64 mtime, const char *pol, size_t len,
+			     int err);
+int sptlrpc_sepol_cache_show(struct seq_file *seq);
 extern struct list_head ptlrpc_all_services;
 extern struct mutex ptlrpc_all_services_mutex;
 extern struct ptlrpc_nrs_pol_conf nrs_conf_fifo;

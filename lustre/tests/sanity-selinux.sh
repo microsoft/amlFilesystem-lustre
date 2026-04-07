@@ -994,6 +994,68 @@ test_21d() {
 }
 run_test 21d "Sepol helper failure at connect"
 
+test_21e() {
+	(( $CLIENT_VERSION >= $(version_code 2.17.61.120) )) ||
+		skip "Need client >= 2.17.61.120 for the node-wide sepol cache"
+	[ "$MOUNT_2" ] || skip_env "Need MOUNT_2"
+
+	local saved=$TMP/l_getsepol.$$
+
+	[[ -x $SEPOL_HELPER ]] || skip_env "$SEPOL_HELPER is not installed"
+
+	stack_trap "cleanup_21d $saved" EXIT
+	cp -a $SEPOL_HELPER $saved || error "cannot save $SEPOL_HELPER"
+	# see test_21d
+	do_facet mgs $LCTL set_param -P -d sptlrpc.send_sepol
+
+	# Get the policy into the cache, then make the helper fail with
+	# -EACCES.  Within send_sepol seconds new imports must use the
+	# cached policy rather than run the helper again.
+	lctl set_param sptlrpc.send_sepol=600
+	touch $DIR/$tfile || error "touch $tfile failed"
+	stub_sepol_helper 243
+
+	if grep -q $MOUNT2' ' /proc/mounts; then
+		umount_client $MOUNT2 || error "umount $MOUNT2 failed"
+	fi
+	mount_client $MOUNT2 $MOUNT_OPTS ||
+		error "mount $MOUNT2 failed, the helper was run again"
+	touch $MOUNT2/$tfile.2 ||
+		error "touch on $MOUNT2 failed, the helper was run again"
+
+	lctl get_param mdc.*.srpc_sepol
+	lctl get_param -n mdc.*.srpc_sepol | grep -q "^sepol: [01]:" ||
+		error "no policy in the cache"
+}
+run_test 21e "Sepol helper runs once per node, not per import"
+
+test_21f() {
+	(( $CLIENT_VERSION >= $(version_code 2.17.61.120) )) ||
+		skip "Need client >= 2.17.61.120 for the node-wide sepol cache"
+
+	local mode
+	local i
+
+	# the suite only runs in enforcing mode, see check_selinux()
+	stack_trap "setenforce 1; lctl set_param sptlrpc.send_sepol=0" EXIT
+	lctl set_param sptlrpc.send_sepol=3
+	touch $DIR/$tfile || error "touch $tfile failed"
+
+	# The policy string starts with the enforcing mode.  A change must
+	# be sent once send_sepol seconds have passed, although the policy
+	# files did not change.
+	for i in 0 1; do
+		setenforce $i || error "setenforce $i failed"
+		sleep 4
+		touch $DIR/$tfile.$i || error "touch $tfile.$i failed"
+		mode=$(lctl get_param -n mdc.*.srpc_sepol |
+		       sed -n "s/^sepol: \([01]\):.*/\1/p" | head -1)
+		[[ "$mode" == "$i" ]] ||
+			error "enforcing mode $i not sent, policy has '$mode'"
+	done
+}
+run_test 21f "Enforcing mode change is sent within send_sepol seconds"
+
 test_22() {
 	local ctx="system_u:object_r:nfs_t:s0"
 	local file=$DIR2/$tdir/$tfile

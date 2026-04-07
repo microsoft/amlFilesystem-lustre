@@ -881,10 +881,6 @@ struct ptlrpc_sec {
 	/** owning import */
 	struct obd_import              *ps_import;
 	spinlock_t			ps_lock;
-	/** next check time of SELinux policy file */
-	ktime_t				ps_sepol_checknext;
-	/** SELinux policy file information */
-	struct sptlrpc_sepol		*ps_sepol;
 
 	/** nodemap name for gss identification */
 	char			     ps_nm_name[LUSTRE_NODEMAP_NAME_LENGTH + 1];
@@ -1143,7 +1139,6 @@ static inline size_t sptlrpc_sepol_size(struct sptlrpc_sepol *sepol)
 }
 
 void sptlrpc_sepol_put(struct sptlrpc_sepol *pol);
-struct sptlrpc_sepol *sptlrpc_sepol_get_cached(struct ptlrpc_sec *imp_sec);
 struct sptlrpc_sepol *sptlrpc_sepol_get(struct ptlrpc_request *req);
 
 /*

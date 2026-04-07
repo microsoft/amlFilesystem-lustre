@@ -29,6 +29,7 @@
 #include <lustre_import.h>
 #include <lustre_dlm.h>
 #include <lustre_sec.h>
+#include <upcall_cache.h>
 
 #include "ptlrpc_internal.h"
 
@@ -1459,20 +1460,11 @@ static int sec_cop_flush_ctx_cache(struct ptlrpc_sec *sec, uid_t uid,
 static void sec_cop_destroy_sec(struct ptlrpc_sec *sec)
 {
 	struct ptlrpc_sec_policy *policy = sec->ps_policy;
-	struct sptlrpc_sepol *sepol;
 
 	LASSERT(atomic_read(&sec->ps_refcount) == 0);
 	LASSERT(policy->sp_cops->destroy_sec);
 
 	CDEBUG(D_SEC, "%s@%p: being destroyed\n", sec->ps_policy->sp_name, sec);
-
-	spin_lock(&sec->ps_lock);
-	sec->ps_sepol_checknext = ktime_set(0, 0);
-	sepol = rcu_dereference_protected(sec->ps_sepol, 1);
-	rcu_assign_pointer(sec->ps_sepol, NULL);
-	spin_unlock(&sec->ps_lock);
-
-	sptlrpc_sepol_put(sepol);
 
 	policy->sp_cops->destroy_sec(sec);
 	sptlrpc_policy_put(policy);
@@ -1998,60 +1990,60 @@ int sptlrpc_svc_install_rvs_ctx(struct obd_import *imp,
 }
 
 
-/* Get SELinux policy info from userspace */
-static int sepol_helper(struct obd_import *imp)
+/*
+ * Module-level SELinux policy cache: a single entry (key 0) shared by all
+ * imports on this node.  An entry with an empty policy means SELinux is
+ * disabled, or holds a helper error in scd_rc, so these results are cached
+ * until the next check too.
+ */
+static struct upcall_cache *sptlrpc_sepol_cache;
+
+/* When the cached policy was last checked, in seconds */
+static time64_t sptlrpc_sepol_checked;
+/* Bumped by each upcall, so a caller can tell it got a fresh entry */
+static unsigned int sptlrpc_sepol_upcalls;
+static DEFINE_SPINLOCK(sptlrpc_sepol_lock);
+/* Copy of the cached policy, for a lockless sptlrpc_sepol_get() */
+static struct sptlrpc_sepol __rcu *sptlrpc_sepol_cur;
+/* Result while sptlrpc_sepol_cur is NULL: 0 (no policy), -errno, 1 unknown */
+static int sptlrpc_sepol_cur_rc = 1;
+
+/*
+ * Run l_getsepol, which writes the policy to the srpc_sepol file of the
+ * given OBD and so into the cache.  With @mtime and @mode (from the cached
+ * policy) it only writes when the policy or the enforcing mode changed.
+ */
+static int sptlrpc_sepol_run_helper(struct upcall_cache *cache,
+				    char *obd_type, char *obd_name,
+				    char *mtime, char *mode)
 {
-	char mtime_str[21] = { 0 }, mode_str[2] = { 0 };
 	char *argv[] = {
-		[0] = "/usr/sbin/l_getsepol",
+		[0] = cache->uc_upcall,
 		[1] = "-o",
-		[2] = NULL,	    /* obd type */
+		[2] = obd_type,
 		[3] = "-n",
-		[4] = NULL,	    /* obd name */
-		[5] = "-t",
-		[6] = mtime_str,    /* policy mtime */
+		[4] = obd_name,
+		[5] = mtime ? "-t" : NULL,
+		[6] = mtime,
 		[7] = "-m",
-		[8] = mode_str,	    /* enforcing mode */
+		[8] = mode,
 		[9] = NULL
 	};
-	struct sptlrpc_sepol *sepol;
 	char *envp[] = {
 		[0] = "HOME=/",
 		[1] = "PATH=/sbin:/usr/sbin",
 		[2] = NULL
 	};
 	int ret;
-	int rc = 0;
+	int rc;
 
-	if (imp == NULL || imp->imp_obd == NULL ||
-	    imp->imp_obd->obd_type == NULL)
-		RETURN(-EINVAL);
-
-	argv[2] = (char *)imp->imp_obd->obd_type->typ_name;
-	argv[4] = imp->imp_obd->obd_name;
-
-	rcu_read_lock();
-	sepol = rcu_dereference(imp->imp_sec->ps_sepol);
-	if (!sepol) {
-		/* ps_sepol has not been initialized */
-		argv[5] = NULL;
-		argv[7] = NULL;
-	} else {
-		time64_t mtime_ms;
-
-		mtime_ms = ktime_to_ms(sepol->ssp_mtime);
-		snprintf(mtime_str, sizeof(mtime_str), "%lld",
-			 mtime_ms / MSEC_PER_SEC);
-		if (sepol->ssp_sepol_size > 1)
-			mode_str[0] = sepol->ssp_sepol[0];
-	}
-	rcu_read_unlock();
-
+	down_read(&cache->uc_upcall_rwsem);
 	ret = call_usermodehelper(argv[0], argv, envp, UMH_WAIT_PROC);
+	up_read(&cache->uc_upcall_rwsem);
 	/* A launch errno such as -ENOENT would be misread by the caller */
 	if (ret < 0) {
 		CDEBUG(D_SEC, "%s: cannot run sepol helper %s: rc = %d\n",
-		       imp->imp_obd->obd_name, argv[0], ret);
+		       cache->uc_name, argv[0], ret);
 		return -EPROTO;
 	}
 
@@ -2059,46 +2051,212 @@ static int sepol_helper(struct obd_import *imp)
 	rc = WIFEXITED(ret) ? WEXITSTATUS_SIGNED(ret) : -EPROTO;
 	if (rc > 0)
 		rc = -EPROTO;
-	if (rc)
+	if (rc && rc != -ENODEV)
 		CDEBUG(D_SEC,
 		       "%s: sepol helper %s failed, status %#x: rc = %d\n",
-		       imp->imp_obd->obd_name, argv[0], ret, rc);
+		       cache->uc_name, argv[0], ret, rc);
 
 	return rc;
 }
 
-static inline int sptlrpc_sepol_needs_check(struct ptlrpc_sec *imp_sec)
+/* The OBD comes from the creating caller, which runs the upcall itself */
+static void sptlrpc_sepol_entry_init(struct upcall_cache_entry *entry,
+				     void *args)
 {
-	ktime_t checknext;
+	entry->u.sepol.scd_obd = args;
+}
 
-	if (send_sepol == 0)
-		return 0;
+static int sptlrpc_sepol_do_upcall(struct upcall_cache *cache,
+				   struct upcall_cache_entry *entry)
+{
+	struct obd_device *obd = entry->u.sepol.scd_obd;
+	int rc;
 
-	if (send_sepol == -1)
-		/* send_sepol == -1 means fetch sepol status every time */
-		return 1;
+	entry->u.sepol.scd_obd = NULL;
+	/* Before the helper, as its downcall already wakes the waiters */
+	spin_lock(&sptlrpc_sepol_lock);
+	sptlrpc_sepol_checked = ktime_get_seconds();
+	sptlrpc_sepol_upcalls++;
+	spin_unlock(&sptlrpc_sepol_lock);
 
-	spin_lock(&imp_sec->ps_lock);
-	checknext = imp_sec->ps_sepol_checknext;
-	spin_unlock(&imp_sec->ps_lock);
+	rc = sptlrpc_sepol_run_helper(cache, (char *)obd->obd_type->typ_name,
+				      obd->obd_name, NULL, NULL);
 
-	/* next check is too far in time, please update */
-	if (ktime_after(checknext,
-			ktime_add(ktime_get(), ktime_set(send_sepol, 0))))
-		goto setnext;
+	/*
+	 * Cache an empty policy when SELinux is disabled, and the error when
+	 * the helper failed, so the helper is not run again before the next
+	 * check.  This also wakes the waiters now.
+	 */
+	if (rc == -ENODEV)
+		return sptlrpc_sepol_cache_push(0, NULL, 0, 0);
+	if (rc)
+		return sptlrpc_sepol_cache_push(0, NULL, 0, rc);
+	return 0;
+}
 
-	if (ktime_before(ktime_get(), checknext))
-		/* too early to fetch sepol status */
-		return 0;
+/*
+ * Copy the policy of the cached entry to sptlrpc_sepol_cur, or clear it if
+ * there is none and save the entry's result in sptlrpc_sepol_cur_rc.  The
+ * copy and swap are done under uc_lock, so that two callers cannot publish
+ * an older policy last.  Not called under uc_lock.
+ */
+static void sptlrpc_sepol_publish(void)
+{
+	struct upcall_cache *cache = sptlrpc_sepol_cache;
+	struct upcall_cache_entry *entry;
+	struct sptlrpc_sepol *new;
+	struct sptlrpc_sepol *old;
+	bool used = false;
+	int cur_rc = 1;
 
-setnext:
-	/* define new sepol_checknext time */
-	spin_lock(&imp_sec->ps_lock);
-	imp_sec->ps_sepol_checknext = ktime_add(ktime_get(),
-						ktime_set(send_sepol, 0));
-	spin_unlock(&imp_sec->ps_lock);
+	new = kmalloc(sizeof(*new) + sizeof(entry->u.sepol.scd_sepol),
+		      GFP_NOFS);
 
-	return 1;
+	read_lock(&cache->uc_lock);
+	list_for_each_entry(entry, &cache->uc_hashtable[0], ue_hash) {
+		struct sepol_cache_data *scd = &entry->u.sepol;
+
+		if (entry->ue_key != 0 || !UC_CACHE_IS_VALID(entry))
+			continue;
+		if (new && !scd->scd_rc && scd->scd_sepol[0]) {
+			kref_init(&new->ssp_ref);
+			new->ssp_mtime = scd->scd_mtime;
+			new->ssp_sepol_size = strlen(scd->scd_sepol) + 1;
+			memcpy(new->ssp_sepol, scd->scd_sepol,
+			       new->ssp_sepol_size);
+			used = true;
+		} else if (scd->scd_rc || !scd->scd_sepol[0]) {
+			cur_rc = scd->scd_rc;
+		}
+		break;
+	}
+	spin_lock(&sptlrpc_sepol_lock);
+	old = rcu_dereference_protected(sptlrpc_sepol_cur,
+					lockdep_is_held(&sptlrpc_sepol_lock));
+	rcu_assign_pointer(sptlrpc_sepol_cur, used ? new : NULL);
+	WRITE_ONCE(sptlrpc_sepol_cur_rc, used ? 1 : cur_rc);
+	spin_unlock(&sptlrpc_sepol_lock);
+	read_unlock(&cache->uc_lock);
+
+	if (!used)
+		kfree(new);
+	sptlrpc_sepol_put(old);
+}
+
+static struct sptlrpc_sepol *sptlrpc_sepol_cur_get(void)
+{
+	struct sptlrpc_sepol *pol;
+
+retry:
+	rcu_read_lock();
+	pol = rcu_dereference(sptlrpc_sepol_cur);
+	if (pol && !kref_get_unless_zero(&pol->ssp_ref)) {
+		rcu_read_unlock();
+		goto retry;
+	}
+	rcu_read_unlock();
+
+	return pol;
+}
+
+static void sptlrpc_sepol_entry_set(struct upcall_cache_entry *entry,
+				    const struct sepol_cache_data *scd)
+{
+	entry->u.sepol.scd_mtime = scd->scd_mtime;
+	entry->u.sepol.scd_rc = scd->scd_rc;
+	strscpy(entry->u.sepol.scd_sepol, scd->scd_sepol,
+		sizeof(entry->u.sepol.scd_sepol));
+}
+
+static int sptlrpc_sepol_parse_downcall(struct upcall_cache *cache,
+					struct upcall_cache_entry *entry,
+					void *args)
+{
+	sptlrpc_sepol_entry_set(entry, args);
+	return 0;
+}
+
+static struct upcall_cache_ops sptlrpc_sepol_upcall_cache_ops = {
+	.init_entry	= sptlrpc_sepol_entry_init,
+	.do_upcall	= sptlrpc_sepol_do_upcall,
+	.parse_downcall	= sptlrpc_sepol_parse_downcall,
+};
+
+/*
+ * Store a policy written to srpc_sepol, or an empty one (@pol == NULL) for
+ * SELinux disabled or a helper error @err.  An ACQUIRING entry is
+ * completed by the downcall, and a VALID one is updated in place under
+ * uc_lock.  Otherwise the data is dropped, and the next
+ * sptlrpc_sepol_get() runs a new upcall.
+ */
+int sptlrpc_sepol_cache_push(__s64 mtime, const char *pol, size_t len,
+			     int err)
+{
+	struct upcall_cache *cache = sptlrpc_sepol_cache;
+	struct upcall_cache_entry *entry;
+	struct sepol_cache_data *scd;
+	bool acquiring = false;
+	bool updated = false;
+	int rc = 0;
+
+	if (len >= sizeof(scd->scd_sepol))
+		return -EINVAL;
+
+	OBD_ALLOC_PTR(scd);
+	if (!scd)
+		return -ENOMEM;
+	scd->scd_mtime = ktime_set(mtime, 0);
+	scd->scd_rc = err;
+	if (pol)
+		strscpy(scd->scd_sepol, pol, len + 1);
+
+	write_lock(&cache->uc_lock);
+	list_for_each_entry(entry, &cache->uc_hashtable[0], ue_hash) {
+		if (entry->ue_key != 0)
+			continue;
+		if (UC_CACHE_IS_ACQUIRING(entry)) {
+			acquiring = true;
+		} else if (UC_CACHE_IS_VALID(entry)) {
+			sptlrpc_sepol_entry_set(entry, scd);
+			updated = true;
+		}
+		break;
+	}
+	write_unlock(&cache->uc_lock);
+
+	if (acquiring)
+		rc = upcall_cache_downcall(cache, 0, 0, scd);
+	/* A new entry can replace one whose policy is still published */
+	if (!rc && (acquiring || updated))
+		sptlrpc_sepol_publish();
+
+	OBD_FREE_PTR(scd);
+	return rc;
+}
+
+int sptlrpc_sepol_cache_show(struct seq_file *seq)
+{
+	struct upcall_cache *cache = sptlrpc_sepol_cache;
+	struct upcall_cache_entry *entry;
+	struct sepol_cache_data *scd = NULL;
+
+	read_lock(&cache->uc_lock);
+	list_for_each_entry(entry, &cache->uc_hashtable[0], ue_hash) {
+		if (UC_CACHE_IS_VALID(entry) && entry->ue_key == 0) {
+			scd = &entry->u.sepol;
+			break;
+		}
+	}
+	if (scd && scd->scd_sepol[0]) {
+		seq_printf(seq, "mtime: %lld\n",
+			   ktime_to_ms(scd->scd_mtime) / MSEC_PER_SEC);
+		seq_printf(seq, "sepol: %s\n", scd->scd_sepol);
+	} else {
+		seq_puts(seq, "uninitialized\n");
+	}
+	read_unlock(&cache->uc_lock);
+
+	return 0;
 }
 
 static void sptlrpc_sepol_release(struct kref *ref)
@@ -2116,61 +2274,144 @@ void sptlrpc_sepol_put(struct sptlrpc_sepol *pol)
 }
 EXPORT_SYMBOL(sptlrpc_sepol_put);
 
-struct sptlrpc_sepol *sptlrpc_sepol_get_cached(struct ptlrpc_sec *imp_sec)
+/*
+ * Run l_getsepol with the cached policy mtime and enforcing mode, so it
+ * sends a new policy only if one of them changed (e.g. after setenforce).
+ */
+static int sptlrpc_sepol_recheck(struct upcall_cache_entry *uce,
+				 struct obd_device *obd)
 {
-	struct sptlrpc_sepol *p;
+	struct sepol_cache_data *scd = &uce->u.sepol;
+	char mtime_str[21] = "";
+	char mode_str[2] = "";
+	bool cached;
+	int rc;
 
-retry:
-	rcu_read_lock();
-	p = rcu_dereference(imp_sec->ps_sepol);
-	if (p && !kref_get_unless_zero(&p->ssp_ref)) {
-		rcu_read_unlock();
-		goto retry;
+	read_lock(&sptlrpc_sepol_cache->uc_lock);
+	cached = scd->scd_sepol[0] != '\0';
+	if (cached) {
+		snprintf(mtime_str, sizeof(mtime_str), "%lld",
+			 ktime_to_ms(scd->scd_mtime) / MSEC_PER_SEC);
+		mode_str[0] = scd->scd_sepol[0];
 	}
-	rcu_read_unlock();
+	read_unlock(&sptlrpc_sepol_cache->uc_lock);
 
-	return p;
+	/* No cached policy (SELinux disabled or a helper error): full check */
+	rc = sptlrpc_sepol_run_helper(sptlrpc_sepol_cache,
+				      (char *)obd->obd_type->typ_name,
+				      obd->obd_name,
+				      cached ? mtime_str : NULL,
+				      cached ? mode_str : NULL);
+	if (rc == -ENODEV)
+		rc = sptlrpc_sepol_cache_push(0, NULL, 0, 0);
+	return rc;
 }
-EXPORT_SYMBOL(sptlrpc_sepol_get_cached);
 
+/**
+ * sptlrpc_sepol_get() - Get the current SELinux policy for an RPC
+ * @req: request the policy is sent with
+ *
+ * The policy is kept in a module-level cache shared by all imports, and
+ * checked for changes on every call with send_sepol == -1, or at most
+ * every N seconds with send_sepol == N.  Caller must call
+ * sptlrpc_sepol_put() when done.
+ *
+ * Return: a ref-counted sptlrpc_sepol on success, NULL if send_sepol == 0
+ * or SELinux is disabled, or ERR_PTR on error.
+ */
 struct sptlrpc_sepol *sptlrpc_sepol_get(struct ptlrpc_request *req)
 {
-	struct ptlrpc_sec *imp_sec = req->rq_import->imp_sec;
+	struct upcall_cache_entry *uce;
+	struct sepol_cache_data *scd;
 	struct sptlrpc_sepol *out;
-	int rc = 0;
+	struct obd_device *obd;
+	int interval = READ_ONCE(send_sepol);
+	unsigned int upcalls;
+	time64_t now;
+	bool connect = req->rq_pill.rc_fmt == &RQF_MDS_CONNECT;
+	bool retry = false;
+	bool check;
+	bool empty;
+	int rc;
 
 	ENTRY;
 
 #ifndef HAVE_SELINUX
-	if (unlikely(send_sepol != 0))
+	if (unlikely(interval != 0))
 		CDEBUG(D_SEC,
 		       "Client cannot report SELinux status, it was not built against libselinux.\n");
 	RETURN(NULL);
 #endif
 
-	if (send_sepol == 0)
+	if (interval == 0)
 		RETURN(NULL);
 
-	if (imp_sec == NULL)
-		RETURN(ERR_PTR(-EINVAL));
-
-	/* Retrieve SELinux status info */
-	if (sptlrpc_sepol_needs_check(imp_sec))
-		rc = sepol_helper(req->rq_import);
-
-	if (unlikely(rc == -ENODEV)) {
-		CDEBUG(D_SEC,
-		       "Client cannot report SELinux status, SELinux is disabled.\n");
-		RETURN(NULL);
+	/*
+	 * Fast path: no check due, use the published result.  A connect
+	 * retries a cached helper error, so a mount works as soon as the
+	 * helper is fixed.
+	 */
+	now = ktime_get_seconds();
+	if (interval > 0 && now < READ_ONCE(sptlrpc_sepol_checked) + interval) {
+		out = sptlrpc_sepol_cur_get();
+		if (out)
+			RETURN(out);
+		rc = READ_ONCE(sptlrpc_sepol_cur_rc);
+		retry = rc < 0 && connect;
+		if (rc <= 0 && !retry)
+			RETURN(rc ? ERR_PTR(rc) : NULL);
 	}
-	if (unlikely(rc))
-		RETURN(ERR_PTR(rc));
 
-	out = sptlrpc_sepol_get_cached(imp_sec);
-	if (!out)
-		RETURN(ERR_PTR(-ENODATA));
+	if (!req->rq_import || !req->rq_import->imp_obd)
+		RETURN(ERR_PTR(-EINVAL));
+	obd = req->rq_import->imp_obd;
 
-	RETURN(out);
+	upcalls = READ_ONCE(sptlrpc_sepol_upcalls);
+	/* The request pins this OBD while an upcall writes to its file */
+	uce = upcall_cache_get_entry(sptlrpc_sepol_cache, 0, obd);
+	if (IS_ERR(uce))
+		RETURN(ERR_CAST(uce));
+
+	/* No check needed if an upcall just refreshed the entry */
+	spin_lock(&sptlrpc_sepol_lock);
+	check = upcalls == sptlrpc_sepol_upcalls &&
+		(interval < 0 || retry ||
+		 now >= sptlrpc_sepol_checked + interval);
+	if (check)
+		sptlrpc_sepol_checked = now;
+	spin_unlock(&sptlrpc_sepol_lock);
+
+	/* On failure keep the cached policy for later calls, as before */
+	if (check) {
+		rc = sptlrpc_sepol_recheck(uce, obd);
+		if (rc) {
+			upcall_cache_put_entry(sptlrpc_sepol_cache, uce);
+			RETURN(ERR_PTR(rc));
+		}
+	}
+
+	scd = &uce->u.sepol;
+	read_lock(&sptlrpc_sepol_cache->uc_lock);
+	rc = scd->scd_rc;
+	empty = !scd->scd_sepol[0];
+	read_unlock(&sptlrpc_sepol_cache->uc_lock);
+	upcall_cache_put_entry(sptlrpc_sepol_cache, uce);
+
+	/* An error, or no policy when SELinux is disabled */
+	if (rc || empty) {
+		/* Let the fast path return it too */
+		if (READ_ONCE(sptlrpc_sepol_cur_rc) != rc)
+			sptlrpc_sepol_publish();
+		RETURN(rc ? ERR_PTR(rc) : NULL);
+	}
+
+	out = sptlrpc_sepol_cur_get();
+	if (!out) {
+		sptlrpc_sepol_publish();
+		out = sptlrpc_sepol_cur_get();
+	}
+
+	RETURN(out ?: ERR_PTR(-ENOMEM));
 }
 EXPORT_SYMBOL(sptlrpc_sepol_get);
 
@@ -3317,12 +3558,32 @@ int sptlrpc_init(void)
 	if (rc)
 		goto out_null;
 
+	/*
+	 * Module-level SELinux policy cache: single entry (hashsize=1, key=0).
+	 * Freshness is checked in sptlrpc_sepol_get() rather than by an
+	 * upcall_cache TTL, so entry_expire is S32_MAX (never by time).
+	 * acquire_expire=30s only applies after a failed downcall.
+	 * Created before the srpc_sepol files that write into it.
+	 */
+	sptlrpc_sepol_cache =
+		upcall_cache_init("sptlrpc_sepol", "/usr/sbin/l_getsepol",
+				  1, S32_MAX, 30, false,
+				  &sptlrpc_sepol_upcall_cache_ops);
+	if (IS_ERR(sptlrpc_sepol_cache)) {
+		rc = PTR_ERR(sptlrpc_sepol_cache);
+		sptlrpc_sepol_cache = NULL;
+		goto out_plain;
+	}
+
 	rc = sptlrpc_lproc_init();
 	if (rc)
-		goto out_plain;
+		goto out_sepol;
 
 	return 0;
 
+out_sepol:
+	upcall_cache_cleanup(sptlrpc_sepol_cache);
+	sptlrpc_sepol_cache = NULL;
 out_plain:
 	sptlrpc_plain_fini();
 out_null:
@@ -3338,6 +3599,10 @@ out:
 void sptlrpc_fini(void)
 {
 	sptlrpc_lproc_fini();
+	sptlrpc_sepol_put(rcu_dereference_protected(sptlrpc_sepol_cur, 1));
+	RCU_INIT_POINTER(sptlrpc_sepol_cur, NULL);
+	upcall_cache_cleanup(sptlrpc_sepol_cache);
+	sptlrpc_sepol_cache = NULL;
 	sptlrpc_plain_fini();
 	sptlrpc_null_fini();
 	sptlrpc_conf_fini();
