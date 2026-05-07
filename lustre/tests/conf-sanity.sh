@@ -5578,6 +5578,48 @@ test_76d() { #LU-9399
 }
 run_test 76d "verify llite.*.xattr_cache can be set by 'lctl set_param -P' correctly"
 
+test_76e() { #LU-17238
+	setupall
+
+	local neg_cache='llite.$inst.neg_xattr_cache'
+	local inst=($($LFS getname $MOUNT))
+	local cmd="$LCTL get_param -n $neg_cache"
+
+	eval $cmd > /dev/null 2>&1 || skip "client has no neg_xattr_cache"
+	[[ $(eval $cmd) == 1 ]] || skip "neg_xattr_cache is not enabled"
+
+	local set_cmds=("conf_param $FSNAME.llite.neg_xattr_cache"
+			"set_param -P llite.*.neg_xattr_cache")
+	local del_cmds=("conf_param -d $FSNAME.llite.neg_xattr_cache"
+			"set_param -P -d llite.*.neg_xattr_cache")
+	local i
+
+	for ((i = 0; i < ${#set_cmds[@]}; i++)); do
+		echo "lctl ${set_cmds[i]}=0"
+		do_facet mgs $LCTL ${set_cmds[i]}=0 ||
+			error "(0) lctl ${set_cmds[i]}=0 failed"
+		stack_trap "do_facet mgs $LCTL ${del_cmds[i]} || true"
+		wait_update $HOSTNAME "$cmd" "0" ||
+			error "(1) $neg_cache != 0 after ${set_cmds[i]}"
+
+		umount_client $MOUNT || error "(2) umount $MOUNT failed"
+		mount_client $MOUNT || error "(3) mount $MOUNT failed"
+		inst=($($LFS getname $MOUNT))
+		wait_update $HOSTNAME "$cmd" "0" ||
+			error "(4) $neg_cache != 0 on remount, ${set_cmds[i]}"
+
+		do_facet mgs $LCTL ${del_cmds[i]} ||
+			error "(5) lctl ${del_cmds[i]} failed"
+		umount_client $MOUNT || error "(6) umount $MOUNT failed"
+		mount_client $MOUNT || error "(7) mount $MOUNT failed"
+		inst=($($LFS getname $MOUNT))
+		wait_update $HOSTNAME "$cmd" "1" ||
+			error "(8) $neg_cache != 1 after ${del_cmds[i]}"
+	done
+	stopall
+}
+run_test 76e "verify llite.*.neg_xattr_cache persists across remount"
+
 test_77() { # LU-3445
 	[[ "$MDS1_VERSION" -ge $(version_code 2.8.55) ]] ||
 		skip "Need MDS version 2.8.55+ "

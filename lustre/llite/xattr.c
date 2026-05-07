@@ -487,6 +487,10 @@ int ll_xattr_list(struct inode *inode, const char *name, int type, void *buffer,
 	struct ll_inode_info *lli = ll_i2info(inode);
 	struct ll_sb_info *sbi = ll_i2sbi(inode);
 	struct ptlrpc_request *req = NULL;
+	bool cache_enodata = false;
+	__u32 xattrs_gen = 0;
+	bool use_cache;
+	bool seclabel;
 	void *xdata;
 	int rc;
 
@@ -498,10 +502,28 @@ int ll_xattr_list(struct inode *inode, const char *name, int type, void *buffer,
 	if (type == XATTR_SECURITY_T && strcmp(name, "security.c") == 0)
 		GOTO(out_xattr, rc = -EPERM);
 
-	if (sbi->ll_xattr_cache_enabled && type != XATTR_ACL_ACCESS_T &&
-	    (type != XATTR_SECURITY_T || !ll_xattr_is_seclabel(name)) &&
-	    (type != XATTR_TRUSTED_T || strcmp(name, XATTR_NAME_SOM)) &&
-	    (type != XATTR_LUSTRE_T || strcmp(name, XATTR_LUSTRE_PIN))) {
+	seclabel = type == XATTR_SECURITY_T && ll_xattr_is_seclabel(name);
+
+	/* For seclabels (security.selinux, security.SMACK64), the positive
+	 * value is cached in the kernel security slab and bypasses the
+	 * Lustre xattr cache. But when the seclabel doesn't exist, we
+	 * may have a negative entry in the xattr cache, added by a cache
+	 * refill that found no label, by a cached -ENODATA getxattr reply,
+	 * or by the MDS reporting MBO_XA_SEC_SELINUX/MBO_XA_SEC_SMACK as
+	 * absent in mbo_xattr_absent.
+	 *
+	 * Use the lightweight check that does not trigger a cache refill.
+	 */
+	if (sbi->ll_xattr_cache_enabled && sbi->ll_neg_xattr_cache_enabled &&
+	    seclabel && (valid & OBD_MD_FLXATTR) &&
+	    ll_xattr_cache_check_negative(inode, name))
+		GOTO(out_xattr, rc = -ENODATA);
+
+	use_cache = sbi->ll_xattr_cache_enabled && type != XATTR_ACL_ACCESS_T &&
+		    !seclabel &&
+		    (type != XATTR_TRUSTED_T || strcmp(name, XATTR_NAME_SOM)) &&
+		    (type != XATTR_LUSTRE_T || strcmp(name, XATTR_LUSTRE_PIN));
+	if (use_cache) {
 		rc = ll_xattr_cache_get(inode, name, buffer, size, valid);
 		if (rc == -EAGAIN)
 			goto getxattr_nocache;
@@ -522,10 +544,26 @@ int ll_xattr_list(struct inode *inode, const char *name, int type, void *buffer,
 		}
 	} else {
 getxattr_nocache:
+		/* Only these names read negative entries, and an ACL change
+		 * does not cancel the XATTR lock. The virtual projid has a
+		 * fallback that a negative entry would hide.
+		 */
+		if (name && (valid & OBD_MD_FLXATTR) &&
+		    (use_cache || seclabel) &&
+		    strcmp(name, XATTR_NAME_PROJID) != 0 &&
+		    sbi->ll_xattr_cache_enabled &&
+		    sbi->ll_neg_xattr_cache_enabled)
+			cache_enodata = ll_xattr_cache_neg_gen(inode,
+							       &xattrs_gen);
+
 		rc = md_getxattr(sbi->ll_md_exp, ll_inode2fid(inode), valid,
 				 name, size, ll_i2projid(inode), &req);
-		if (rc < 0)
+		if (rc < 0) {
+			if (rc == -ENODATA && cache_enodata)
+				ll_xattr_cache_insert_negative(inode, name,
+							       xattrs_gen);
 			GOTO(out_xattr, rc);
+		}
 
 		/* only detect the xattr size */
 		if (size == 0)

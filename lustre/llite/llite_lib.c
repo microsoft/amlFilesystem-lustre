@@ -1014,6 +1014,8 @@ retry_connect:
 			 */
 			set_bit(LL_SBI_XATTR_CACHE, sbi->ll_flags);
 			sbi->ll_xattr_cache_enabled = 1;
+			if (!sbi->ll_neg_xattr_cache_set)
+				sbi->ll_neg_xattr_cache_enabled = 1;
 		}
 	}
 
@@ -4690,6 +4692,18 @@ int ll_prep_inode(struct inode **inode, struct req_capsule *pill,
 			conf.u.coc_layout = md.layout;
 			(void)ll_layout_conf(*inode, &conf);
 		}
+
+		/* Absent entries are dropped only when a LOOKUP or XATTR lock
+		 * on this inode is cancelled, so need one from this reply.
+		 */
+		if (md.body->mbo_xattr_absent && sbi->ll_xattr_cache_enabled &&
+		    sbi->ll_neg_xattr_cache_enabled &&
+		    (lock->l_policy_data.l_inodebits.bits &
+		     (MDS_INODELOCK_LOOKUP | MDS_INODELOCK_XATTR)) &&
+		    fid_res_name_eq(ll_inode2fid(*inode),
+				    &lock->l_resource->lr_name))
+			ll_xattr_cache_insert_absent(*inode,
+						     md.body->mbo_xattr_absent);
 		ldlm_lock_put(lock);
 	}
 

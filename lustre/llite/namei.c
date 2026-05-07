@@ -400,6 +400,7 @@ static void ll_lock_cancel_bits(struct ldlm_lock *lock,
 	if (bits & (MDS_INODELOCK_LOOKUP | MDS_INODELOCK_PERM)) {
 		forget_all_cached_acls(inode);
 		clear_bit(LLIF_ACL_VALID, &lli->lli_flags);
+		ll_xattr_cache_remove_absent(inode);
 	}
 
 	iput(inode);

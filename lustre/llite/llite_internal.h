@@ -340,6 +340,8 @@ struct ll_inode_info {
 	struct rw_semaphore		lli_xattrs_list_rwsem;
 	struct mutex			lli_xattrs_enq_lock;
 	struct list_head		lli_xattrs; /* ll_xattr_entry->xe_list*/
+	/* bumped when the xattr cache is emptied, lli_xattrs_list_rwsem */
+	__u32				lli_xattrs_gen;
 	struct list_head		lli_lccs; /* list of ll_cl_context */
 	seqlock_t			lli_page_inv_lock;
 };
@@ -556,6 +558,17 @@ int ll_xattr_cache_insert(struct inode *inode,
 			  const char *name,
 			  char *buffer,
 			  size_t size);
+
+bool ll_xattr_cache_neg_gen(struct inode *inode, __u32 *gen);
+
+int ll_xattr_cache_insert_negative(struct inode *inode, const char *name,
+				   __u32 gen);
+
+void ll_xattr_cache_insert_absent(struct inode *inode, __u64 absent);
+
+bool ll_xattr_cache_check_negative(struct inode *inode, const char *name);
+
+void ll_xattr_cache_remove_absent(struct inode *inode);
 
 static inline bool obd_connect_has_secctx(struct obd_connect_data *data)
 {
@@ -937,7 +950,9 @@ struct ll_sb_info {
 				 ll_intent_mkdir_enabled:1,
 				 ll_sync_on_close:1,
 				 ll_xattr_cache_enabled:1,
-				 ll_xattr_cache_set:1; /* already set to 0/1 */
+				 ll_xattr_cache_set:1, /* already set to 0/1 */
+				 ll_neg_xattr_cache_enabled:1,
+				 ll_neg_xattr_cache_set:1; /* already set */
 
 	struct lustre_client_ocd ll_lco;
 

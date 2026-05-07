@@ -1916,6 +1916,41 @@ static ssize_t xattr_cache_store(struct kobject *kobj,
 }
 LUSTRE_RW_ATTR(xattr_cache);
 
+static ssize_t neg_xattr_cache_show(struct kobject *kobj,
+				    struct attribute *attr,
+				    char *buf)
+{
+	struct ll_sb_info *sbi = container_of(kobj, struct ll_sb_info,
+					      ll_kset.kobj);
+
+	return snprintf(buf, PAGE_SIZE, "%u\n",
+			sbi->ll_neg_xattr_cache_enabled);
+}
+
+static ssize_t neg_xattr_cache_store(struct kobject *kobj,
+				     struct attribute *attr,
+				     const char *buffer,
+				     size_t count)
+{
+	struct ll_sb_info *sbi = container_of(kobj, struct ll_sb_info,
+					      ll_kset.kobj);
+	bool val;
+	int rc;
+
+	rc = kstrtobool(buffer, &val);
+	if (rc)
+		return rc;
+
+	if (val && !test_bit(LL_SBI_XATTR_CACHE, sbi->ll_flags))
+		return -EOPNOTSUPP;
+
+	sbi->ll_neg_xattr_cache_enabled = val;
+	sbi->ll_neg_xattr_cache_set = 1;
+
+	return count;
+}
+LUSTRE_RW_ATTR(neg_xattr_cache);
+
 static ssize_t intent_mkdir_show(struct kobject *kobj,
 				 struct attribute *attr, char *buf)
 {
@@ -3028,6 +3063,9 @@ static struct attribute *llite_attrs[] = {
 	&lustre_attr_checksum_pages.attr,
 	&lustre_attr_client_type.attr,
 	&lustre_attr_default_easize.attr,
+	&lustre_attr_dir_read_on_open.attr,
+	&lustre_attr_enable_erasure_coding.attr,
+	&lustre_attr_enable_setstripe_gid.attr,
 	&lustre_attr_fast_read.attr,
 	&lustre_attr_folio_order_max.attr,
 	&lustre_attr_folio_order_min.attr,
@@ -3036,6 +3074,7 @@ static struct attribute *llite_attrs[] = {
 	&lustre_attr_foreign_symlink_upcall.attr,
 	&lustre_attr_foreign_symlink_upcall_info.attr,
 	&lustre_attr_fstype.attr,
+	&lustre_attr_file_heat.attr,
 	&lustre_attr_heat_decay_percentage.attr,
 	&lustre_attr_heat_period_second.attr,
 	&lustre_attr_hybrid_io.attr,
@@ -3053,6 +3092,7 @@ static struct attribute *llite_attrs[] = {
 	&lustre_attr_max_shrink.attr,
 	&lustre_attr_maxbytes.attr,
 	&lustre_attr_namelen_max.attr,
+	&lustre_attr_neg_xattr_cache.attr,
 	&lustre_attr_opencache_threshold_count.attr,
 	&lustre_attr_opencache_threshold_ms.attr,
 	&lustre_attr_opencache_max_ms.attr,
@@ -3087,20 +3127,16 @@ static struct attribute *llite_attrs[] = {
 	&lustre_attr_statfs_project.attr,
 	&lustre_attr_statfs_state.attr,
 	&lustre_attr_sync_on_close.attr,
-	&lustre_attr_xattr_cache.attr,
 	&lustre_attr_tiny_write.attr,
-	&lustre_attr_enable_erasure_coding.attr,
 	&lustre_attr_unaligned_dio.attr,
-	&lustre_attr_enable_setstripe_gid.attr,
-	&lustre_attr_file_heat.attr,
+	&lustre_attr_uuid.attr,
+	&lustre_attr_xattr_cache.attr,
 #ifdef CONFIG_LL_ENCRYPTION
 	&lustre_attr_enable_filename_encryption.attr,
 #endif
 #if defined(CONFIG_LL_ENCRYPTION) || defined(HAVE_LUSTRE_CRYPTO)
 	&lustre_attr_filename_enc_use_old_base64.attr,
 #endif
-	&lustre_attr_uuid.attr,
-	&lustre_attr_dir_read_on_open.attr,
 	NULL,
 };
 
