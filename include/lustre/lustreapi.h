@@ -1915,7 +1915,12 @@ int llapi_mirror_set(int fd, unsigned int id);
 int llapi_mirror_clear(int fd);
 ssize_t llapi_mirror_read(int fd, unsigned int id,
 			   void *buf, size_t count, off_t pos);
-ssize_t llapi_mirror_copy_many(int fd, __u16 src, __u16 *dst, size_t count);
+/* llapi_mirror_copy_many() deprecated in 2.18.0, use
+ * llapi_mirror_resync_many_params(), which reads from the mirrors that
+ * are not stale in the layout it is given
+ */
+ssize_t llapi_mirror_copy_many(int fd, __u16 src, __u16 *dst, size_t count)
+	__attribute__((deprecated("use llapi_mirror_resync_many_params()")));
 int llapi_mirror_copy(int fd, unsigned int src, unsigned int dst,
 		      off_t pos, size_t count);
 off_t llapi_mirror_data_seek(int fd, unsigned int id, off_t pos, size_t *size);

@@ -17146,6 +17146,67 @@ static inline int get_other_mirror_ids(int fd, __u16 *ids, int size,
 #define MIRROR_ID_NEG         0x8000
 #endif
 
+struct mirror_copy_data {
+	struct llapi_resync_comp *mcd_comps;
+	int mcd_count;
+	int mcd_size;
+	__u16 mcd_src;
+	__u16 *mcd_ids;
+	int mcd_ids_nr;
+};
+
+/*
+ * Collect the components of the target mirrors, and leave only the source
+ * mirror valid in @layout, since the resync engine reads from any mirror
+ * that is not stale there.
+ */
+static int mirror_copy_prep(struct llapi_layout *layout, void *cbdata)
+{
+	struct mirror_copy_data *mcd = cbdata;
+	struct llapi_resync_comp *comp;
+	uint32_t mirror_id, flags, id;
+	uint64_t start, end, pattern;
+	int i;
+
+	if (llapi_layout_mirror_id_get(layout, &mirror_id) < 0)
+		return -errno;
+
+	if (mirror_id == mcd->mcd_src) {
+		if (llapi_layout_comp_flags_clear(layout, LCME_FL_STALE) < 0)
+			return -errno;
+		return LLAPI_LAYOUT_ITER_CONT;
+	}
+
+	if (llapi_layout_comp_flags_set(layout, LCME_FL_STALE) < 0 ||
+	    llapi_layout_comp_flags_get(layout, &flags) < 0 ||
+	    llapi_layout_pattern_get(layout, &pattern) < 0)
+		return -errno;
+	/* only a copytool writes to an HSM or PCC mirror */
+	if (flags & LCME_FL_PARITY || pattern == LLAPI_LAYOUT_FOREIGN)
+		return LLAPI_LAYOUT_ITER_CONT;
+
+	for (i = 0; i < mcd->mcd_ids_nr; i++)
+		if (mirror_id == mcd->mcd_ids[i])
+			break;
+	if (i == mcd->mcd_ids_nr)
+		return LLAPI_LAYOUT_ITER_CONT;
+
+	if (mcd->mcd_count >= mcd->mcd_size)
+		return -EOVERFLOW;
+	if (llapi_layout_comp_id_get(layout, &id) < 0 ||
+	    llapi_layout_comp_extent_get(layout, &start, &end) < 0)
+		return -errno;
+
+	comp = &mcd->mcd_comps[mcd->mcd_count++];
+	comp->lrc_mirror_id = mirror_id;
+	comp->lrc_id = id;
+	comp->lrc_start = start;
+	comp->lrc_end = end;
+	comp->lrc_synced = true;
+
+	return LLAPI_LAYOUT_ITER_CONT;
+}
+
 static inline int lfs_mirror_copy(int argc, char **argv)
 {
 	int rc = CMD_HELP;
@@ -17154,7 +17215,13 @@ static inline int lfs_mirror_copy(int argc, char **argv)
 	int count = 0;
 	struct llapi_layout *layout = NULL;
 	struct llapi_resync_comp comp_array[1024] = { { 0 } };
+	struct llapi_resync_comp copy_array[1024] = { { 0 } };
+	struct mirror_copy_data mcd = { .mcd_comps = copy_array,
+					.mcd_size = ARRAY_SIZE(copy_array),
+					.mcd_ids = ids };
 	int comp_size = 0;
+	int copy_size;
+	struct stat st;
 	char *fname;
 	int fd = 0;
 	int c;
@@ -17296,7 +17363,6 @@ static inline int lfs_mirror_copy(int argc, char **argv)
 		goto close_fd;
 	}
 
-	/* get stale component info */
 	layout = llapi_layout_get_by_fd(fd, 0);
 	if (!layout) {
 		fprintf(stderr, "%s %s: failed to get layout of '%s': %s\n",
@@ -17304,10 +17370,10 @@ static inline int lfs_mirror_copy(int argc, char **argv)
 		rc = -errno;
 		goto free_ioc;
 	}
+	/* only stale components can be given to LL_LEASE_RESYNC_DONE */
 	comp_size = llapi_mirror_find_stale(layout, comp_array,
 					    ARRAY_SIZE(comp_array),
 					    ids, count);
-	llapi_layout_free(layout);
 	if (comp_size < 0) {
 		rc = comp_size;
 		goto free_ioc;
@@ -17329,9 +17395,64 @@ static inline int lfs_mirror_copy(int argc, char **argv)
 		goto free_ioc;
 	}
 
-	copied = llapi_mirror_copy_many(fd, read_mirror_id, ids, count);
-	if (copied < 0) {
-		rc = copied;
+	if (fstat(fd, &st) < 0) {
+		rc = -errno;
+		fprintf(stderr, "%s %s: cannot stat '%s': %s\n",
+			progname, argv[0], fname, strerror(-rc));
+		goto free_ioc;
+	}
+
+	/* the MDS instantiates the target components for the resync lease */
+	llapi_layout_free(layout);
+	layout = llapi_layout_get_by_fd(fd, 0);
+	if (!layout) {
+		rc = -errno;
+		fprintf(stderr, "%s %s: failed to get layout of '%s': %s\n",
+			progname, argv[0], fname, strerror(-rc));
+		goto free_ioc;
+	}
+	mcd.mcd_src = read_mirror_id;
+	mcd.mcd_ids_nr = count;
+	rc = llapi_layout_comp_iterate(layout, mirror_copy_prep, &mcd);
+	if (rc == -1)
+		rc = -errno;
+	if (rc < 0) {
+		fprintf(stderr,
+			"%s %s: cannot get target components of '%s': %s\n",
+			progname, argv[0], fname, strerror(-rc));
+		goto free_ioc;
+	}
+	copy_size = mcd.mcd_count;
+	if (!copy_size) {
+		rc = -EINVAL;
+		fprintf(stderr, "%s %s: no target components in '%s'\n",
+			progname, argv[0], fname);
+		goto free_ioc;
+	}
+
+	/* writes to targets that are not stale can grow the file */
+	rc = llapi_mirror_resync_many_params(fd, layout, copy_array, copy_size,
+					     0, st.st_size, 0, 0);
+
+	/* report only the mirrors with every component synced */
+	copied = 0;
+	for (i = 0; i < count; i++) {
+		bool found = false;
+		int j;
+
+		for (j = 0; j < copy_size; j++) {
+			if (copy_array[j].lrc_mirror_id != ids[i])
+				continue;
+			found = true;
+			if (!copy_array[j].lrc_synced)
+				break;
+		}
+		if (found && j == copy_size)
+			ids[copied++] = ids[i];
+	}
+	if (!copied) {
+		if (!rc)
+			rc = -EIO;
 		fprintf(stderr, "%s %s: copy error: %d\n",
 			progname, argv[0], rc);
 		goto free_ioc;
@@ -17369,6 +17490,7 @@ static inline int lfs_mirror_copy(int argc, char **argv)
 	rc = 0;
 
 free_ioc:
+	llapi_layout_free(layout);
 	free(ioc);
 close_fd:
 	close(fd);

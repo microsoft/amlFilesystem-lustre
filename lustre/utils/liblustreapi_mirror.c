@@ -486,149 +486,150 @@ off_t llapi_mirror_data_seek_flags(int fd, unsigned int id, __u32 ios_flags,
  *
  * Copy data contents from source mirror @src to multiple destinations
  * pointed by @dst. The destination array @dst will be altered to store
- * successfully copied mirrors.
+ * successfully copied mirrors. HSM and PCC mirrors in @dst are not copied.
  *
  * Return:
- * * %>0 Number of bytes has been read
- * * %negative on failure(last seen error)
+ * * %>0 Number of mirrors in @dst that were successfully copied
+ * * %negative on failure
  */
 ssize_t llapi_mirror_copy_many(int fd, __u16 src, __u16 *dst, size_t count)
 {
-	const size_t buflen = DEFAULT_IO_BUFLEN;
-	void *buf;
-	off_t pos = 0;
-	off_t data_end = 0;
-	ssize_t page_size;
-	ssize_t result = 0;
-	bool eof = false;
-	bool sparse;
-	int nr;
-	int i;
+	struct llapi_resync_comp *comp_array = NULL;
+	struct llapi_layout *layout;
+	struct stat st;
+	bool src_found = false;
+	int comp_size = 0;
+	int num_comps = 0;
+	size_t i, nr = 0;
+	int j;
 	int rc;
 
 	if (!count)
 		return 0;
 
-	page_size = sysconf(_SC_PAGESIZE);
-	if (page_size < 0) {
+	if (fstat(fd, &st) < 0)
+		return -errno;
+
+	layout = llapi_layout_get_by_fd(fd, 0);
+	if (!layout)
+		return -errno;
+
+	rc = llapi_layout_comp_use(layout, LLAPI_LAYOUT_COMP_USE_FIRST);
+	while (rc == 0) {
+		comp_size++;
+		rc = llapi_layout_comp_use(layout, LLAPI_LAYOUT_COMP_USE_NEXT);
+	}
+	if (rc < 0) {
 		rc = -errno;
-		return rc;
+		goto out_free;
 	}
 
-	rc = posix_memalign(&buf, page_size, buflen);
-	if (rc) /* error code is returned directly */
-		return -rc;
-	(void)mlock(buf, buflen);
+	comp_array = calloc(comp_size, sizeof(*comp_array));
+	if (!comp_array) {
+		rc = -ENOMEM;
+		goto out_free;
+	}
 
-	sparse = llapi_mirror_is_sparse(fd, src);
+	rc = llapi_layout_comp_use(layout, LLAPI_LAYOUT_COMP_USE_FIRST);
+	while (rc == 0) {
+		struct llapi_resync_comp *comp = &comp_array[num_comps];
+		uint64_t start, end, pattern;
+		uint32_t flags;
+		uint32_t id;
 
-	nr = count;
-	if (sparse) {
-		/* for sparse src we have to be sure that dst has no
-		 * data in src holes, so truncate it first
-		 */
-		for (i = 0; i < nr; i++) {
-			rc = llapi_mirror_truncate(fd, dst[i], pos);
-			if (rc < 0) {
-				result = rc;
-				/* exclude the failed one */
-				dst[i] = dst[--nr];
-				i--;
-				continue;
-			}
-		}
-		if (!nr) 
+		rc = llapi_layout_comp_flags_get(layout, &flags);
+		if (rc < 0) {
+			rc = -errno;
 			goto out_free;
-	}
+		}
+		if (flags & LCME_FL_PARITY)
+			goto next;
+		rc = llapi_layout_pattern_get(layout, &pattern);
+		if (rc < 0) {
+			rc = -errno;
+			goto out_free;
+		}
+		/* only a copytool writes to an HSM or PCC mirror */
+		if (pattern == LLAPI_LAYOUT_FOREIGN)
+			goto next;
 
-	while (!eof) {
-		off_t data_off;
-		ssize_t bytes_read;
-		size_t to_write, to_read;
-
-		if (sparse && pos >= data_end) {
-			size_t data_size;
-
-			data_off = llapi_mirror_data_seek(fd, src, pos,
-							  &data_size);
-			if (data_off < 0) {
-				/* Non-fatal, switch to full copy */
-				sparse = false;
-				continue;
-			}
-			if (!data_size) {
-				/* hole at the end of file, set pos to the
-				 * data_off, so truncate block at the end
-				 * will set final dst size.
-				 */
-				pos = data_off;
+		rc = llapi_layout_mirror_id_get(layout, &id);
+		if (rc < 0) {
+			rc = -errno;
+			goto out_free;
+		}
+		if (id == src)
+			src_found = true;
+		for (i = 0; i < count; i++) {
+			if (id == dst[i])
 				break;
-			}
-
-			data_end = data_off + data_size;
-			/* align by page */
-			pos = data_off & ~(page_size - 1);
-			data_end = ((data_end - 1) | (page_size - 1)) + 1;
-			to_read = MIN(data_end - pos, buflen);
-		} else {
-			to_read = buflen;
 		}
+		if (i == count)
+			goto next;
 
-		bytes_read = llapi_mirror_read(fd, src, buf, to_read, pos);
-		if (!bytes_read) { /* end of file */
-			break;
-		} else if (bytes_read < 0) {
-			result = bytes_read;
-			nr = 0;
-			llapi_error(LLAPI_MSG_ERROR, result,
-				    "error reading bytes %ld-%ld of mirror %u",
-				    pos, to_read, src);
-			break;
+		comp->lrc_mirror_id = id;
+		rc = llapi_layout_comp_id_get(layout, &id);
+		if (rc < 0) {
+			rc = -errno;
+			goto out_free;
 		}
-
-		/* round up to page align to make direct IO happy.
-		 * this implies the last segment to write. */
-		to_write = ((bytes_read - 1) | (page_size - 1)) + 1;
-
-		for (i = 0; i < nr; i++) {
-			ssize_t written;
-
-			written = llapi_mirror_write(fd, dst[i], buf,
-						      to_write, pos);
-			if (written < 0) {
-				result = written;
-
-				/* this mirror is not written succesfully,
-				 * get rid of it from the array */
-				dst[i] = dst[--nr];
-				i--;
-				continue;
-			}
-			assert(written == to_write);
+		rc = llapi_layout_comp_extent_get(layout, &start, &end);
+		if (rc < 0) {
+			rc = -errno;
+			goto out_free;
 		}
-		pos += bytes_read;
-		eof = bytes_read < to_read;
+		comp->lrc_id = id;
+		comp->lrc_start = start;
+		comp->lrc_end = end;
+		comp->lrc_synced = true;
+		num_comps++;
+next:
+		rc = llapi_layout_comp_use(layout, LLAPI_LAYOUT_COMP_USE_NEXT);
+	}
+	if (rc < 0) {
+		rc = -errno;
+		goto out_free;
+	}
+	if (!num_comps) {
+		rc = -EINVAL;
+		goto out_free;
+	}
+	/* an empty file copies nothing, so the source is never looked up */
+	if (src && !src_found) {
+		rc = -ENOENT;
+		goto out_free;
 	}
 
-	if (nr > 0) {
-		for (i = 0; i < nr; i++) {
-			rc = llapi_mirror_truncate_copy(fd, dst[i], pos);
-			if (rc < 0) {
-				result = rc;
+	/*
+	 * page-aligned writes past EOF to a target mirror that is not stale
+	 * grow the file, so stop at the size from before the copy
+	 */
+	rc = mirror_resync_many_from(fd, layout, comp_array, num_comps, 0,
+				     st.st_size, 0, 0, src);
 
-				/* exclude the failed one */
-				dst[i] = dst[--nr];
-				--i;
+	/* keep only the mirrors with every component synced */
+	for (i = 0; i < count; i++) {
+		bool found = false;
+
+		for (j = 0; j < num_comps; j++) {
+			if (comp_array[j].lrc_mirror_id != dst[i])
 				continue;
-			}
+			found = true;
+			if (!comp_array[j].lrc_synced)
+				break;
 		}
+		if (found && j == num_comps)
+			dst[nr++] = dst[i];
 	}
-
+	if (!nr && !rc)
+		rc = -EIO;
 out_free:
-	(void)munlock(buf, buflen);
-	free(buf);
+	llapi_layout_free(layout);
+	free(comp_array);
 
-	return nr > 0 ? nr : result;
+	if (nr > 0)
+		return nr;
+	return rc;
 }
 
 /**

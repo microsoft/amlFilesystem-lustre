@@ -250,7 +250,10 @@ static void mirror_copy(int argc, char *argv[])
 
 	check_id(fd, id);
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 	result = llapi_mirror_copy_many(fd, id, ids, count);
+#pragma GCC diagnostic pop
 	syserrx(result < 0, "copy error: %zd", result);
 
 	fprintf(stdout, "mirror copied successfully: ");

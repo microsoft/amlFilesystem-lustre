@@ -2418,8 +2418,8 @@ create_files_37() {
 
 test_37()
 {
-	[ $MDS1_VERSION -lt $(version_code 2.11.57) ] &&
-		skip "Need MDS version at least 2.11.57"
+	(( $MDS1_VERSION >= $(version_code v2_11_56_0-70-g14171e787d) )) ||
+		skip "Need MDS >= 2.11.56.70 for 'lfs mirror write'"
 
 	local tf=$DIR/$tfile
 	local tf2=$DIR/$tfile-2
@@ -2455,8 +2455,21 @@ test_37()
 		$LCTL set_param ldlm.namespaces.*.lru_size=clear > /dev/null
 		sum=$($LFS mirror read -N $i $tf | md5sum)
 		[ "$sum" = "${checksums[$i]}" ] ||
-			error "$i: mismatch: \'${checksums[$i]}\' vs. \'$sum\'"
+			error "$i: mismatch: '${checksums[$i]}' vs. '$sum'"
 	done
+
+	# verify llapi_mirror_copy_many()
+	echo "Verifying mirror_io copy .."
+	mirror_io copy -i ${mirror_array[0]} -t ${mirror_array[2]} $tf ||
+		error "mirror_io copy failed"
+
+	cancel_lru_locks osc
+	sum=$($LFS mirror read -N ${mirror_array[2]} $tf | md5sum)
+	[[ "$sum" == "${checksums[1]}" ]] ||
+		error "3: mismatch after mirror_io copy '$sum'"
+	sum=$($LFS mirror read -N ${mirror_array[1]} $tf | md5sum)
+	[[ "$sum" == "${checksums[2]}" ]] ||
+		error "2: changed by mirror_io copy '$sum'"
 
 	# verify mirror write
 	echo "Verifying mirror write .."
@@ -2464,7 +2477,7 @@ test_37()
 
 	sum=$($LFS mirror read -N2 $tf | md5sum)
 	[[ "$sum" = "${checksums[1]}" ]] ||
-		error "2: mismatch \'${checksums[1]}\' vs. \'$sum\'"
+		error "2: mismatch '${checksums[1]}' vs. '$sum'"
 
 	# verify mirror copy, write to this mirrored file will invalidate
 	# the other two mirrors
@@ -2478,8 +2491,8 @@ test_37()
 	remount_client $MOUNT
 	for i in "${mirror_array[@]}"; do
 		sum=$($LFS mirror read -N $i $tf | md5sum)
-		[ "$sum" = "${checksums[1]}" ] ||
-			error "$i: mismatch checksum after copy \'$sum\'"
+		[[ "$sum" = "${checksums[1]}" ]] ||
+			error "$i: mismatch checksum after copy '$sum'"
 	done
 
 	rm -f $tf
@@ -3695,10 +3708,10 @@ run_test 50A "mirror split update layout generation"
 test_50a() {
 	$LCTL get_param osc.*.import | grep -q 'connect_flags:.*seek' ||
 		skip "OST does not support SEEK_HOLE"
-	[ "$FSTYPE" != "zfs" ] ||
+	[[ "$FSTYPE" != "zfs" ]] ||
 		skip "lseek for ZFS is not accurate if obj is not committed"
-	(( OST1_VERSION >= $(version_code 2.15.58) )) ||
-		skip "Need OST version at least 2.15.58 for unaligned DIO"
+	(( OST1_VERSION >= $(version_code v2_15_59-6-g0e6e60b123) )) ||
+		skip "Need OST version at least 2.15.59.6 for unaligned DIO"
 
 	local file=$DIR/$tdir/$tfile
 	local offset
@@ -3723,11 +3736,11 @@ test_50a() {
 	echo " ** verify sparseness"
 	offset=$(lseek_test -d 1000 $file)
 	echo "    first data offset: $offset"
-	[[ $offset == 1000 ]] &&
+	(( $offset != 1000 )) ||
 		error "src: data is not expected at offset $offset"
 	offset=$(lseek_test -l 3500000 $file)
 	echo "    hole at the end: $offset"
-	[[ $offset == 3500000 ]] ||
+	(( $offset == 3500000 )) ||
 		error "src: hole is expected at offset $offset"
 
 	echo " ** extend the file with new mirror"
@@ -3741,7 +3754,7 @@ test_50a() {
 	sum_1=$($LFS mirror read -N 1 $file | md5sum)
 	sum_2=$($LFS mirror read -N 2 $file | md5sum)
 	[[ $sum_1 == $sum_2 ]] ||
-		error "data mismatch: \'$sum_1\' vs. \'$sum_2\'"
+		error "data mismatch: '$sum_1' vs. '$sum_2'"
 
 	# stale first mirror
 	$LFS setstripe --comp-set -I0x10001 --comp-flags=stale $file
@@ -3750,11 +3763,11 @@ test_50a() {
 	echo " ** verify mirror #2 sparseness"
 	offset=$(lseek_test -d 1000 $file)
 	echo "    first data offset: $offset"
-	[[ $offset == 1000 ]] &&
+	(( $offset != 1000 )) ||
 		error "dst: data is not expected at offset $offset"
 	offset=$(lseek_test -l 3500000 $file)
 	echo "    hole at the end: $offset"
-	[[ $offset == 3500000 ]] ||
+	(( $offset == 3500000 )) ||
 		error "dst: hole is expected at offset $offset"
 
 	echo " ** copy mirror #2 to mirror #1"
@@ -3762,11 +3775,11 @@ test_50a() {
 	$LFS getstripe $file | grep lcme_flags | grep stale > /dev/null &&
 		error "$file still has stale component"
 
-	# check llapi_mirror_copy_many correctness
+	# check llapi_mirror_resync_many_params correctness
 	sum_1=$($LFS mirror read -N 1 $file | md5sum)
 	sum_2=$($LFS mirror read -N 2 $file | md5sum)
 	[[ $sum_1 == $sum_2 ]] ||
-		error "data mismatch: \'$sum_1\' vs. \'$sum_2\'"
+		error "data mismatch: '$sum_1' vs. '$sum_2'"
 
 	# stale 1st component of mirror #2 before lseek call
 	$LFS setstripe --comp-set -I0x20001 --comp-flags=stale $file
@@ -3774,11 +3787,11 @@ test_50a() {
 	echo " ** verify mirror #1 sparseness again"
 	offset=$(lseek_test -d 1000 $file)
 	echo "    first data offset: $offset"
-	[[ $offset == 1000 ]] &&
+	(( $offset != 1000 )) ||
 		error "dst: data is not expected at offset $offset"
 	offset=$(lseek_test -l 3500000 $file)
 	echo "    hole at the end: $offset"
-	[[ $offset == 3500000 ]] ||
+	(( $offset == 3500000 )) ||
 		error "dst: hole is expected at offset $offset"
 
 	cancel_lru_locks osc
@@ -3795,7 +3808,7 @@ run_test 50a "mirror extend/copy preserves sparseness"
 test_50b() {
 	$LCTL get_param osc.*.import | grep -q 'connect_flags:.*seek' ||
 		skip "OST does not support SEEK_HOLE"
-	[ "$FSTYPE" != "zfs" ] ||
+	[[ "$FSTYPE" != "zfs" ]] ||
 		skip "lseek for ZFS is not accurate if obj is not committed"
 
 	local file=$DIR/$tdir/$tfile
@@ -3830,11 +3843,11 @@ test_50b() {
 	echo " ** resync mirror #2 to mirror #1"
 	$LFS mirror resync $file
 
-	# check llapi_mirror_copy_many correctness
+	# check llapi_mirror_resync_many correctness
 	sum_1=$($LFS mirror read -N 1 $file | md5sum)
 	sum_2=$($LFS mirror read -N 2 $file | md5sum)
 	[[ $sum_1 == $sum_2 ]] ||
-		error "data mismatch: \'$sum_1\' vs. \'$sum_2\'"
+		error "data mismatch: '$sum_1' vs. '$sum_2'"
 
 	cancel_lru_locks osc
 
@@ -3863,11 +3876,11 @@ test_50b() {
 	$LFS getstripe $file | grep 'lcme_flags:.*stale' > /dev/null &&
 		error "$file still has stale component"
 
-	# check llapi_mirror_copy_many correctness
+	# check llapi_mirror_resync_many correctness
 	sum_1=$($LFS mirror read -N 1 $file | md5sum)
 	sum_2=$($LFS mirror read -N 2 $file | md5sum)
 	[[ $sum_1 == $sum_2 ]] ||
-		error "data mismatch: \'$sum_1\' vs. \'$sum_2\'"
+		error "data mismatch: '$sum_1' vs. '$sum_2'"
 
 	cancel_lru_locks osc
 
@@ -3907,7 +3920,7 @@ run_test 50c "punch_hole/mmap_write stale other mirrors"
 test_50d() {
 	$LCTL get_param osc.*.import | grep -q 'connect_flags:.*seek' ||
 		skip "OST does not support SEEK_HOLE"
-	[ "$FSTYPE" != "zfs" ] ||
+	[[ "$FSTYPE" != "zfs" ]] ||
 		skip "lseek for ZFS is not accurate if obj is not committed"
 
 	local file=$DIR/$tdir/$tfile
@@ -3928,7 +3941,7 @@ test_50d() {
 	prt=$(fallocate -p -o 0 -l 1M $file 2>&1)
 	rc=$?
 
-	if [[ $rc -eq 0 ]]; then
+	if (( rc == 0 )); then
 		verify_flr_state $file "wp"
 	elif [[ ! $prt =~ unsupported ]]; then
 		error "punch hole in $file failed: $prt"
@@ -3945,11 +3958,11 @@ test_50d() {
 	echo " ** resync mirror #2"
 	$LFS mirror resync $file
 
-	# check llapi_mirror_copy_many correctness
+	# check llapi_mirror_resync_many correctness
 	sum_1=$($LFS mirror read -N 1 $file | md5sum)
 	sum_2=$($LFS mirror read -N 2 $file | md5sum)
 	[[ $sum_1 == $sum_2 ]] ||
-		error "data mismatch: \'$sum_1\' vs. \'$sum_2\'"
+		error "data mismatch: '$sum_1' vs. '$sum_2'"
 
 	cancel_lru_locks osc
 

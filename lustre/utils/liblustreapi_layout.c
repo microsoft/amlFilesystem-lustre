@@ -4543,9 +4543,12 @@ int llapi_mirror_find_stale(struct llapi_layout *layout,
 					     mirror_ids, ids_nr, 0);
 }
 
-/* locate @layout to a valid component covering file [file_start, file_end) */
-int llapi_mirror_find(struct llapi_layout *layout, uint64_t file_start,
-		      uint64_t file_end, uint64_t *endp)
+/*
+ * locate @layout to a valid component covering file [file_start, file_end),
+ * or to any component of mirror @src_id, even if stale, if it is nonzero
+ */
+static int mirror_find(struct llapi_layout *layout, uint64_t file_start,
+		       uint64_t file_end, uint64_t *endp, uint32_t src_id)
 {
 	uint32_t mirror_id = 0;
 	int rc;
@@ -4563,7 +4566,7 @@ int llapi_mirror_find(struct llapi_layout *layout, uint64_t file_start,
 		if (rc < 0)
 			return rc;
 
-		if (flags & LCME_FL_STALE)
+		if ((flags & LCME_FL_STALE) && !src_id)
 			goto next;
 
 		if (flags & LCME_FL_PARITY)
@@ -4576,6 +4579,9 @@ int llapi_mirror_find(struct llapi_layout *layout, uint64_t file_start,
 		rc = llapi_layout_mirror_id_get(layout, &rid);
 		if (rc < 0)
 			return rc;
+
+		if (src_id && rid != src_id)
+			goto next;
 
 		rc = llapi_layout_comp_id_get(layout, &id);
 		if (rc < 0)
@@ -4605,6 +4611,12 @@ int llapi_mirror_find(struct llapi_layout *layout, uint64_t file_start,
 		return -ENOENT;
 
 	return mirror_id;
+}
+
+int llapi_mirror_find(struct llapi_layout *layout, uint64_t file_start,
+		      uint64_t file_end, uint64_t *endp)
+{
+	return mirror_find(layout, file_start, file_end, endp, 0);
 }
 
 /*
@@ -4667,6 +4679,7 @@ llapi_resync_progress_account(struct llapi_resync_progress *progress,
  * @end: end of the file range to copy
  * @bandwidth_bytes_sec: bandwidth limit, 0 for none
  * @progress: --stats and bandwidth state, or NULL
+ * @src_id: mirror to copy from even if stale, or 0 for any in-sync mirror
  *
  * Return: the first error of a component that was not synced, with
  * lrc_synced cleared for it, or a fatal error with lrc_synced cleared for
@@ -4695,7 +4708,8 @@ static int llapi_mirror_resync_data(int fd, struct llapi_layout *layout,
 				    int comp_size, const bool *is_parity,
 				    uint64_t start, uint64_t end,
 				    uint64_t bandwidth_bytes_sec,
-				    struct llapi_resync_progress *progress)
+				    struct llapi_resync_progress *progress,
+				    uint32_t src_id)
 {
 	struct stat stbuf;
 	size_t buflen = 64 << 20; /* 64M */
@@ -4757,8 +4771,8 @@ static int llapi_mirror_resync_data(int fd, struct llapi_layout *layout,
 			off_t tmp_off;
 
 			if (pos >= mirror_end || !src) {
-				rc = llapi_mirror_find(layout, pos, end,
-							&mirror_end);
+				rc = mirror_find(layout, pos, end, &mirror_end,
+						 src_id);
 				if (rc < 0) {
 					llapi_error(LLAPI_MSG_ERROR, rc,
 						    "cannot find source mirror");
@@ -6828,44 +6842,12 @@ out:
 	return rc;
 }
 
-/**
- * llapi_mirror_resync_many_params() - Resync stale components of a file
- * @fd: file descriptor of the file, with a resync lease held
- * @layout: layout of the file, read after taking the resync lease
- * @comp_array: stale components, from llapi_mirror_find_stale_flags()
- * @comp_size: number of entries in @comp_array
- * @start: start of the file range of data components to copy
- * @end: end of the file range of data components to copy
- * @stats_interval_sec: interval of --stats progress lines, 0 for none
- * @bandwidth_bytes_sec: bandwidth limit, 0 for none
- *
- * Data components are copied from an in-sync mirror over [@start, @end).
- * Parity (EC) components are then recomputed whole from the data
- * components they protect, so a parity component whose data component is
- * in @comp_array and was not synced is not synced either, nor is one whose
- * data component is stale and not in @comp_array (-EINVAL).  A parity
- * component with no data component, left by a mirror split, or with an EC
- * layout version this library does not know, cannot be recomputed: it is
- * skipped with a warning and stays stale, with lrc_synced cleared.
- *
- * Each entry's lrc_synced tells whether that component was synced, also
- * when an error is returned: an error in one component does not undo the
- * others, so the caller can still clear LCME_FL_STALE of those synced.
- *
- * A parity component with an OST that cannot be reached at once fails the
- * call with -EAGAIN rather than wait for the OST, and the parity
- * components after it are not resynced.  A caller that would rather wait
- * can check the OSTs with llapi_ec_osts_check() first, and call again once
- * they answer.
- *
- * Return: 0 if every component was synced or skipped, -EAGAIN if an OST
- * of a parity component could not be reached, else the first error
- */
-int llapi_mirror_resync_many_params(int fd, struct llapi_layout *layout,
-				    struct llapi_resync_comp *comp_array,
-				    int comp_size, uint64_t start, uint64_t end,
-				    unsigned long stats_interval_sec,
-				    uint64_t bandwidth_bytes_sec)
+/* copy from mirror @src_id even if stale, or from any valid mirror if zero */
+int mirror_resync_many_from(int fd, struct llapi_layout *layout,
+			    struct llapi_resync_comp *comp_array,
+			    int comp_size, uint64_t start, uint64_t end,
+			    unsigned long stats_interval_sec,
+			    uint64_t bandwidth_bytes_sec, uint32_t src_id)
 {
 	struct llapi_resync_progress progress = { 0 };
 	struct llapi_resync_progress *progress_ptr = NULL;
@@ -6925,7 +6907,7 @@ int llapi_mirror_resync_many_params(int fd, struct llapi_layout *layout,
 		rc = llapi_mirror_resync_data(fd, layout, comp_array,
 					      comp_size, is_parity, start, end,
 					      bandwidth_bytes_sec,
-					      progress_ptr);
+					      progress_ptr, src_id);
 	}
 
 	/* a fatal data error has cleared lrc_synced of every data component,
@@ -6959,6 +6941,50 @@ out_unsynced:
 	for (i = 0; i < comp_size; i++)
 		comp_array[i].lrc_synced = false;
 	goto out;
+}
+
+/**
+ * llapi_mirror_resync_many_params() - Resync stale components of a file
+ * @fd: file descriptor of the file, with a resync lease held
+ * @layout: layout of the file, read after taking the resync lease
+ * @comp_array: stale components, from llapi_mirror_find_stale_flags()
+ * @comp_size: number of entries in @comp_array
+ * @start: start of the file range of data components to copy
+ * @end: end of the file range of data components to copy
+ * @stats_interval_sec: interval of --stats progress lines, 0 for none
+ * @bandwidth_bytes_sec: bandwidth limit, 0 for none
+ *
+ * Data components are copied from an in-sync mirror over [@start, @end).
+ * Parity (EC) components are then recomputed whole from the data
+ * components they protect, so a parity component whose data component is
+ * in @comp_array and was not synced is not synced either, nor is one whose
+ * data component is stale and not in @comp_array (-EINVAL).  A parity
+ * component with no data component, left by a mirror split, or with an EC
+ * layout version this library does not know, cannot be recomputed: it is
+ * skipped with a warning and stays stale, with lrc_synced cleared.
+ *
+ * Each entry's lrc_synced tells whether that component was synced, also
+ * when an error is returned: an error in one component does not undo the
+ * others, so the caller can still clear LCME_FL_STALE of those synced.
+ *
+ * A parity component with an OST that cannot be reached at once fails the
+ * call with -EAGAIN rather than wait for the OST, and the parity
+ * components after it are not resynced.  A caller that would rather wait
+ * can check the OSTs with llapi_ec_osts_check() first, and call again once
+ * they answer.
+ *
+ * Return: 0 if every component was synced or skipped, -EAGAIN if an OST
+ * of a parity component could not be reached, else the first error
+ */
+int llapi_mirror_resync_many_params(int fd, struct llapi_layout *layout,
+				    struct llapi_resync_comp *comp_array,
+				    int comp_size, uint64_t start, uint64_t end,
+				    unsigned long stats_interval_sec,
+				    uint64_t bandwidth_bytes_sec)
+{
+	return mirror_resync_many_from(fd, layout, comp_array, comp_size,
+				       start, end, stats_interval_sec,
+				       bandwidth_bytes_sec, 0);
 }
 
 int llapi_mirror_resync_many(int fd, struct llapi_layout *layout,

@@ -1,4 +1,4 @@
-.TH LLAPI_MIRROR_FIND_STALE 3 2026-10-21 "Lustre User API" "Lustre Library Functions"
+.TH LLAPI_MIRROR_FIND_STALE 3 2026-12-03 "Lustre User API" "Lustre Library Functions"
 .SH NAME
 llapi_mirror_find_stale, llapi_mirror_find_stale_flags \- find stale components
 .SH SYNOPSIS
@@ -58,9 +58,8 @@ has
 collects only data components, and never the parity components
 .RB ( LCME_FL_PARITY )
 of an Erasure Coded (EC) file. Use it when the caller writes file data
-into the stale components itself, for example with
-.BR llapi_mirror_copy_many ():
-a parity component must not be written with file data.
+into the stale components itself: a parity component must not be
+written with file data.
 .PP
 .BR llapi_mirror_find_stale_flags ()
 also collects the kinds of component given in
@@ -159,7 +158,6 @@ is part of it since release 2.18.0.
 .BR lfs-mirror-resync (1),
 .BR llapi_layout_comp_use (3),
 .BR llapi_layout_get_by_fd (3),
-.BR llapi_mirror_copy_many (3),
 .BR llapi_mirror_resync_many (3),
 .BR llapi_layout (7),
 .BR lustreapi (7)
