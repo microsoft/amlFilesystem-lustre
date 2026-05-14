@@ -484,9 +484,10 @@ run_metabench() {
 }
 
 run_simul() {
-	SIMUL=${SIMUL:=$(which simul 2> /dev/null || true)}
-	[ x$SIMUL = x ] && skip_env "simul not found"
-	[ "$NFSCLIENT" ] && skip "skipped for NFSCLIENT mode"
+	SIMUL=${SIMUL:-$(which ll_simul 2> /dev/null ||
+			 which simul 2> /dev/null || true)}
+	[[ -n "$SIMUL" ]] || skip_env "simul not found"
+	[[ -z "$NFSCLIENT" ]] || skip "skipped for NFSCLIENT mode"
 
 	# threads per client
 	simul_THREADS=${simul_THREADS:-2}
@@ -499,6 +500,7 @@ run_simul() {
 
 	local testdir=$DIR/d0.simul
 	test_mkdir $testdir
+	stack_trap "rm -rf $testdir"
 	setstripe_getstripe $testdir $simul_STRIPEPARAMS
 
 	# mpi_run uses mpiuser
@@ -511,7 +513,7 @@ run_simul() {
 
 	echo "+ $cmd"
 	# find out if we need to use srun by checking $SRUN_PARTITION
-	if [ "$SRUN_PARTITION" ]; then
+	if [[ -n "$SRUN_PARTITION" ]]; then
 		$SRUN $SRUN_OPTIONS -D $testdir -w $clients -N $num_clients \
 			-n $((num_clients * simul_THREADS)) -p $SRUN_PARTITION \
 			-- $cmd
@@ -522,10 +524,7 @@ run_simul() {
 
 	local rc=$?
 
-	if [ $rc != 0 ] ; then
-		error "simul failed! $rc"
-	fi
-	rm -rf $testdir
+	(( $rc == 0 )) || error "simul failed! $rc"
 }
 
 run_mdtest() {

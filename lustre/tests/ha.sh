@@ -115,7 +115,8 @@
 
 #set -x
 
-SIMUL=${SIMUL:-$(which simul 2> /dev/null || true)}
+SIMUL=${SIMUL:-$(which ll_simul 2> /dev/null ||
+		 which simul 2> /dev/null || true)}
 IOR=${IOR:-$(which IOR 2> /dev/null || true)}
 MDTEST=${MDTEST:-$(which mdtest 2> /dev/null || true)}
 
