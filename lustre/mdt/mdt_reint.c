@@ -1533,7 +1533,7 @@ static int mdt_reint_setattr(struct mdt_thread_info *info,
 			} else {
 				struct lu_fid *pfid = &info->mti_tmp_fid1;
 				struct lu_name *pname = &info->mti_name;
-				const char dotdot[] = "..";
+				static const char dotdot[] = "..";
 				struct mdt_object *pobj;
 
 				fid_zero(pfid);
@@ -2931,6 +2931,7 @@ lock_parent:
 
 	if (mdt_object_remote(sobj)) {
 		struct md_attr *ma2 = &info->mti_attr2;
+
 		ma2->ma_need = MA_INODE;
 		rc = mo_attr_get(env, mdt_object_child(sobj), ma2);
 		if (rc)

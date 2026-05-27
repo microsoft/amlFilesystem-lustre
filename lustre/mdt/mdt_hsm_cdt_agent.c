@@ -63,12 +63,12 @@ int mdt_hsm_agent_register(struct mdt_thread_info *mti,
 	struct coordinator	*cdt = &mti->mti_mdt->mdt_coordinator;
 	struct hsm_agent	*ha, *tmp;
 	int			 rc;
+
 	ENTRY;
 
 	/* no coordinator started, so we cannot serve requests */
 	if (!cdt_getref_try(cdt)) {
-		LCONSOLE_WARN("HSM coordinator thread is not running - "
-			      "denying agent registration.\n");
+		LCONSOLE_WARN("HSM coordinator thread is not running - denying agent registration.\n");
 		/* The client will resend the request if starting */
 		RETURN(cdt->cdt_state == CDT_RUNNING ? -EINPROGRESS : -ENXIO);
 	}
@@ -141,6 +141,7 @@ int mdt_hsm_agent_register_mask(struct mdt_thread_info *mti,
 {
 	int		 rc, i, nr_archives = 0;
 	__u32		*archive_id = NULL;
+
 	ENTRY;
 
 	nr_archives = hweight32(archive_mask);
@@ -180,6 +181,7 @@ int mdt_hsm_agent_unregister(struct mdt_thread_info *mti,
 	struct coordinator	*cdt = &mti->mti_mdt->mdt_coordinator;
 	struct hsm_agent	*ha;
 	int			 rc;
+
 	ENTRY;
 
 	/* no coordinator started, so we cannot serve requests */
@@ -226,6 +228,7 @@ int mdt_hsm_agent_update_statistics(struct coordinator *cdt,
 {
 	struct hsm_agent	*ha;
 	int			 rc;
+
 	ENTRY;
 
 	down_read(&cdt->cdt_agent_lock);
@@ -265,6 +268,7 @@ int mdt_hsm_find_best_agent(struct coordinator *cdt, __u32 archive,
 {
 	int			 rc = -EAGAIN, i, load = -1;
 	struct hsm_agent	*ha;
+
 	ENTRY;
 
 	/* Choose an export to send a copytool req to */
@@ -301,6 +305,7 @@ static int mdt_hsm_send_action_to_each_archive(struct mdt_thread_info *mti,
 	int i;
 	/* return error by default in case all archive_ids have unregistered */
 	int rc = -EAGAIN;
+
 	ENTRY;
 
 	/* send action to all registered archive_ids */
@@ -319,14 +324,14 @@ static int mdt_hsm_send_action_to_each_archive(struct mdt_thread_info *mti,
 						  ha->ha_archive_id[i], 0,
 						  hai);
 			if (rc) {
-				CERROR("%s: unable to add HSM remove request "
-				       "for "DFID": rc=%d\n",
+				CERROR("%s: unable to add HSM remove request for "
+				       DFID": rc=%d\n",
 				       mdt_obd_name(mti->mti_mdt),
 				       PFID(&hai->hai_fid), rc);
 				break;
 			} else {
-				CDEBUG(D_HSM, "%s: added HSM remove request "
-				       "for "DFID", archive_id=%d\n",
+				CDEBUG(D_HSM, "%s: added HSM remove request for "
+				       DFID", archive_id=%d\n",
 				       mdt_obd_name(mti->mti_mdt),
 				       PFID(&hai->hai_fid),
 				       ha->ha_archive_id[i]);
@@ -573,8 +578,7 @@ int mdt_hsm_agent_send(struct mdt_thread_info *mti, struct hsm_scan_request *rq,
 			class_export_put(exp);
 		/* This should clean up agents on evicted exports */
 		rc = -ENOENT;
-		CERROR("%s: agent uuid (%s) not found, unregistering:"
-		       " rc = %d\n",
+		CERROR("%s: agent uuid (%s) not found, unregistering: rc = %d\n",
 		       mdt_obd_name(mdt), obd_uuid2str(&uuid), rc);
 		mdt_hsm_agent_unregister(mti, &uuid);
 		GOTO(update_records, rc);
@@ -644,6 +648,7 @@ static void *mdt_hsm_agent_debugfs_start(struct seq_file *s, loff_t *off)
 	struct coordinator	*cdt = &mdt->mdt_coordinator;
 	struct list_head	*pos;
 	loff_t			 i;
+
 	ENTRY;
 
 	down_read(&cdt->cdt_agent_lock);
@@ -673,6 +678,7 @@ static void *mdt_hsm_agent_debugfs_next(struct seq_file *s, void *v, loff_t *p)
 	struct mdt_device	*mdt = s->private;
 	struct coordinator	*cdt = &mdt->mdt_coordinator;
 	struct list_head	*pos = v;
+
 	ENTRY;
 
 	if (pos == SEQ_START_TOKEN)
@@ -694,6 +700,7 @@ static int mdt_hsm_agent_debugfs_show(struct seq_file *s, void *v)
 	struct list_head	*pos = v;
 	struct hsm_agent	*ha;
 	int			 i;
+
 	ENTRY;
 
 	if (pos == SEQ_START_TOKEN)
@@ -702,7 +709,7 @@ static int mdt_hsm_agent_debugfs_show(struct seq_file *s, void *v)
 	ha = list_entry(pos, struct hsm_agent, ha_list);
 	seq_printf(s, "uuid=%s archive_id=", ha->ha_uuid.uuid);
 	if (ha->ha_archive_cnt == 0) {
-		seq_printf(s, "ANY");
+		seq_puts(s, "ANY");
 	} else {
 		seq_printf(s, "%d", ha->ha_archive_id[0]);
 		for (i = 1; i < ha->ha_archive_cnt; i++)
@@ -743,6 +750,7 @@ static int ldebugfs_open_hsm_agent(struct inode *inode, struct file *file)
 {
 	struct seq_file	*s;
 	int		 rc;
+
 	ENTRY;
 
 	rc = seq_open(file, &mdt_hsm_agent_debugfs_ops);

@@ -1485,9 +1485,9 @@ int mdt_fix_reply(struct mdt_thread_info *info)
 	CDEBUG(D_INFO, "Shrink to md_size = %d cookie/acl_size = %d\n",
 	       md_size, acl_size);
 /*
-            &RMF_MDT_BODY,
-            &RMF_MDT_MD,
-            &RMF_ACL, or &RMF_LOGCOOKIES
+	    &RMF_MDT_BODY,
+	    &RMF_MDT_MD,
+	    &RMF_ACL, or &RMF_LOGCOOKIES
 (optional)  &RMF_CAPA1,
 (optional)  &RMF_CAPA2,
 (optional)  something else

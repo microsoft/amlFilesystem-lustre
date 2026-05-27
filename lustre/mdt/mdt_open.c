@@ -482,8 +482,8 @@ static int mdt_mfd_open(struct mdt_thread_info *info, struct mdt_object *p,
 		old_mfd = mdt_open_handle2mfd(med, info->mti_rr.rr_open_handle,
 					      true);
 		if (old_mfd != NULL) {
-			CDEBUG(D_HA, "delete orphan mfd = %p, fid = "DFID", "
-			       "cookie = %#llx\n", mfd,
+			CDEBUG(D_HA, "delete orphan mfd = %p, fid = "DFID", cookie = %#llx\n",
+			       mfd,
 			       PFID(mdt_object_fid(mfd->mfd_object)),
 			       info->mti_rr.rr_open_handle->cookie);
 			class_handle_unhash(&old_mfd->mfd_open_handle);
@@ -498,8 +498,7 @@ static int mdt_mfd_open(struct mdt_thread_info *info, struct mdt_object *p,
 			ma->ma_valid &= ~MA_FLAGS;
 		} else {
 			spin_unlock(&med->med_open_lock);
-			CDEBUG(D_HA, "orphan mfd not found, fid = "DFID", "
-			       "cookie = %#llx\n",
+			CDEBUG(D_HA, "orphan mfd not found, fid = "DFID", cookie = %#llx\n",
 			       PFID(mdt_object_fid(mfd->mfd_object)),
 			       info->mti_rr.rr_open_handle->cookie);
 		}
@@ -603,6 +602,7 @@ static int mdt_finish_open(struct mdt_thread_info *info,
 #ifdef CONFIG_LUSTRE_FS_POSIX_ACL
 	if (exp_connect_flags(exp) & OBD_CONNECT_ACL) {
 		struct lu_nodemap *nodemap = nodemap_get_from_exp(exp);
+
 		if (IS_ERR(nodemap))
 			RETURN(PTR_ERR(nodemap));
 
@@ -941,7 +941,7 @@ static int mdt_object_open_lock(struct mdt_thread_info *info,
 		    likely(req->rq_reqmsg->lm_repsize) &&
 		    exp_connect_open_readdir(info->mti_exp) &&
 		    likely(!(mdt_object_remote(obj) ||
-		    mdt_object_striped(info, obj))) ){
+		    mdt_object_striped(info, obj)))) {
 			*ibits |= MDS_INODELOCK_UPDATE;
 			lm = LCK_PR;
 		}
@@ -1174,8 +1174,7 @@ static int mdt_open_by_fid_lock(struct mdt_thread_info *info,
 			parent = mdt_object_find(env, mdt, rr->rr_fid1);
 			if (IS_ERR(parent)) {
 				CDEBUG(D_INODE, "Fail to find parent "DFID
-				       " for anonymous created %ld, try to"
-				       " use server-side parent.\n",
+				       " for anonymous created %ld, try to use server-side parent.\n",
 				       PFID(rr->rr_fid1), PTR_ERR(parent));
 				parent = NULL;
 			}
@@ -1245,8 +1244,7 @@ static int mdt_open_by_fid_lock(struct mdt_thread_info *info,
 		parent = mdt_object_find(env, mdt, &ma->ma_pfid);
 		if (IS_ERR(parent)) {
 			CDEBUG(D_INODE, "Fail to find parent "DFID
-			       " for anonymous created %ld, try to"
-			       " use system default.\n",
+			       " for anonymous created %ld, try to use system default.\n",
 			       PFID(&ma->ma_pfid), PTR_ERR(parent));
 			parent = NULL;
 		}
@@ -1548,8 +1546,7 @@ int mdt_reint_open(struct mdt_thread_info *info, struct mdt_lock_handle *lhc)
 	    exp_connect_flags(req->rq_export) & OBD_CONNECT_RDONLY)
 		GOTO(out, result = -EROFS);
 
-	CDEBUG(D_INODE, "I am going to open "DFID"/("DNAME"->"DFID") "
-	       "cr_flag=%#lo mode=0%06o msg_flag=0x%x\n",
+	CDEBUG(D_INODE, "I am going to open "DFID"/("DNAME"->"DFID") cr_flag=%#lo mode=0%06o msg_flag=0x%x\n",
 	       PFID(rr->rr_fid1), encode_fn_luname(&rr->rr_name),
 	       PFID(rr->rr_fid2), open_flags, ma->ma_attr.la_mode, msg_flags);
 
@@ -1864,8 +1861,7 @@ again_pw:
 		mdt_clear_disposition(info, ldlm_rep, DISP_OPEN_LOCK);
 
 		if (created && (open_flags & MDS_OPEN_VOLATILE)) {
-			CERROR("%s: cannot open volatile file "DFID", orphan "
-			       "file will be left in PENDING directory until "
+			CERROR("%s: cannot open volatile file "DFID", orphan file will be left in PENDING directory until "
 			       "next reboot, rc = %d\n", mdt_obd_name(mdt),
 			       PFID(mdt_object_fid(child)), rc);
 			GOTO(out_child_unlock, result);
@@ -1980,8 +1976,7 @@ struct mdt_object *mdt_orphan_open(struct mdt_thread_info *info,
 	spec->sp_created = 1;
 	rc = mo_open(env, mdt_object_child(obj), 0, spec);
 	if (rc < 0)
-		CERROR("%s: cannot open volatile file "DFID", orphan "
-		       "file will be left in PENDING directory until "
+		CERROR("%s: cannot open volatile file "DFID", orphan file will be left in PENDING directory until "
 		       "next reboot, rc = %d\n", mdt_obd_name(mdt),
 		       PFID(fid), rc);
 	GOTO(out, rc);
@@ -2126,8 +2121,7 @@ static int mdt_hsm_release(struct mdt_thread_info *info, struct mdt_object *o,
 			if (!(ma->ma_hsm.mh_flags & HS_DIRTY) &&
 			    ma->ma_hsm.mh_arch_ver == data->cd_data_version) {
 				CDEBUG(D_CACHE,
-				       DFID" data version matches: packed=%llu "
-				       "and on-disk=%llu\n",
+				       DFID" data version matches: packed=%llu and on-disk=%llu\n",
 				       PFID(mdt_object_fid(o)),
 				       data->cd_data_version,
 				       ma->ma_hsm.mh_arch_ver);
@@ -2164,8 +2158,7 @@ static int mdt_hsm_release(struct mdt_thread_info *info, struct mdt_object *o,
 
 		/* Compare on-disk and packed data_version */
 		if (data->cd_data_version != ma->ma_hsm.mh_arch_ver) {
-			CDEBUG(D_HSM, DFID" data_version mismatches: "
-			       "packed=%llu and on-disk=%llu\n",
+			CDEBUG(D_HSM, DFID" data_version mismatches: packed=%llu and on-disk=%llu\n",
 			       PFID(mdt_object_fid(o)),
 			       data->cd_data_version,
 			       ma->ma_hsm.mh_arch_ver);
@@ -2221,7 +2214,7 @@ static int mdt_hsm_release(struct mdt_thread_info *info, struct mdt_object *o,
 		GOTO(out_unlock, rc);
 
 	orp_ma = &info->mti_u.hsm.attr;
-	orp_ma->ma_attr.la_mode = S_IFREG | S_IWUSR;
+	orp_ma->ma_attr.la_mode = S_IFREG | 0200;
 	/* We use root ownership to bypass potential quota
 	 * restrictions on the user and group of the file. */
 	orp_ma->ma_attr.la_uid = 0;
@@ -2527,8 +2520,7 @@ static int mdt_close_handle_layouts(struct mdt_thread_info *info,
 					  ma->ma_attr.la_blocks);
 			mutex_unlock(&o->mot_som_mutex);
 			if (rc2 < 0)
-				CERROR(DFID": Setting i_blocks error: %d, "
-				       "i_blocks will be reported wrongly and "
+				CERROR(DFID": Setting i_blocks error: %d, i_blocks will be reported wrongly and "
 				       "can only be fixed in next resync\n",
 				       PFID(mdt_object_fid(o)), rc2);
 		}

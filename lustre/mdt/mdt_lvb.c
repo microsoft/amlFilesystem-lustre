@@ -91,33 +91,33 @@ int mdt_dom_disk_lvbo_update(const struct lu_env *env, struct mdt_object *mo,
 
 	lock_res(res);
 	if (ma->ma_attr.la_size > lvb->lvb_size || !increase_only) {
-		CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb size from disk: "
-		       "%llu -> %llu\n", PFID(fid),
+		CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb size from disk: %llu -> %llu\n",
+		       PFID(fid),
 		       lvb->lvb_size, ma->ma_attr.la_size);
 		lvb->lvb_size = ma->ma_attr.la_size;
 	}
 
 	if (ma->ma_attr.la_mtime > lvb->lvb_mtime || !increase_only) {
-		CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb mtime from disk: "
-		       "%llu -> %llu\n", PFID(fid),
+		CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb mtime from disk: %llu -> %llu\n",
+		       PFID(fid),
 		       lvb->lvb_mtime, ma->ma_attr.la_mtime);
 		lvb->lvb_mtime = ma->ma_attr.la_mtime;
 	}
 	if (ma->ma_attr.la_atime > lvb->lvb_atime || !increase_only) {
-		CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb atime from disk: "
-		       "%llu -> %llu\n", PFID(fid),
+		CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb atime from disk: %llu -> %llu\n",
+		       PFID(fid),
 		       lvb->lvb_atime, ma->ma_attr.la_atime);
 		lvb->lvb_atime = ma->ma_attr.la_atime;
 	}
 	if (ma->ma_attr.la_ctime > lvb->lvb_ctime || !increase_only) {
-		CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb ctime from disk: "
-		       "%llu -> %llu\n", PFID(fid),
+		CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb ctime from disk: %llu -> %llu\n",
+		       PFID(fid),
 		       lvb->lvb_ctime, ma->ma_attr.la_ctime);
 		lvb->lvb_ctime = ma->ma_attr.la_ctime;
 	}
 	if (ma->ma_attr.la_blocks > lvb->lvb_blocks || !increase_only) {
-		CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb blocks from disk: "
-		       "%llu -> %llu\n", PFID(fid), lvb->lvb_blocks,
+		CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb blocks from disk: %llu -> %llu\n",
+		       PFID(fid), lvb->lvb_blocks,
 		       (unsigned long long)ma->ma_attr.la_blocks);
 		lvb->lvb_blocks = ma->ma_attr.la_blocks;
 	}
@@ -179,32 +179,32 @@ int mdt_dom_lvbo_update(struct ldlm_resource *res, struct ldlm_lock *lock,
 
 		lock_res(res);
 		if (rpc_lvb->lvb_size > lvb->lvb_size || !increase_only) {
-			CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb size: "
-			       "%llu -> %llu\n", PFID(fid),
+			CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb size: %llu -> %llu\n",
+			       PFID(fid),
 			       lvb->lvb_size, rpc_lvb->lvb_size);
 			lvb->lvb_size = rpc_lvb->lvb_size;
 		}
 		if (rpc_lvb->lvb_mtime > lvb->lvb_mtime || !increase_only) {
-			CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb mtime: "
-			       "%llu -> %llu\n", PFID(fid),
+			CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb mtime: %llu -> %llu\n",
+			       PFID(fid),
 			       lvb->lvb_mtime, rpc_lvb->lvb_mtime);
 			lvb->lvb_mtime = rpc_lvb->lvb_mtime;
 		}
 		if (rpc_lvb->lvb_atime > lvb->lvb_atime || !increase_only) {
-			CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb atime: "
-			       "%llu -> %llu\n", PFID(fid),
+			CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb atime: %llu -> %llu\n",
+			       PFID(fid),
 			       lvb->lvb_atime, rpc_lvb->lvb_atime);
 			lvb->lvb_atime = rpc_lvb->lvb_atime;
 		}
 		if (rpc_lvb->lvb_ctime > lvb->lvb_ctime || !increase_only) {
-			CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb ctime: "
-			       "%llu -> %llu\n", PFID(fid),
+			CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb ctime: %llu -> %llu\n",
+			       PFID(fid),
 			       lvb->lvb_ctime, rpc_lvb->lvb_ctime);
 			lvb->lvb_ctime = rpc_lvb->lvb_ctime;
 		}
 		if (rpc_lvb->lvb_blocks > lvb->lvb_blocks || !increase_only) {
-			CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb blocks: "
-			       "%llu -> %llu\n", PFID(fid),
+			CDEBUG(D_DLMTRACE, "res: "DFID" updating lvb blocks: %llu -> %llu\n",
+			       PFID(fid),
 			       lvb->lvb_blocks, rpc_lvb->lvb_blocks);
 			lvb->lvb_blocks = rpc_lvb->lvb_blocks;
 		}
@@ -305,6 +305,7 @@ static int mdt_lvbo_fill(struct ldlm_lock *lock,
 	struct mdt_object *obj;
 	struct md_object *child = NULL;
 	int rc;
+
 	ENTRY;
 
 	env = lu_env_find();
@@ -371,6 +372,7 @@ static int mdt_lvbo_fill(struct ldlm_lock *lock,
 		GOTO(out_put, rc);
 	if (rc > 0) {
 		struct lu_buf *lmm = NULL;
+
 		if (*lvblen < rc) {
 			int level;
 
@@ -389,8 +391,7 @@ static int mdt_lvbo_fill(struct ldlm_lock *lock,
 				 * at mdt_intent_layout, see LU-13261. */
 				level = D_LAYOUT;
 			}
-			CDEBUG_LIMIT(level, "%s: small buffer size %d for EA "
-				     "%d (max_mdsize %d): rc = %d\n",
+			CDEBUG_LIMIT(level, "%s: small buffer size %d for EA %d (max_mdsize %d): rc = %d\n",
 				     mdt_obd_name(mdt), *lvblen, rc,
 				     mdt->mdt_max_mdsize, -ERANGE);
 			*lvblen = rc;

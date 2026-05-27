@@ -1391,8 +1391,8 @@ int mdt_punch_hdl(struct tgt_session_info *tsi)
 			GOTO(out, rc);
 	}
 
-	CDEBUG(D_INODE, "calling punch for object "DFID", valid = %#llx"
-	       ", start = %lld, end = %lld\n", PFID(&tsi->tsi_fid),
+	CDEBUG(D_INODE, "calling punch for object "DFID", valid = %#llx, start = %lld, end = %lld\n",
+	       PFID(&tsi->tsi_fid),
 	       oa->o_valid, start, end);
 
 	mo = mdt_object_find(tsi->tsi_env, mdt, &tsi->tsi_fid);

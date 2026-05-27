@@ -212,8 +212,8 @@ int mdt_batch(struct tgt_session_info *tsi)
 		RETURN(err_serious(-EPROTO));
 
 	if (buh->buh_magic != BUT_HEADER_MAGIC) {
-		CERROR("%s: invalid update header magic %x expect %x: "
-		       "rc = %d\n", tgt_name(tsi->tsi_tgt), buh->buh_magic,
+		CERROR("%s: invalid update header magic %x expect %x: rc = %d\n",
+		       tgt_name(tsi->tsi_tgt), buh->buh_magic,
 		       BUT_HEADER_MAGIC, -EPROTO);
 		RETURN(err_serious(-EPROTO));
 	}

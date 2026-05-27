@@ -144,6 +144,7 @@ static int ldlm_enqueue_hpreq_check(struct ptlrpc_request *req)
 {
 	struct ldlm_request *dlm_req;
 	int rc = 0;
+
 	ENTRY;
 
 	if (!req->rq_export)
@@ -163,7 +164,7 @@ static int ldlm_enqueue_hpreq_check(struct ptlrpc_request *req)
 		struct ldlm_lock *lock;
 
 		lock = cfs_hash_lookup(req->rq_export->exp_lock_hash,
-                                       (void *)&dlm_req->lock_handle[0]);
+				       (void *)&dlm_req->lock_handle[0]);
 
 		DEBUG_REQ(D_RPCTRACE, req, "lock %p cookie 0x%llx",
 			lock, dlm_req->lock_handle[0].cookie);
@@ -524,6 +525,7 @@ static struct lu_device *mds_device_fini(const struct lu_env *env,
 {
 	struct mds_device *m = mds_dev(d);
 	struct obd_device *obd = d->ld_obd;
+
 	ENTRY;
 
 	mds_stop_ptlrpc_service(m);
@@ -535,6 +537,7 @@ static struct lu_device *mds_device_free(const struct lu_env *env,
 					 struct lu_device *d)
 {
 	struct mds_device *m = mds_dev(d);
+
 	ENTRY;
 
 	md_device_fini(&m->mds_md_dev);

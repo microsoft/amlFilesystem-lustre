@@ -41,6 +41,7 @@ static int hsm_find_compatible_cb(const struct lu_env *env,
 	struct hsm_action_list *hal = data;
 	struct hsm_action_item *hai;
 	int i;
+
 	ENTRY;
 
 	/* a compatible request must be WAITING or STARTED
@@ -93,6 +94,7 @@ static int hsm_find_compatible(const struct lu_env *env, struct mdt_device *mdt,
 	struct hsm_action_item *hai;
 	int rc = 0, i;
 	bool check = false;
+
 	ENTRY;
 
 	hai = hai_first(hal);
@@ -132,6 +134,7 @@ static bool hsm_action_is_needed(struct hsm_action_item *hai, int hal_an,
 {
 	bool	 is_needed = false;
 	int	 hsm_flags;
+
 	ENTRY;
 
 	if (rq_flags & HSM_FORCE_ACTION)
@@ -159,8 +162,7 @@ static bool hsm_action_is_needed(struct hsm_action_item *hai, int hal_an,
 		is_needed = true;
 		break;
 	}
-	CDEBUG(D_HSM, "fid="DFID" action=%s rq_flags=%#llx"
-		      " extent=%#llx-%#llx hsm_flags=%X %s\n",
+	CDEBUG(D_HSM, "fid="DFID" action=%s rq_flags=%#llx extent=%#llx-%#llx hsm_flags=%X %s\n",
 		      PFID(&hai->hai_fid),
 		      hsm_copytool_action2name(hai->hai_action), rq_flags,
 		      hai->hai_extent.offset, hai->hai_extent.length,
@@ -181,6 +183,7 @@ static bool hal_is_sane(struct hsm_action_list *hal)
 {
 	int			 i;
 	struct hsm_action_item	*hai;
+
 	ENTRY;
 
 	if (hal->hal_count == 0)
@@ -214,6 +217,7 @@ hsm_action_permission(struct mdt_thread_info *mti,
 	struct md_attr *ma = &mti->mti_attr;
 	const __u64 *mask;
 	int rc;
+
 	ENTRY;
 
 	if (hsma != HSMA_RESTORE && mdt_rdonly(mti->mti_exp))
@@ -400,6 +404,7 @@ int mdt_hsm_add_actions(struct mdt_thread_info *mti,
 	struct mdt_device	*mdt = mti->mti_mdt;
 	struct coordinator	*cdt = &mdt->mdt_coordinator;
 	int			 rc;
+
 	ENTRY;
 
 	/* no coordinator started, so we cannot serve requests */
@@ -443,6 +448,7 @@ bool mdt_hsm_restore_is_running(struct mdt_thread_info *mti,
 {
 	struct coordinator *cdt = &mti->mti_mdt->mdt_coordinator;
 	bool is_running;
+
 	ENTRY;
 
 	/* the coordinator is not started */
@@ -508,6 +514,7 @@ int mdt_hsm_get_action(struct mdt_thread_info *mti,
 	};
 	struct cdt_agent_req *car;
 	int rc;
+
 	ENTRY;
 
 	/* 1st we search in recorded requests */

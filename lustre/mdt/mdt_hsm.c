@@ -50,6 +50,7 @@ int mdt_hsm_attr_set(struct mdt_thread_info *info, struct mdt_object *obj,
 	struct lu_buf *buf = &info->mti_buf;
 	struct hsm_attrs *attrs;
 	int rc;
+
 	ENTRY;
 
 	attrs = (struct hsm_attrs *)info->mti_xattr_buf;
@@ -107,6 +108,7 @@ int mdt_hsm_progress(struct tgt_session_info *tsi)
 	struct mdt_thread_info		*info;
 	struct hsm_progress_kernel	*hpk;
 	int				 rc;
+
 	ENTRY;
 
 	if (tsi->tsi_mdt_body == NULL)
@@ -149,6 +151,7 @@ int mdt_hsm_ct_register(struct tgt_session_info *tsi)
 	__u32 *archives;
 	int archive_count;
 	int rc;
+
 	ENTRY;
 
 	if (!mdt_hsm_is_admin(info))
@@ -194,6 +197,7 @@ int mdt_hsm_ct_unregister(struct tgt_session_info *tsi)
 {
 	struct mdt_thread_info	*info;
 	int			 rc;
+
 	ENTRY;
 
 	if (tsi->tsi_mdt_body == NULL)
@@ -233,6 +237,7 @@ int mdt_hsm_state_get(struct tgt_session_info *tsi)
 	struct hsm_user_state	*hus;
 	struct mdt_lock_handle	*lh;
 	int			 rc;
+
 	ENTRY;
 
 	if (info->mti_body == NULL || obj == NULL)
@@ -295,6 +300,7 @@ int mdt_hsm_state_set(struct tgt_session_info *tsi)
 	struct mdt_lock_handle	*lh;
 	int			 rc;
 	__u64			 flags;
+
 	ENTRY;
 
 	hss = req_capsule_client_get(info->mti_pill, &RMF_HSM_STATE_SET);
@@ -317,8 +323,7 @@ int mdt_hsm_state_set(struct tgt_session_info *tsi)
 
 	/* Detect out-of range masks */
 	if ((hss->hss_setmask | hss->hss_clearmask) & ~HSM_FLAGS_MASK) {
-		CDEBUG(D_HSM, "Incompatible masks provided (set %#llx"
-		       ", clear %#llx) vs supported set (%#x).\n",
+		CDEBUG(D_HSM, "Incompatible masks provided (set %#llx, clear %#llx) vs supported set (%#x).\n",
 		       hss->hss_setmask, hss->hss_clearmask, HSM_FLAGS_MASK);
 		GOTO(out_unlock, rc = -EINVAL);
 	}
@@ -327,8 +332,7 @@ int mdt_hsm_state_set(struct tgt_session_info *tsi)
 	 * NOT defined in HSM_USER_MASK. */
 	if (((hss->hss_setmask | hss->hss_clearmask) & ~HSM_USER_MASK) &&
 	    !cap_raised(mdt_ucred(info)->uc_cap, CAP_SYS_ADMIN)) {
-		CDEBUG(D_HSM, "Incompatible masks provided (set %#llx"
-		       ", clear %#llx) vs unprivileged set (%#x).\n",
+		CDEBUG(D_HSM, "Incompatible masks provided (set %#llx, clear %#llx) vs unprivileged set (%#x).\n",
 		       hss->hss_setmask, hss->hss_clearmask, HSM_USER_MASK);
 		GOTO(out_unlock, rc = -EPERM);
 	}
@@ -360,8 +364,7 @@ int mdt_hsm_state_set(struct tgt_session_info *tsi)
 
 		if (!exp_connect_archive_id_array(exp) &&
 		    hss->hss_archive_id > LL_HSM_ORIGIN_MAX_ARCHIVE) {
-			CDEBUG(D_HSM, "archive id %u from old clients "
-			       "exceeds maximum %zu.\n",
+			CDEBUG(D_HSM, "archive id %u from old clients exceeds maximum %zu.\n",
 			       hss->hss_archive_id, LL_HSM_ORIGIN_MAX_ARCHIVE);
 			GOTO(out_unlock, rc = -EINVAL);
 		}
@@ -417,6 +420,7 @@ int mdt_hsm_data_version(struct tgt_session_info *tsi)
 	struct md_attr          *ma = &info->mti_attr;
 	struct mdt_lock_handle	*lh;
 	int			 rc;
+
 	ENTRY;
 
 	if (info->mti_body == NULL || obj == NULL)
@@ -489,6 +493,7 @@ int mdt_hsm_action(struct tgt_session_info *tsi)
 	enum agent_req_status status; /* ARS_* */
 	struct hsm_extent extent;
 	int rc;
+
 	ENTRY;
 
 	hca = req_capsule_server_get(tsi->tsi_pill,
@@ -599,6 +604,7 @@ int mdt_hsm_request(struct tgt_session_info *tsi)
 	int				 data_size;
 	enum hsm_copytool_action	 action = HSMA_NONE;
 	int				 hal_size, i, rc;
+
 	ENTRY;
 
 	hr = req_capsule_client_get(pill, &RMF_MDS_HSM_REQUEST);

@@ -398,8 +398,8 @@ static ssize_t identity_upcall_store(struct kobject *kobj,
 		      mdt_obd_name(mdt), hash->uc_upcall);
 
 	if (strcmp(hash->uc_upcall, "NONE") == 0 && mdt->mdt_opts.mo_acl)
-		CWARN("%s: disable \"identity_upcall\" with ACL enabled maybe "
-		      "cause unexpected \"EACCESS\"\n", mdt_obd_name(mdt));
+		CWARN("%s: disable \"identity_upcall\" with ACL enabled maybe cause unexpected \"EACCESS\"\n",
+		      mdt_obd_name(mdt));
 
 	CDEBUG(D_CONFIG, "%s: identity upcall set to %s\n", mdt_obd_name(mdt),
 	       hash->uc_upcall);

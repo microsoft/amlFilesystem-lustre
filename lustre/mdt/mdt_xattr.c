@@ -39,6 +39,7 @@ static int mdt_getxattr_pack_reply(struct mdt_thread_info *info)
 	int size;
 	int rc = 0;
 	int rc2;
+
 	ENTRY;
 
 	valid = info->mti_body->mbo_valid & (OBD_MD_FLXATTR | OBD_MD_FLXATTRLS);
@@ -273,6 +274,7 @@ int mdt_getxattr(struct mdt_thread_info *info)
 	int                     easize, rc;
 	u64			valid;
 	ktime_t			kstart = ktime_get();
+
 	ENTRY;
 
 	LASSERT(info->mti_object != NULL);
@@ -592,6 +594,7 @@ int mdt_reint_setxattr(struct mdt_thread_info *info,
 	enum mds_ibits_locks	 lockpart = MDS_INODELOCK_UPDATE;
 	ktime_t			 kstart = ktime_get();
 	int			 rc;
+
 	ENTRY;
 
 	CDEBUG(D_INODE, "setxattr for "DFID": %s %s\n", PFID(rr->rr_fid1),

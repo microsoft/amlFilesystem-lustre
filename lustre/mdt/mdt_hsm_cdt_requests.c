@@ -84,10 +84,8 @@ void __maybe_unused dump_requests(char *prefix, struct coordinator *cdt)
 	down_read(&cdt->cdt_request_lock);
 	list_for_each_entry(car, &cdt->cdt_request_list, car_request_list) {
 		CDEBUG(D_HSM, "%s fid="DFID" dfid="DFID
-		       " cookie=%#llx"
-		       " action=%s archive#=%d flags=%#llx"
-		       " extent=%#llx-%#llx"
-		       " gid=%#llx refcount=%d canceled=%d\n",
+		       " cookie=%#llx action=%s archive#=%d flags=%#llx"
+		       " extent=%#llx-%#llx gid=%#llx refcount=%d canceled=%d\n",
 		       prefix, PFID(&car->car_hai.hai_fid),
 		       PFID(&car->car_hai.hai_dfid),
 		       car->car_hai.hai_cookie,
@@ -130,6 +128,7 @@ INTERVAL_TREE_DEFINE(struct progress_node, pn_rb, __u64, pn_subtree_last,
 static void mdt_cdt_free_request_tree(struct cdt_req_progress *crp)
 {
 	struct progress_node *node;
+
 	ENTRY;
 
 	while ((node = progress_first(&crp->crp_root)) != NULL) {
@@ -156,6 +155,7 @@ static int hsm_update_work(struct cdt_req_progress *crp,
 	struct progress_node *overlap;
 	__u64 end;
 	__u64 total;
+
 	ENTRY;
 
 	end = extent->offset + extent->length - 1;
@@ -225,6 +225,7 @@ struct cdt_agent_req *mdt_cdt_alloc_request(struct obd_uuid *uuid,
 					    struct llog_agent_req_rec *rec)
 {
 	struct cdt_agent_req *car;
+
 	ENTRY;
 
 	OBD_SLAB_ALLOC_PTR(car, mdt_hsm_car_kmem);
@@ -293,6 +294,7 @@ void mdt_cdt_put_request(struct cdt_agent_req *car)
 int mdt_cdt_add_request(struct coordinator *cdt, struct cdt_agent_req *car)
 {
 	int rc;
+
 	ENTRY;
 
 	/* cancel requests are not kept in memory */
@@ -342,6 +344,7 @@ int mdt_cdt_add_request(struct coordinator *cdt, struct cdt_agent_req *car)
 struct cdt_agent_req *mdt_cdt_find_request(struct coordinator *cdt, u64 cookie)
 {
 	struct cdt_agent_req	*car;
+
 	ENTRY;
 
 	down_read(&cdt->cdt_request_lock);
@@ -363,6 +366,7 @@ struct cdt_agent_req *mdt_cdt_find_request(struct coordinator *cdt, u64 cookie)
 int mdt_cdt_remove_request(struct coordinator *cdt, __u64 cookie)
 {
 	struct cdt_agent_req *car;
+
 	ENTRY;
 
 	down_write(&cdt->cdt_request_lock);
@@ -423,6 +427,7 @@ struct cdt_agent_req *mdt_cdt_update_request(struct coordinator *cdt,
 {
 	struct cdt_agent_req	*car;
 	int			 rc;
+
 	ENTRY;
 
 	car = mdt_cdt_find_request(cdt, pgs->hpk_cookie);
@@ -465,6 +470,7 @@ static void *mdt_hsm_active_requests_proc_start(struct seq_file *s, loff_t *p)
 	struct coordinator	*cdt = &mdt->mdt_coordinator;
 	struct list_head	*pos;
 	loff_t			 i;
+
 	ENTRY;
 
 	down_read(&cdt->cdt_request_lock);
@@ -498,6 +504,7 @@ static void *mdt_hsm_active_requests_proc_next(struct seq_file *s, void *v,
 	struct mdt_device	*mdt = s->private;
 	struct coordinator	*cdt = &mdt->mdt_coordinator;
 	struct list_head	*pos = v;
+
 	ENTRY;
 
 	if (pos == SEQ_START_TOKEN)
@@ -520,6 +527,7 @@ static int mdt_hsm_active_requests_proc_show(struct seq_file *s, void *v)
 	struct list_head	*pos = v;
 	struct cdt_agent_req	*car;
 	char			 buf[12];
+
 	ENTRY;
 
 	if (pos == SEQ_START_TOKEN)
@@ -528,10 +536,8 @@ static int mdt_hsm_active_requests_proc_show(struct seq_file *s, void *v)
 	car = list_entry(pos, struct cdt_agent_req, car_request_list);
 
 	seq_printf(s, "fid="DFID" dfid="DFID
-		   " compound/cookie=%#llx/%#llx"
-		   " action=%s archive#=%d flags=%#llx"
-		   " extent=%#llx-%#llx gid=%#llx"
-		   " data=[%s] canceled=%d uuid=%s done=%llu\n",
+		   " compound/cookie=%#llx/%#llx action=%s archive#=%d flags=%#llx"
+		   " extent=%#llx-%#llx gid=%#llx data=[%s] canceled=%d uuid=%s done=%llu\n",
 		   PFID(&car->car_hai.hai_fid),
 		   PFID(&car->car_hai.hai_dfid),
 		   0ULL /* compound_id */, car->car_hai.hai_cookie,
@@ -553,6 +559,7 @@ static void mdt_hsm_active_requests_proc_stop(struct seq_file *s, void *v)
 {
 	struct mdt_device	*mdt = s->private;
 	struct coordinator	*cdt = &mdt->mdt_coordinator;
+
 	ENTRY;
 
 	up_read(&cdt->cdt_request_lock);
@@ -584,6 +591,7 @@ static int ldebugfs_open_hsm_active_requests(struct inode *inode,
 {
 	struct seq_file	*s;
 	int		 rc;
+
 	ENTRY;
 
 	rc = seq_open(file, &mdt_hsm_active_requests_proc_ops);

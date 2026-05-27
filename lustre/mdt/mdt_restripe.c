@@ -172,7 +172,7 @@ int mdt_restripe_internal(struct mdt_thread_info *info,
 		if (!(ma->ma_valid & MA_INODE))
 			RETURN(-EBADF);
 
-		/* mtime is from from client or set outside */
+		/* mtime is from client or set outside */
 		ma->ma_attr.la_mtime = mtime;
 
 		if (!lmv_stripe_count) {

@@ -28,6 +28,7 @@
 static int lustre_buf2som(void *buf, int rc, struct md_som *ms)
 {
 	struct lustre_som_attrs *attrs = (struct lustre_som_attrs *)buf;
+
 	ENTRY;
 
 	if (rc == 0 || rc == -ENODATA)
@@ -68,8 +69,7 @@ int mdt_get_som(struct mdt_thread_info *info, struct mdt_object *obj,
 
 		ma->ma_valid |= MA_SOM;
 
-		CDEBUG(D_INODE, DFID": Reading som attrs: "
-		       "valid: %x, size: %lld, blocks: %lld\n",
+		CDEBUG(D_INODE, DFID": Reading som attrs: valid: %x, size: %lld, blocks: %lld\n",
 		       PFID(mdt_object_fid(obj)), som->ms_valid,
 		       som->ms_size, som->ms_blocks);
 

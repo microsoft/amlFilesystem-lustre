@@ -32,10 +32,8 @@ void dump_llog_agent_req_rec(const char *prefix,
 	sz = larr->arr_hai.hai_len - sizeof(larr->arr_hai);
 	CDEBUG(D_HSM, "%slrh=[type=%X len=%d idx=%d] fid="DFID
 	       " dfid="DFID
-	       " cookie=%#llx"
-	       " status=%s action=%s archive#=%d flags=%#llx"
-	       " create=%llu change=%llu"
-	       " extent=%#llx-%#llx gid=%#llx datalen=%d"
+	       " cookie=%#llx status=%s action=%s archive#=%d flags=%#llx"
+	       " create=%llu change=%llu extent=%#llx-%#llx gid=%#llx datalen=%d"
 	       " data=[%s]\n",
 	       prefix,
 	       larr->arr_hdr.lrh_type,
@@ -72,6 +70,7 @@ int cdt_llog_process(const struct lu_env *env, struct mdt_device *mdt,
 	struct obd_device	*obd = mdt2obd_dev(mdt);
 	struct llog_ctxt	*lctxt = NULL;
 	int			 rc;
+
 	ENTRY;
 
 	lctxt = llog_get_context(obd, LLOG_AGENT_ORIG_CTXT);
@@ -174,6 +173,7 @@ int mdt_agent_record_add(const struct lu_env *env, struct mdt_device *mdt,
 	struct llog_agent_req_rec	*larr;
 	int				 rc;
 	int				 sz;
+
 	ENTRY;
 
 	sz = llog_data_len(sizeof(*larr) + hai->hai_len - sizeof(*hai));
@@ -337,10 +337,8 @@ static int hsm_actions_show_cb(const struct lu_env *env,
 
 	sz = larr->arr_hai.hai_len - sizeof(larr->arr_hai);
 	seq_printf(s, "lrh=[type=%X len=%d idx=%d/%d] fid="DFID
-		   " dfid="DFID" compound/cookie=%#llx/%#llx"
-		   " action=%s archive#=%d flags=%#llx"
-		   " extent=%#llx-%#llx"
-		   " gid=%#llx datalen=%d status=%s data=[%s]\n",
+		   " dfid="DFID" compound/cookie=%#llx/%#llx action=%s archive#=%d flags=%#llx"
+		   " extent=%#llx-%#llx gid=%#llx datalen=%d status=%s data=[%s]\n",
 		   hdr->lrh_type, hdr->lrh_len,
 		   llh->lgh_hdr->llh_cat_idx, hdr->lrh_index,
 		   PFID(&larr->arr_hai.hai_fid),
@@ -433,6 +431,7 @@ static int ldebugfs_open_hsm_actions(struct inode *inode, struct file *file)
 	struct seq_file			*s;
 	int				 rc;
 	struct mdt_device		*mdt;
+
 	ENTRY;
 
 	rc = seq_open(file, &mdt_hsm_actions_debugfs_ops);

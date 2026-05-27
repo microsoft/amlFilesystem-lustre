@@ -37,6 +37,7 @@ static struct mdt_object *mdt_hsm_get_md_hsm_lock(struct mdt_thread_info *mti,
 	struct md_attr		*ma;
 	struct mdt_object	*obj;
 	int			 rc;
+
 	ENTRY;
 
 	memset(hsm, 0, sizeof(*hsm));
@@ -671,6 +672,7 @@ static int mdt_coordinator(void *data)
 	time64_t		 last_housekeeping = 0;
 	bool			 skip_warned = false;
 	int rc;
+
 	ENTRY;
 
 	CDEBUG(D_HSM, "%s: coordinator thread starting, pid=%d\n",
@@ -809,8 +811,7 @@ static int mdt_coordinator(void *data)
 		}
 
 		if (list_empty(&cdt->cdt_agents)) {
-			CDEBUG(D_HSM, "no agent available, "
-				      "coordinator sleeps\n");
+			CDEBUG(D_HSM, "no agent available, coordinator sleeps\n");
 			/* reset HSM scanning index range. */
 			hsd.hsd_start_cat_idx = start_cat_idx;
 			hsd.hsd_start_rec_idx = start_rec_idx;
@@ -853,7 +854,7 @@ clean_cb_alloc:
 		for (i = 0; i < hsd.hsd_request_count; i++) {
 			struct hsm_scan_request *request = &hsd.hsd_request[i];
 			struct cdt_agent_req *pos;
-		        struct cdt_agent_req *tmp;
+			struct cdt_agent_req *tmp;
 
 			list_for_each_entry_safe(pos, tmp, &request->hsr_cars,
 						 car_scan_list) {
@@ -874,8 +875,7 @@ fail_to_start:
 		CERROR("%s: coordinator thread exiting, process=%d, rc=%d\n",
 		       mdt_obd_name(mdt), current->pid, rc);
 	else
-		CDEBUG(D_HSM, "%s: coordinator thread exiting, process=%d,"
-			      " no error\n",
+		CDEBUG(D_HSM, "%s: coordinator thread exiting, process=%d, no error\n",
 		       mdt_obd_name(mdt), current->pid);
 
 	/* Clear cdt_task under lock to avoid race with mdt_hsm_cdt_stop() */
@@ -910,6 +910,7 @@ int cdt_restore_handle_add(struct mdt_thread_info *mti, struct coordinator *cdt,
 	struct cdt_restore_handle *crh;
 	struct mdt_object *obj;
 	int rc;
+
 	ENTRY;
 
 	OBD_SLAB_ALLOC_PTR(crh, mdt_hsm_cdt_kmem);
@@ -1026,6 +1027,7 @@ static int hsm_restore_cb(const struct lu_env *env,
 	struct mdt_thread_info		*mti;
 	struct coordinator		*cdt;
 	int rc;
+
 	ENTRY;
 
 	hrd = data;
@@ -1083,6 +1085,7 @@ static int mdt_hsm_pending_restore(struct mdt_thread_info *mti)
 	struct coordinator *cdt = &mti->mti_mdt->mdt_coordinator;
 	struct hsm_restore_data	 hrd;
 	int rc;
+
 	ENTRY;
 
 	hrd.hrd_mti = mti;
@@ -1212,6 +1215,7 @@ int mdt_hsm_cdt_init(struct mdt_device *mdt)
 	struct coordinator	*cdt = &mdt->mdt_coordinator;
 	struct mdt_thread_info	*cdt_mti = NULL;
 	int			 rc;
+
 	ENTRY;
 
 	init_waitqueue_head(&cdt->cdt_waitq);
@@ -1291,6 +1295,7 @@ out_request_cookie_hash:
 int  mdt_hsm_cdt_fini(struct mdt_device *mdt)
 {
 	struct coordinator *cdt = &mdt->mdt_coordinator;
+
 	ENTRY;
 
 	mdt_hsm_max_requests_update(cdt, 0);
@@ -1320,6 +1325,7 @@ static int mdt_hsm_cdt_start(struct mdt_device *mdt)
 	struct mdt_thread_info *cdt_mti;
 	int rc;
 	struct task_struct *task;
+
 	ENTRY;
 
 	rc = set_cdt_state(cdt, CDT_INIT);
@@ -1347,7 +1353,7 @@ static int mdt_hsm_cdt_start(struct mdt_device *mdt)
 		RETURN(rc);
 	}
 
-	/* to avoid deadlock when start is made through sysfs
+	/* to avoid deadlock when start is made through sysfs,
 	 * sysfs entries are created by the coordinator thread
 	 */
 	if (mdt->mdt_bottom->dd_rdonly)
@@ -1459,6 +1465,7 @@ int mdt_hsm_add_hsr(struct mdt_thread_info *mti, struct hsm_scan_request *rq,
 	struct hsm_mem_req_rec	*hmm;
 	struct hsm_action_item	*hai;
 	int			 rc = 0;
+
 	ENTRY;
 
 	/* register request in memory list */
@@ -1554,6 +1561,7 @@ static int hsm_swap_layouts(struct mdt_thread_info *mti,
 	struct mdt_object	*dobj;
 	struct mdt_lock_handle	*dlh;
 	int			 rc;
+
 	ENTRY;
 
 	if (!mdt_object_exists(obj))
@@ -1859,6 +1867,7 @@ int mdt_hsm_update_request_state(struct mdt_thread_info *mti,
 	struct coordinator	*cdt = &mdt->mdt_coordinator;
 	struct cdt_agent_req	*car;
 	int			 rc = 0;
+
 	ENTRY;
 
 	/* no coordinator started, so we cannot serve requests */
@@ -1868,16 +1877,16 @@ int mdt_hsm_update_request_state(struct mdt_thread_info *mti,
 	/* first do sanity checks */
 	car = mdt_cdt_update_request(cdt, pgs);
 	if (IS_ERR(car)) {
-		CERROR("%s: Cannot find running request for cookie %#llx"
-		       " on fid="DFID"\n",
+		CERROR("%s: Cannot find running request for cookie %#llx on fid="
+		       DFID"\n",
 		       mdt_obd_name(mdt),
 		       pgs->hpk_cookie, PFID(&pgs->hpk_fid));
 
 		GOTO(putref, rc = PTR_ERR(car));
 	}
 
-	CDEBUG(D_HSM, "Progress received for fid="DFID" cookie=%#llx"
-		      " action=%s flags=%d err=%d fid="DFID" dfid="DFID"\n",
+	CDEBUG(D_HSM, "Progress received for fid="DFID" cookie=%#llx action=%s flags=%d err=%d fid="
+		      DFID" dfid="DFID"\n",
 		      PFID(&pgs->hpk_fid), pgs->hpk_cookie,
 		      hsm_copytool_action2name(car->car_hai.hai_action),
 		      pgs->hpk_flags, pgs->hpk_errval,
@@ -1895,8 +1904,8 @@ int mdt_hsm_update_request_state(struct mdt_thread_info *mti,
 	     car->car_hai.hai_action == HSMA_ARCHIVE) &&
 	    (!lu_fid_eq(&pgs->hpk_fid, &car->car_hai.hai_dfid) &&
 	     !lu_fid_eq(&pgs->hpk_fid, &car->car_hai.hai_fid))) {
-		CERROR("%s: Progress on "DFID" for cookie %#llx"
-		       " does not match request FID "DFID" nor data FID "
+		CERROR("%s: Progress on "DFID" for cookie %#llx does not match request FID "
+		       DFID" nor data FID "
 		       DFID"\n",
 		       mdt_obd_name(mdt),
 		       PFID(&pgs->hpk_fid), pgs->hpk_cookie,
@@ -1906,8 +1915,7 @@ int mdt_hsm_update_request_state(struct mdt_thread_info *mti,
 	}
 
 	if (pgs->hpk_errval != 0 && !(pgs->hpk_flags & HP_FLAG_COMPLETED)) {
-		CERROR("%s: Progress on "DFID" for cookie %#llx action=%s"
-		       " is not coherent (err=%d and not completed"
+		CERROR("%s: Progress on "DFID" for cookie %#llx action=%s is not coherent (err=%d and not completed"
 		       " (flags=%d))\n",
 		       mdt_obd_name(mdt),
 		       PFID(&pgs->hpk_fid), pgs->hpk_cookie,
@@ -2000,6 +2008,7 @@ static int mdt_cancel_all_cb(const struct lu_env *env,
 	struct mdt_thread_info	*mti = data;
 	struct coordinator *cdt = &mti->mti_mdt->mdt_coordinator;
 	int rc;
+
 	ENTRY;
 
 	CDEBUG(D_TRACE, "%s: HSM record idx %d "DFID" status %s\n",
@@ -2157,6 +2166,7 @@ bool mdt_hsm_is_action_compat(const struct hsm_action_item *hai,
 {
 	int	 is_compat = false;
 	int	 hsm_flags;
+
 	ENTRY;
 
 	hsm_flags = hsm->mh_flags;
@@ -2186,8 +2196,7 @@ bool mdt_hsm_is_action_compat(const struct hsm_action_item *hai,
 		is_compat = true;
 		break;
 	}
-	CDEBUG(D_HSM, "fid="DFID" action=%s flags=%#llx"
-		      " extent=%#llx-%#llx hsm_flags=%.8X %s\n",
+	CDEBUG(D_HSM, "fid="DFID" action=%s flags=%#llx extent=%#llx-%#llx hsm_flags=%.8X %s\n",
 		      PFID(&hai->hai_fid),
 		      hsm_copytool_action2name(hai->hai_action), rq_flags,
 		      hai->hai_extent.offset, hai->hai_extent.length,
@@ -2240,6 +2249,7 @@ static void hsm_policy_bit2str(struct seq_file *m, const __u64 mask,
 {
 	int	 i, j;
 	__u64	 bit;
+
 	ENTRY;
 
 	if (hexa)
@@ -2267,6 +2277,7 @@ static int mdt_hsm_policy_seq_show(struct seq_file *m, void *data)
 {
 	struct mdt_device	*mdt = m->private;
 	struct coordinator	*cdt = &mdt->mdt_coordinator;
+
 	ENTRY;
 
 	hsm_policy_bit2str(m, cdt->cdt_policy, false);
@@ -2285,6 +2296,7 @@ mdt_hsm_policy_seq_write(struct file *file, const char __user *buffer,
 	__u64			 policy;
 	__u64			 add_mask, remove_mask, set_mask;
 	int			 rc;
+
 	ENTRY;
 
 	if (count + 1 > PAGE_SIZE)
@@ -2316,8 +2328,8 @@ mdt_hsm_policy_seq_write(struct file *file, const char __user *buffer,
 
 		policy = hsm_policy_str2bit(token);
 		if (policy == 0) {
-			CWARN("%s: '%s' is unknown, "
-			      "supported policies are:\n", mdt_obd_name(mdt),
+			CWARN("%s: '%s' is unknown, supported policies are:\n",
+			      mdt_obd_name(mdt),
 			      token);
 			hsm_policy_bit2str(m, 0, false);
 			GOTO(out, rc = -EINVAL);
@@ -2572,8 +2584,8 @@ ssize_t hsm_control_store(struct kobject *kobj, struct attribute *attr,
 	}
 
 	if (usage == 1)
-		CERROR("%s: Valid coordinator control commands are: "
-		       "%s %s %s %s %s\n", mdt_obd_name(mdt),
+		CERROR("%s: Valid coordinator control commands are: %s %s %s %s %s\n",
+		       mdt_obd_name(mdt),
 		       CDT_ENABLE_CMD, CDT_STOP_CMD, CDT_DISABLE_CMD,
 		       CDT_PURGE_CMD, CDT_HELP_CMD);
 
@@ -2601,6 +2613,7 @@ mdt_hsm_request_mask_show(struct seq_file *m, __u64 mask)
 {
 	bool first = true;
 	int i;
+
 	ENTRY;
 
 	for (i = 0; i < 8 * sizeof(mask); i++) {
@@ -2667,6 +2680,7 @@ mdt_write_hsm_request_mask(struct file *file, const char __user *user_buf,
 	size_t buf_size;
 	__u64 new_mask = 0;
 	int rc;
+
 	ENTRY;
 
 	if (!(user_count < 4096))
