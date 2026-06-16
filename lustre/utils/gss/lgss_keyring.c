@@ -360,8 +360,8 @@ out_error:
 /*
  * if return error, the lnd_rpc_err or lnd_gss_err is set.
  */
-static int lgssc_negotiation(struct lgss_nego_data *lnd, int req_fd[2],
-			     int reply_fd[2])
+static int lgssc_negotiation_krb(struct lgss_nego_data *lnd, int req_fd[2],
+				 int reply_fd[2])
 {
 	struct lgss_init_res    gr;
 	gss_buffer_desc        *recv_tokenp, send_token;
@@ -498,6 +498,19 @@ static int lgssc_init_nego_data(struct lgss_nego_data *lnd,
 	case LGSS_MECH_KRB5:
 		lnd->lnd_mech = (gss_OID)&krb5oid;
 		lnd->lnd_req_flags = GSS_C_MUTUAL_FLAG;
+
+		/* only Kerberos consumes the service name */
+		sname.value = g_service;
+		sname.length = strlen(g_service);
+		maj_stat = gss_import_name(&min_stat, &sname,
+					   (gss_OID)GSS_C_NT_HOSTBASED_SERVICE,
+					   &lnd->lnd_svc_name);
+		if (maj_stat != GSS_S_COMPLETE) {
+			logmsg_gss(LL_ERR, lnd->lnd_mech, maj_stat, min_stat,
+				   "can't import svc name");
+			lnd->lnd_gss_err = maj_stat;
+			return -1;
+		}
 		break;
 	case LGSS_MECH_NULL:
 		lnd->lnd_mech = (gss_OID)&nulloid;
@@ -512,19 +525,6 @@ static int lgssc_init_nego_data(struct lgss_nego_data *lnd,
 		logmsg(LL_ERR, "invalid mech: %d\n", mech);
 		lnd->lnd_rpc_err = -EACCES;
 		return -1;
-        }
-
-        sname.value = g_service;
-        sname.length = strlen(g_service);
-
-        maj_stat = gss_import_name(&min_stat, &sname,
-                                   (gss_OID) GSS_C_NT_HOSTBASED_SERVICE,
-                                   &lnd->lnd_svc_name);
-        if (maj_stat != GSS_S_COMPLETE) {
-                logmsg_gss(LL_ERR, lnd->lnd_mech, maj_stat, min_stat,
-                           "can't import svc name");
-                lnd->lnd_gss_err = maj_stat;
-                return -1;
         }
 
         return 0;
@@ -694,7 +694,7 @@ retry_nego:
 		goto out_cred;
 	}
 
-	rc = lgssc_negotiation(&lnd, req_fd, reply_fd);
+	rc = lgssc_negotiation_krb(&lnd, req_fd, reply_fd);
 	if (rc == -EAGAIN || (rc == -ETIMEDOUT && redo)) {
 		logmsg(LL_ERR, "Failed negotiation must retry\n");
 		redo = false;
@@ -740,14 +740,6 @@ static int lgssc_kr_negotiate_manual(key_serial_t keyid, struct lgss_cred *cred,
 	OM_uint32 min_stat;
 	int rc;
 	bool redo = true;
-
-	rc = lgss_get_service_str(&g_service, kup->kup_svc, kup->kup_nid);
-	if (rc) {
-		logmsg(LL_ERR, "key %08x: failed to construct service string\n",
-		       keyid);
-		error_kernel_key(keyid, -EACCES, 0, 0);
-		goto out_cred;
-	}
 
 	rc = lgss_using_cred(cred);
 	if (rc) {
