@@ -478,11 +478,6 @@ again:
 }
 EXPORT_SYMBOL(fld_client_lookup);
 
-void fld_client_flush(struct lu_client_fld *fld)
-{
-	fld_cache_flush(fld->lcf_cache);
-}
-
 static int __init fld_init(void)
 {
 	int rc;
