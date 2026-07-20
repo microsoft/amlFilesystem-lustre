@@ -10,8 +10,11 @@
 #define __LIBCFS_LINUX_CFS_FS_H__
 
 #include_next <linux/fs.h>
+/* the kernel header is complete, see lustre_compat/linux/mnt_idmapping.h */
+#define __LUSTRE_COMPAT_LINUX_FS_H_READY__
 #include <linux/dcache.h>
 #include <linux/posix_acl.h>
+#include <linux/mnt_idmapping.h>
 #include <linux/time64.h>
 
 #ifndef HAVE_D_MAKE_PERSISTENT
@@ -50,14 +53,6 @@ static inline void d_make_discardable(struct dentry *dentry)
 #endif
 #ifndef DTTOIF
 #define DTTOIF(dirtype)		((dirtype) << S_DT_SHIFT)
-#endif
-
-/* Really belongs in mnt_idmapping.h but it doesn't exist for
- * older kernels. mnt_idmapping.h is always included with fs.h.
- */
-#ifndef HAVE_MNT_IDMAP_ARG
-#define mnt_idmap       user_namespace
-#define nop_mnt_idmap   init_user_ns
 #endif
 
 #if !defined(HAVE_VFS_CREATE_DELEGATE)

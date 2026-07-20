@@ -2334,6 +2334,85 @@ AC_DEFUN([LC_HAVE_MNT_IDMAP_ARG], [
 ]) # LC_HAVE_MNT_IDMAP_ARG
 
 #
+# LC_HAVE_KUID_FROM_MNT
+#
+# linux kernel v5.11-rc4-2-ge6c9a7145156
+#   fs: add id translation helpers
+# kuid_from_mnt() maps a caller's kuid through the idmapping of a mount.
+# It was replaced by mapped_kuid_user() in v5.17.
+#
+AC_DEFUN([LC_SRC_HAVE_KUID_FROM_MNT], [
+	LB2_LINUX_TEST_SRC([fs_has_kuid_from_mnt], [
+		#include <linux/fs.h>
+	],[
+		kuid_t uid = kuid_from_mnt(&init_user_ns, current_fsuid());
+
+		(void)uid;
+	],[-Werror])
+])
+AC_DEFUN([LC_HAVE_KUID_FROM_MNT], [
+	LB2_MSG_LINUX_TEST_RESULT([if 'kuid_from_mnt' is available],
+	[fs_has_kuid_from_mnt], [
+		AC_DEFINE(HAVE_KUID_FROM_MNT, 1, ['kuid_from_mnt' exists])
+	])
+]) # LC_HAVE_KUID_FROM_MNT
+
+#
+# LC_HAVE_MAPPED_KUID_USER
+#
+# linux kernel v5.16-rc3-4-g1ac2a4104968
+#   fs: account for filesystem mappings
+# mapped_kuid_user() in <linux/mnt_idmapping.h> replaces kuid_from_mnt().
+# It was replaced by from_vfsuid() in v6.0 and removed in v6.2.
+#
+AC_DEFUN([LC_SRC_HAVE_MAPPED_KUID_USER], [
+	LB2_LINUX_TEST_SRC([mnt_idmapping_has_mapped_kuid_user], [
+		#include <linux/fs.h>
+		#include <linux/mnt_idmapping.h>
+	],[
+		kuid_t uid = mapped_kuid_user(&init_user_ns, &init_user_ns,
+					      current_fsuid());
+
+		(void)uid;
+	],[-Werror])
+])
+AC_DEFUN([LC_HAVE_MAPPED_KUID_USER], [
+	LB2_MSG_LINUX_TEST_RESULT([if 'mapped_kuid_user' is available],
+	[mnt_idmapping_has_mapped_kuid_user], [
+		AC_DEFINE(HAVE_MAPPED_KUID_USER, 1,
+			['mapped_kuid_user' exists])
+	])
+]) # LC_HAVE_MAPPED_KUID_USER
+
+#
+# LC_HAVE_VFSUID_T
+#
+# linux kernel v5.19-rc3-1-g1e5267cd0895
+#   mnt_idmapping: add vfs{g,u}id_t
+# Adds the vfsuid_t/vfsgid_t types with from_vfs{u,g}id().  The same series
+# adds i_uid_into_vfsuid() and ia_vfsuid/ia_vfsgid in struct iattr.
+#
+AC_DEFUN([LC_SRC_HAVE_VFSUID_T], [
+	LB2_LINUX_TEST_SRC([mnt_idmapping_has_vfsuid_t], [
+		#include <linux/fs.h>
+		#include <linux/mnt_idmapping.h>
+	],[
+		struct iattr *attr = NULL;
+		vfsuid_t vfsuid = i_uid_into_vfsuid(NULL, (struct inode *)NULL);
+
+		attr->ia_uid = from_vfsuid(NULL, NULL, attr->ia_vfsuid);
+		(void)vfsuid_into_kuid(vfsuid);
+	],[-Werror])
+])
+AC_DEFUN([LC_HAVE_VFSUID_T], [
+	LB2_MSG_LINUX_TEST_RESULT([if 'vfsuid_t' is available],
+	[mnt_idmapping_has_vfsuid_t], [
+		AC_DEFINE(HAVE_VFSUID_T, 1,
+			['vfsuid_t' and the i_uid_into_vfsuid() helpers exist])
+	])
+]) # LC_HAVE_VFSUID_T
+
+#
 # LC_HAVE_LOCKS_LOCK_FILE_WAIT_IN_FILELOCK
 #
 # This test is run early so HAVE_LINUX_FILELOCK_HEADER can be used
@@ -4290,6 +4369,7 @@ AC_DEFUN([LC_PROG_LINUX_SRC], [
 
 	# 5.12
 	LC_SRC_HAVE_USER_NAMESPACE_ARG
+	LC_SRC_HAVE_KUID_FROM_MNT
 
 	# 5.13
 	LC_SRC_HAVE_ACCOUNT_PAGE_DIRTIED
@@ -4309,6 +4389,7 @@ AC_DEFUN([LC_PROG_LINUX_SRC], [
 	# 5.17
 	LC_SRC_HAVE_INVALIDATE_FOLIO
 	LC_SRC_HAVE_DIRTY_FOLIO
+	LC_SRC_HAVE_MAPPED_KUID_USER
 
 	# 5.18
 	LC_SRC_HAVE_ALLOC_INODE_SB
@@ -4323,6 +4404,7 @@ AC_DEFUN([LC_PROG_LINUX_SRC], [
 
 	# 6.0
 	LC_SRC_HAVE_NO_LLSEEK
+	LC_SRC_HAVE_VFSUID_T
 	LC_SRC_DQUOT_TRANSFER_WITH_USER_NS
 	LC_SRC_HAVE_ADDRESS_SPACE_OPERATIONS_MIGRATE_FOLIO
 	LC_SRC_REGISTER_SHRINKER_FORMAT_NAMED
@@ -4535,6 +4617,7 @@ AC_DEFUN([LC_PROG_LINUX_RESULTS], [
 
 	# 5.12
 	LC_HAVE_USER_NAMESPACE_ARG
+	LC_HAVE_KUID_FROM_MNT
 
 	# 5.13
 	LC_HAVE_ACCOUNT_PAGE_DIRTIED
@@ -4556,6 +4639,7 @@ AC_DEFUN([LC_PROG_LINUX_RESULTS], [
 	# 5.17
 	LC_HAVE_INVALIDATE_FOLIO
 	LC_HAVE_DIRTY_FOLIO
+	LC_HAVE_MAPPED_KUID_USER
 
 	# 5.18
 	LC_HAVE_ALLOC_INODE_SB
@@ -4570,6 +4654,7 @@ AC_DEFUN([LC_PROG_LINUX_RESULTS], [
 
 	# 6.0
 	LC_HAVE_NO_LLSEEK
+	LC_HAVE_VFSUID_T
 	LC_DQUOT_TRANSFER_WITH_USER_NS
 	LC_HAVE_ADDRESS_SPACE_OPERATIONS_MIGRATE_FOLIO
 	LC_REGISTER_SHRINKER_FORMAT_NAMED

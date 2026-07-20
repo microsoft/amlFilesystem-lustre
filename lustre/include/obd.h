@@ -16,6 +16,7 @@
 
 #include <linux/fs.h>
 #include <lustre_compat/linux/folio.h>
+#include <linux/mnt_idmapping.h>
 #include <linux/posix_acl.h>
 #include <linux/kobject.h>
 #include <linux/mm.h>
@@ -1781,6 +1782,69 @@ static inline struct inode *folio2inode(struct folio *folio)
 	if (folio->mapping && !folio_test_anon(folio))
 		return folio->mapping->host;
 	return NULL;
+}
+
+/**
+ * lustre_kuid_to_wire() - map an id of the caller to the uid sent to a server
+ * @idmap: idmap of the mount the caller came through.  NULL is the same as
+ *         &nop_mnt_idmap, the identity mapping.
+ * @fs_userns: user namespace of the filesystem, or NULL for &init_user_ns.
+ *             A Lustre superblock is always in &init_user_ns today; llite
+ *             passes i_user_ns(inode) so that this stays correct if that
+ *             changes.
+ * @kuid: an id of the caller, e.g. current_fsuid()
+ *
+ * Return: the numeric uid as it goes on the wire, (__u32)-1 if @kuid has
+ * no mapping
+ */
+static inline __u32 lustre_kuid_to_wire(struct mnt_idmap *idmap,
+					struct user_namespace *fs_userns,
+					kuid_t kuid)
+{
+	if (!idmap)
+		idmap = &nop_mnt_idmap;
+	if (!fs_userns)
+		fs_userns = &init_user_ns;
+	return from_kuid(fs_userns, ll_kuid_from_idmap(idmap, fs_userns, kuid));
+}
+
+/* lustre_kgid_to_wire() is lustre_kuid_to_wire() for a gid */
+static inline __u32 lustre_kgid_to_wire(struct mnt_idmap *idmap,
+					struct user_namespace *fs_userns,
+					kgid_t kgid)
+{
+	if (!idmap)
+		idmap = &nop_mnt_idmap;
+	if (!fs_userns)
+		fs_userns = &init_user_ns;
+	return from_kgid(fs_userns, ll_kgid_from_idmap(idmap, fs_userns, kgid));
+}
+
+/* The ids of the current task as they go on the wire: see
+ * lustre_kuid_to_wire() for the arguments.
+ */
+static inline __u32 lustre_current_uid(struct mnt_idmap *idmap,
+				       struct user_namespace *fs_userns)
+{
+	return lustre_kuid_to_wire(idmap, fs_userns, current_uid());
+}
+
+static inline __u32 lustre_current_gid(struct mnt_idmap *idmap,
+				       struct user_namespace *fs_userns)
+{
+	return lustre_kgid_to_wire(idmap, fs_userns, current_gid());
+}
+
+static inline __u32 lustre_current_fsuid(struct mnt_idmap *idmap,
+					 struct user_namespace *fs_userns)
+{
+	return lustre_kuid_to_wire(idmap, fs_userns, current_fsuid());
+}
+
+static inline __u32 lustre_current_fsgid(struct mnt_idmap *idmap,
+					 struct user_namespace *fs_userns)
+{
+	return lustre_kgid_to_wire(idmap, fs_userns, current_fsgid());
 }
 
 #endif /* __OBD_H */
