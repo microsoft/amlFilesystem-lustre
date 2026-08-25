@@ -13,6 +13,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <libgen.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
 #include <sys/types.h>
@@ -375,21 +376,58 @@ int llapi_pcc_detach_fid_str(const char *mntpath, const char *fidstr,
  */
 int llapi_pcc_detach_file(const char *path, __u32 flags)
 {
+	char dirpath[PATH_MAX];
+	struct lu_fid fid;
+	int dirfd;
 	int rc;
 	int fd;
 
-	/* Specify O_CIPHERTEXT | O_DIRECT flags to allow pcc detach
-	 * on encrypted file without the key.
+	/* Do not open the file to detach it. A write open takes a CW lock
+	 * that conflicts on MDS_INODELOCK_LOOKUP with the client's own
+	 * cached lock covering MDS_INODELOCK_LAYOUT, and cancelling that
+	 * detaches the PCC inode before the ioctl runs, so it finds nothing
+	 * to detach and returns success without removing the HSM archive.
+	 * A read open avoids that but lets pcc_try_readonly_open_attach()
+	 * attach a file that was not cached, which is the opposite of what
+	 * was asked for. Detach by FID on the parent directory instead,
+	 * which applies the same pcc_inode_permission() check as
+	 * LL_IOC_PCC_DETACH does. Neither needs the encryption key.
+	 *
+	 * The by-FID ioctl only finds an inode that is still in the client
+	 * cache, so hold the file with an O_PATH descriptor until the ioctl
+	 * is done. O_PATH does not call the file open method, so it takes no
+	 * open lock and cannot attach anything.
 	 */
-	fd = open(path, O_RDWR | O_NONBLOCK | O_CIPHERTEXT | O_DIRECT);
+	fd = open(path, O_PATH | O_CLOEXEC);
 	if (fd < 0) {
 		rc = -errno;
-		llapi_error(LLAPI_MSG_ERROR, rc, "cannot open '%s'",
-			    path);
+		llapi_error(LLAPI_MSG_ERROR, rc, "cannot open '%s'", path);
 		return rc;
 	}
 
-	rc = llapi_pcc_detach_fd(fd, flags);
+	rc = llapi_fd2fid(fd, &fid);
+	/* fgetxattr() of an O_PATH descriptor fails for a non-Lustre file */
+	if (rc == -EBADF)
+		rc = -ENOTTY;
+	if (rc) {
+		llapi_error(LLAPI_MSG_ERROR, rc, "cannot get FID of '%s'",
+			    path);
+		goto out_close;
+	}
+
+	/* any directory of the filesystem will do for the by-FID ioctl */
+	snprintf(dirpath, sizeof(dirpath), "%s", path);
+	dirfd = open(dirname(dirpath), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dirfd < 0) {
+		rc = -errno;
+		llapi_error(LLAPI_MSG_ERROR, rc,
+			    "cannot open parent directory of '%s'", path);
+		goto out_close;
+	}
+
+	rc = llapi_pcc_detach_at(dirfd, &fid, flags);
+	close(dirfd);
+out_close:
 	close(fd);
 	return rc;
 }
