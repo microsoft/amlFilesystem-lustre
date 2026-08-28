@@ -238,7 +238,7 @@ impl OpenOptions {
             addr_of_mut!((*param).lsp_stripe_size).write(self.stripe_size);
             addr_of_mut!((*param).lsp_pool).write(pool);
             addr_of_mut!((*param).lsp_stripe_offset).write(self.stripe_offset);
-            addr_of_mut!((*param).lsp_stripe_pattern).write(self.stripe_pattern);
+            set_lsp_stripe_pattern(param, self.stripe_pattern as _);
             addr_of_mut!((*param).lsp_stripe_count).write(self.stripe_count);
             // It appears lustre uses these internally
             addr_of_mut!((*param).lsp_is_specific).write(false);

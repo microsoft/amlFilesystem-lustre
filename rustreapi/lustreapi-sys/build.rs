@@ -4,6 +4,22 @@
 // Use of this source code is governed by a MIT-style
 // license that can be found in the LICENSE file.
 
+/// LU-16518 moved `lsp_stripe_pattern` of `struct llapi_stripe_param` into an
+/// anonymous union with a new `lsp_hash_type`. Key off that field: headers
+/// predating the change have no such name anywhere. The accessor in
+/// `set_lsp_stripe_pattern()` still names `__bindgen_anon_1`, so a new
+/// anonymous member ahead of the union would break the build there.
+///
+/// Probe the bindings rather than the Lustre version: `lu-version` reports the
+/// installed tools, which need not match the headers bindgen just parsed.
+///
+/// Match the bare identifier. bindgen falls back to unformatted token text
+/// when rustfmt is unavailable, which spaces the punctuation out as
+/// `pub lsp_hash_type : lmv_hash_type ,`.
+fn stripe_param_has_union(bindings: &str) -> bool {
+    bindings.contains("lsp_hash_type")
+}
+
 fn main() {
     use std::path::Path;
 
@@ -17,7 +33,6 @@ fn main() {
     println!("cargo::rustc-link-lib=lustreapi");
     println!("cargo:rerun-if-changed=wrapper.h");
     println!("cargo:rerun-if-changed=src/wrapper.c");
-    println!("cargo:rerun-if-changed=src/bindings.rs");
 
     cc::Build::new()
         .file("src/wrapper.c")
@@ -32,9 +47,14 @@ fn main() {
         .constified_enum_module("boolean")
         .derive_default(true)
         // not sure if safe to allow these for all, but needed for external use of mount data
+        // Note: Rust allows only Copy/Clone on a union, so post-LU-16518
+        // headers drop these derives from llapi_stripe_param.
         .derive_eq(true)
         .derive_partialeq(true)
-        // .parse_callbacks(Box::new(bindgen::CargoCallbacks))
+        // Re-run when an installed Lustre header changes: the headers decide
+        // the has_lsp_union cfg below, and naming any rerun-if-changed above
+        // turns off cargo's default "anything in the package changed" rule.
+        .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         // .wrap_static_fns(true)
         // FID
         .allowlist_type("lu_fid")
@@ -90,9 +110,15 @@ fn main() {
         // Unwrap the Result and panic on failure.
         .expect("Unable to generate bindings");
 
-    bindings
-        .write_to_file(out_file)
-        .expect("Couldn't write bindings!");
+    // NB format once: to_string() and write_to_file() both run rustfmt.
+    let text = bindings.to_string();
+
+    println!("cargo::rustc-check-cfg=cfg(has_lsp_union)");
+    if stripe_param_has_union(&text) {
+        println!("cargo::rustc-cfg=has_lsp_union");
+    }
+
+    std::fs::write(out_file, text).expect("Couldn't write bindings!");
     // handle statics
 
     //     let obj_path = output_path.join("extern.o");

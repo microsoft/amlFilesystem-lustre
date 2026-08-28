@@ -4,6 +4,7 @@
 // Use of this source code is governed by a MIT-style
 // license that can be found in the LICENSE file.
 
+use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 #[derive(Debug)]
@@ -50,7 +51,32 @@ impl LustreVersion {
     }
 }
 
+/// Re-run when the `lfs` the features come from changes, so cargo does not
+/// replay stale cfgs.  PATH too: a module install can put a different one first.
+fn rerun_if_lfs_changed() {
+    println!("cargo:rerun-if-env-changed=PATH");
+
+    // NB execvp() skips a non-executable candidate, so is_file() is not enough.
+    let Some(path) = std::env::var_os("PATH") else {
+        return;
+    };
+
+    for dir in std::env::split_paths(&path) {
+        let lfs = dir.join("lfs");
+        let executable = std::fs::metadata(&lfs)
+            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false);
+
+        if executable {
+            println!("cargo:rerun-if-changed={}", lfs.display());
+            return;
+        }
+    }
+}
+
 pub fn export_features() -> Result<(), String> {
+    rerun_if_lfs_changed();
+
     current()
         .map_err(|e| format!("failed to get Lustre version: {e}"))?
         .features();

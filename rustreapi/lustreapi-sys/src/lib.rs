@@ -12,6 +12,28 @@ include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 #[cfg(target_os = "linux")]
 pub type lstat_t = libc::stat64;
 
+/// Writes the stripe pattern of `llapi_stripe_param`.
+///
+/// LU-16518 moved that field into an anonymous union with `lsp_hash_type`;
+/// `build.rs` sets `has_lsp_union` when bindgen produced one.
+///
+/// `pattern` is a plain `u32` rather than the bindgen type: pre-2.17 headers
+/// have no `enum lov_pattern` at all and declare the field `int`, so naming a
+/// header-derived type here would not compile against them.
+///
+/// # Safety
+///
+/// `param` must be valid for writes and aligned.
+#[cfg(target_os = "linux")]
+pub unsafe fn set_lsp_stripe_pattern(param: *mut llapi_stripe_param, pattern: u32) {
+    unsafe {
+        #[cfg(has_lsp_union)]
+        std::ptr::addr_of_mut!((*param).__bindgen_anon_1.lsp_stripe_pattern).write(pattern as _);
+        #[cfg(not(has_lsp_union))]
+        std::ptr::addr_of_mut!((*param).lsp_stripe_pattern).write(pattern as _);
+    }
+}
+
 #[cfg(target_os = "linux")]
 unsafe extern "C" {
     #[cfg(feature = "LUSTRE_2_16")]
