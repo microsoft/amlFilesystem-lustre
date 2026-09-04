@@ -1460,6 +1460,15 @@ static int vvp_io_write_start(const struct lu_env *env,
 		} else {
 			io->ci_continue = 0;
 		}
+	} else if (vio->u.readwrite.vui_queue.pl_entries > 0) {
+		/* the write queued pages before it failed; they have to be
+		 * committed either way, vvp_io_write_iter_fini() asserts that
+		 * the queue is empty
+		 */
+		vvp_io_write_commit(env, io, IO_PRIO_NORMAL);
+		if (vio->u.readwrite.vui_written > 0)
+			set_bit(LLIF_DATA_MODIFIED,
+				&ll_i2info(inode)->lli_flags);
 	}
 	if (vio->vui_iocb->ki_pos != (pos + io->ci_bytes - ci_bytes)) {
 		CDEBUG(D_VFSTRACE,
