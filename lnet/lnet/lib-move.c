@@ -1041,16 +1041,21 @@ lnet_return_rx_credits_locked(struct lnet_msg *msg)
 		struct lnet_rtrbuf *rb;
 		struct lnet_rtrbufpool *rbp;
 
-		/* NB If a msg ever blocks for a buffer in rbp_msgs, it stays
-		 * there until it gets one allocated, or aborts the wait
-		 * itself */
-		LASSERT(msg->msg_kiov != NULL);
+		msg->msg_rtrcredit = 0;
+
+		/* A msg parked on rbp_msgs holds a router credit but no
+		 * buffer.  Only pool teardown finalizes such a msg, and it
+		 * resets the pool counters anyway - possibly before this
+		 * runs, as the msg may complete on another thread - so the
+		 * credit must not be given back.
+		 */
+		if (msg->msg_kiov == NULL)
+			goto routing_off;
 
 		rb = list_entry(msg->msg_kiov, struct lnet_rtrbuf, rb_kiov[0]);
 		rbp = rb->rb_pool;
 
 		msg->msg_kiov = NULL;
-		msg->msg_rtrcredit = 0;
 
 		LASSERT(rbp == lnet_msg2bufpool(msg));
 
