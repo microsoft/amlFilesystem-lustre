@@ -609,8 +609,10 @@ static void osp_sync_request_commit_cb(struct ptlrpc_request *req)
 static int osp_sync_interpret(const struct lu_env *env,
 			      struct ptlrpc_request *req, void *args, int rc)
 {
+	__u32 opc = lustre_msg_get_opc(req->rq_reqmsg);
 	struct osp_job_req_args *jra = args;
 	struct osp_device *d = req->rq_cb_data;
+	struct ost_body *body;
 
 	if (jra->jra_magic != OSP_JOB_MAGIC) {
 		DEBUG_REQ(D_ERROR, req, "bad magic %u", jra->jra_magic);
@@ -621,13 +623,21 @@ static int osp_sync_interpret(const struct lu_env *env,
 	CDEBUG(D_HA, "reply req %p/%d, rc %d, transno %llu\n", req,
 	       atomic_read(&req->rq_refcount), rc, req->rq_transno);
 
-	if (rc == -ENOENT) {
+	body = req_capsule_client_get(&req->rq_pill, &RMF_OST_BODY);
+	LASSERT(body);
+	if (rc == -ENOENT || (rc == -EINVAL && opc == OST_SETATTR &&
+	    (body->oa.o_valid & OBD_MD_LAYOUT_VERSION))) {
 		/*
-		 * we tried to destroy object or update attributes,
-		 * but object doesn't exist anymore - cancell llog record
+		 * EINVAL is returned when we try to update layout version
+		 * which has already went ahead. we just drop such updates
+		 * and cancel llog record.
+		 * ENOENT is retruned when we tried to destroy or update
+		 * non-existing object - cancel llog record.
 		 */
 		LASSERT(req->rq_transno == 0);
 		LASSERT(list_empty(&jra->jra_committed_link));
+		LASSERT(rc == -ENOENT || (body->oa.o_valid &
+			(OBD_MD_FLUID|OBD_MD_FLGID|OBD_MD_FLPROJID)) == 0);
 
 		ptlrpc_request_addref(req);
 
@@ -659,10 +669,6 @@ static int osp_sync_interpret(const struct lu_env *env,
 		if (atomic_read(&d->opd_sync_error_count) < 1000)
 			OBD_ALLOC_PTR(ja);
 		if (likely(ja)) {
-			struct ost_body *body;
-
-			body = req_capsule_client_get(&req->rq_pill,
-						      &RMF_OST_BODY);
 			memcpy(&ja->ja_body, &body->oa, sizeof(ja->ja_body));
 
 			ja->ja_lcookie = jra->jra_lcookie;
