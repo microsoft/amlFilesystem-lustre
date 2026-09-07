@@ -12411,8 +12411,109 @@ test_56Eab() {
 		[[ "${lfs_ls[i]}" == "${find_ls[i]}" ]] ||
 			error "expected '${lfs_ls[i]}' but got '${find_ls[i]}'"
 	done
+
+	(( $CLIENT_VERSION >= $(version_code 2.17.61) )) ||
+		{ echo "client < 2.17.61, skip getstripe --ls"; return 0; }
+
+	local gs_ls=($($LFS getstripe --ls $DIR/$tfile))
+
+	# date format contains 5 components
+	for ((i = 0; i < 13; i++)); do
+		[[ "${lfs_ls[i]}" == "${gs_ls[i]}" ]] ||
+			error "expected '${lfs_ls[i]}' but got '${gs_ls[i]}'"
+	done
 }
-run_test 56Eab "test lfs find -ls function"
+run_test 56Eab "test lfs {find -ls,getstripe --ls} functions"
+
+test_56Eac() {
+	(( $CLIENT_VERSION >= $(version_code 2.17.61) )) ||
+		skip "need client >= 2.17.61 for lfs getstripe --printf"
+
+	local dir=$DIR/$tdir
+	local pat="p=%p|y=%y|m=%m|n=%n|s=%s|b=%b|u=%U|g=%G|i=%i|W=%W@|T=%T@|\
+A=%LA|F=%LF|P=%LP|Lc=%Lc|Lh=%Lh|Li=%Li|Lp=%Lp|LS=%LS\n"
+	local projid=424
+	local find="$LFS find --threads 1"
+	local getstripe="$LFS getstripe -r"
+	local gs
+	local ff
+
+	test_mkdir -p $dir
+
+	mkdir $dir/dir-1 || error "mkdir dir-1 failed"
+
+	$LFS setstripe -c 2 $dir/dir-1/inner-file ||
+		error "setstripe inner-file failed"
+	dd if=/dev/zero of=$dir/dir-1/inner-file bs=1M count=2 conv=fsync \
+		2>/dev/null ||
+		error "dd inner-file failed"
+
+	$LFS setstripe -c 2 $dir/outer-file ||
+		error "setstripe outer-file failed"
+	$LFS project -p $projid $dir/outer-file ||
+		error "set project ID on outer-file failed"
+
+	# so %LA has something to print.
+	chattr +a $dir/outer-file || error "chattr +a outer-file failed"
+	stack_trap "chattr -a $dir/outer-file"
+
+	sleep 1.1
+
+	ln -s $dir/outer-file $dir/link-outer-file ||
+		error "create link-outer-file failed"
+
+	ln -s $dir/dir-1 $dir/link-dir-1 ||
+		error "create link-dir-1 failed"
+
+	# exercise paths with and without dirent.
+	for f in $dir $dir/*; do
+		gs=$($getstripe $f --printf "$pat") ||
+			error "getstripe --printf failed: $f"
+
+		ff=$($find $f --printf "$pat") ||
+			error "find --printf failed: $f"
+
+		echo "$gs"
+
+		[[ "$gs" == "$ff" ]] ||
+			error "lfs-{getstripe,find} don't match on: \"$f\""
+	done
+}
+run_test 56Eac "check lfs-{getstripe,find} --printf outputs match"
+
+test_56Ead() {
+	(( $CLIENT_VERSION >= $(version_code 2.17.61) )) ||
+		skip "need client >= 2.17.61 for lfs getstripe --printf"
+
+	local dir=$DIR/$tdir
+	local getstripe="$LFS getstripe -r"
+	local expected_btime
+	local gs
+
+	test_mkdir -p $dir
+
+	mkdir $dir/dir ||
+		error "mkdir dir failed"
+
+	# ensure symlink has unique btime.
+	sleep 1.1
+	ln -s $dir/dir $dir/link-dir ||
+		error "create link-dir failed"
+
+	expected_btime=$(stat -c %W $dir/link-dir) ||
+		error "stat link-dir failed"
+	(( expected_btime > 0 )) ||
+		skip "stat reports no birth time, statx btime unsupported"
+	gs=$($getstripe $dir --printf "%W@\n") ||
+		error "getstripe birth time failed"
+
+	echo "expected-btime: $expected_btime"
+	echo "lfs-getstripe: $gs"
+
+	[[ "$gs" == *"$expected_btime"* ]] ||
+		error "symlink btime incorrect during recursion"
+}
+run_test 56Ead "check lfs-getstripe --printf -r symlink following behavior"
 
 test_56Eb() {
 	local dir=$DIR/$tdir

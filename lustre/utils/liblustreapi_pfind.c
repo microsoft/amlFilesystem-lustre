@@ -49,10 +49,6 @@
 /* levels of subdirectories the current thread is traversing itself */
 static __thread int find_inline_depth;
 
-#ifndef DEFAULT_PROJID
-#define DEFAULT_PROJID	0
-#endif
-
 void find_param_fini(struct find_param *param)
 {
 	if (param->fp_migrate)
@@ -272,8 +268,8 @@ again:
 	return ret;
 }
 
-static void convert_lmd_statx(struct lov_user_mds_data *lmd_v2, lstat_t *st,
-			      bool strict)
+void convert_lmd_statx(struct lov_user_mds_data *lmd_v2, lstat_t *st,
+		       bool strict)
 {
 	lmd_v2->lmd_stx.stx_blksize = st->st_blksize;
 	lmd_v2->lmd_stx.stx_nlink = st->st_nlink;
@@ -2621,9 +2617,9 @@ static bool printf_buf_grow(char **output, size_t *len, const char *stack,
  * @param[in]	d	File descriptor for current directory (or -1 for a
  *			non-directory file)
  */
-static void printf_format_string(struct find_param *param,
-				 const struct llapi_scan_rec *rec, char *path,
-				 const char *name, __u32 projid, int d)
+void printf_format_string(struct find_param *param,
+			  const struct llapi_scan_rec *rec, char *path,
+			  const char *name, __u32 projid, int d)
 {
 	char stack_buf[FORMATTED_BUF_LEN];
 	char *output = stack_buf;

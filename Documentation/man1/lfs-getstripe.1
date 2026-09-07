@@ -29,10 +29,13 @@ lfs-getstripe \- Lustre client command to print layout parameters of a file
 .RB [ --help | -h ]
 .RB [ --hex-idx ]
 .RB [ --layout | -L ]
+.RB [ --ls ]
 .RB [ --mdt | --mdt-index | -m ]
 .RB [ --ost | -O \ \c
 .IR OST_NAME ]
 .RB [ --pool | -p ]
+.RB [ --printf \ \c
+.IR FORMAT ]
 .RB [ --quiet | -q ]
 .RB [ --recursive | -r ]
 .RB [ --raw | -R ]
@@ -198,7 +201,7 @@ Print usage message.
 .BR --hex-idx
 Print OST and MDT indexes in hexadecimal rather than decimal.
 .TP
-.BR --layout
+.BR -L ", " --layout
 Show only the file layout, which is one of:
 .RS 1.2i
 .TP
@@ -247,6 +250,20 @@ Traditional Lustre RAID-0 striping format.
 .B released
 HSM-archived files that are not resident in the filesystem.
 .RE
+.TP
+.BR --ls
+Print files in a format similar to
+.RB ' "ls -l" ',
+showing the inode number, allocated blocks, permissions, link count,
+owner, group, size, modification time, and path.
+This is equivalent to specifying the
+.B --printf\ '%18i\ %10k\ %M\ %4n\ %-8u\ %-8g\ %13s\ %t\ %p\\\\n'
+option.
+The format is the same as for
+.BR "lfs find --ls" ,
+see
+.BR lfs-find (1)
+for details.
 .TP
 .BR -m ", " --mdt ", " --mdt-index
 Show the MDT index on which the file or directory inode is located.
@@ -321,6 +338,24 @@ Print only file layouts and OST objects on the specified
 .BR -p ", " --pool
 Print only the OST pool name on which the file was created.
 .TP
+.BI --printf " FORMAT"
+Print
+.I FORMAT
+to standard output for each file, instead of the usual layout output,
+interpreting \e escapes and % directives. The
+.B --printf
+option does not automatically add a newline to the end of the string.
+The escapes and directives are the same as for
+.BR "lfs find --printf" ,
+see
+.BR lfs-find (1)
+for the full list.
+Cannot be used with the
+.BR -D ", " -O ", " --mirror-index ", or " --mirror-id
+options, or with
+.BR -I ", " -E ", " --comp-start ", or " --comp-flags
+given a value.
+.TP
 .BR -q ", " --quiet
 Print only allocated objects for each file, not other layout parameters.
 .TP
@@ -385,11 +420,22 @@ format for composite files.
 .TP
 .BR --no-follow
 Print the stripe information of symbolic link itself.
+Has no effect when passed alongside the
+.B --printf
+option.
 .SH EXAMPLES
 List the detailed object allocation of the given file:
 .RS
 .EX
 .B # lfs getstripe -v /mnt/lustre/file1
+.EE
+.RE
+.PP
+Print the username, access mode and inode number of each file in a custom
+format:
+.RS
+.EX
+.B # lfs getstripe -r /mnt/lustre --printf '%u %M %i\en'
 .EE
 .RE
 .PP

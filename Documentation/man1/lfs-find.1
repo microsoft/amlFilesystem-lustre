@@ -1,4 +1,4 @@
-.TH LFS-FIND 1 2026-09-11 Lustre "Lustre User Utilities"
+.TH LFS-FIND 1 2026-09-21 Lustre "Lustre User Utilities"
 .SH NAME
 lfs-find \- Lustre utility to list files with specific attributes
 .SH SYNOPSIS
@@ -592,7 +592,7 @@ or
 Print
 .I FORMAT
 to standard output for each matching file, interpreting
-`\' escapes and `%' directives. Unlike
+\e escapes and % directives. Unlike
 .BR --print ,
 the
 .B --printf
@@ -665,7 +665,7 @@ File permissions (rwx format)
 Number of hard links to file.
 .TP
 .B %p
-File's pathname name.
+File's pathname.
 .TP
 .B %s
 File size in bytes.
@@ -698,12 +698,10 @@ Lustre-specific information about a file can be printed using these directives:
 .B %La
 Comma-separated list of file's named attribute flags in short form (letter), or
 hex value of any unknown attributes.
-.RE
 .TP
 .B %LA
 Comma-separated list of file's named attribute flags, or hex value of any
 unknown attributes.
-.RE
 .TP
 .B %Lc
 File or directory stripe count. For a composite file,
@@ -741,6 +739,7 @@ Numeric project ID assigned to the file or directory.
 .B %LS
 File's stripe size. For a composite file, this is the stripe size of the last
 instantiated component.
+.RE
 .TP
 .BR --projid
 File belongs to the project specified by
@@ -1246,11 +1245,11 @@ without fetching any file attributes:
 .RE
 .EE
 .PP
-Prints a formatted find string, listing the username, access mode and inode
-number:
+Print the username, access mode and inode number of each file in a custom
+format:
 .EX
 .RS
-.B # lfs find /mnt/lustre -printf "%u %M %i \n"
+.B # lfs find /mnt/lustre --printf '%u %M %i\en'
 .RE
 .EE
 .PP

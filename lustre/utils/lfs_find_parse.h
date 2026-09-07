@@ -33,6 +33,9 @@ extern const char *progname;
 /* how much slack a time predicate allows, in seconds */
 #define FP_DEFAULT_TIME_MARGIN (24 * 60 * 60)
 
+/* the --printf format that --ls stands for, in lfs find and getstripe */
+#define LFS_FIND_LS_FORMAT "%18i %10k %M %4n %-8u %-8g %13s %t %p\n"
+
 /* long-option values, which several lfs subcommands share */
 enum {
 	LFS_SETQUOTA_DELETE = (CHAR_MAX + 1),

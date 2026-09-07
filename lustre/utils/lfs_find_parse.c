@@ -1856,7 +1856,7 @@ int lfs_find_parse(int argc, char **argv, struct find_param *param,
 			break;
 		case LFS_PRINTF_LS:
 			param->fp_format_printf_str =
-				strdup("%18i %10k %M %4n %-8u %-8g %13s %t %p\n");
+				strdup(LFS_FIND_LS_FORMAT);
 			break;
 		case LFS_PROJID_OPT:
 			rc = name2projid(&param->fp_projid, optarg);

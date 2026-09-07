@@ -3217,12 +3217,112 @@ out:
 	return 0;
 }
 
+/*
+ * Find the first directive matching @directive as a prefix in a --printf
+ * format. Follow printf_format_string() escape handling and
+ * parse_format_width() flag/width parsing; skip literal '%' conversions.
+ *
+ * @param[in]	fmt		The --printf format string
+ * @param[in]	directive	Directive prefix without '%'
+ * @return			Offset of the matching directive's initial '%',
+ *				or -1 if not found
+ */
+static int printf_format_find_directive(const char *fmt, const char *directive)
+{
+	size_t len = strlen(directive);
+	const char *c = fmt;
+
+	while (*c) {
+		if (c[0] == '\\' && c[1] && strchr("nt\\", c[1])) {
+			c += 2;
+		} else if (c[0] == '%') {
+			const char *start = c++;
+			char *end;
+
+			while (*c == '-')
+				c++;
+			/*
+			 * Consume the width the same way parse_format_width()
+			 * does, so this is consistent with the printer.
+			 * strtol() also takes leading whitespace and one sign,
+			 * but only when digits follow.  See LU-20859.
+			 */
+			errno = 0;
+			strtol(c, &end, 10);
+			if (errno != 0) {
+				c = start + 1;
+				continue;
+			}
+			c = end;
+			if (*c == '%')
+				c++;
+			else if (strncmp(c, directive, len) == 0)
+				return start - fmt;
+		} else {
+			c++;
+		}
+	}
+
+	return -1;
+}
+
 static int cb_getstripe(char *path, int p, int *dp, struct find_param *param,
 			struct dirent64 *de)
 {
 	int d = dp == NULL ? -1 : *dp, fd = -1;
 	int ret = 0;
 	struct stat st;
+	__u32 projid = DEFAULT_PROJID;
+	void *lmd_buf = &param->fp_lmd->lmd_lmm;
+	enum get_lmd_info_type lmd_type = GET_LMD_STRIPE;
+	bool lmd_err_logged = false;
+	/*
+	 * Do not follow symlinks for --printf: convert_lmd_statx() cannot
+	 * restore the link's stx_btime or stx_attributes after following it.
+	 * Layout formats resolve symlinks separately.
+	 */
+	bool follow_symlink = !param->fp_no_follow &&
+			      !param->fp_format_printf_str;
+
+	if (param->fp_format_printf_str) {
+		lmd_buf = param->fp_lmd;
+		lmd_type = GET_LMD_INFO;
+	}
+
+	/*
+	 * Fetch directory LMV separately: get_lmd_info_fd() does not populate
+	 * fp_lmv_md. Match llapi_scan_get_lmv(): use unstriped defaults for
+	 * ENODATA or ENOTTY (non-Lustre); propagate other errors.
+	 */
+	if (param->fp_format_printf_str && d != -1 &&
+	    !param->fp_get_lmv && !param->fp_get_default_lmv) {
+		ret = cb_get_dirstripe(path, d, param);
+		if (ret == -1)
+			ret = -errno;
+		if (ret < 0) {
+			if (ret != -ENODATA && ret != -ENOTTY)
+				return ret;
+
+			param->fp_lmv_md->lum_magic = LMV_MAGIC_V1;
+			param->fp_lmv_md->lum_stripe_count = 0;
+			param->fp_lmv_md->lum_stripe_offset = 0;
+			param->fp_lmv_md->lum_hash_type = 0;
+			param->fp_lmv_md->lum_pool_name[0] = '\0';
+			ret = 0;
+		}
+
+		/*
+		 * Set lum_stripe_offset to the MDT index even for unstriped
+		 * directories. Preserve foreign LMV lfm_type at the same
+		 * offset. Clear stale fp_file_mdt_index on failure: %Li uses
+		 * it for foreign LMVs.
+		 */
+		if (llapi_file_fget_mdtidx(d, &param->fp_file_mdt_index) != 0)
+			param->fp_file_mdt_index = OBD_NOT_FOUND;
+		else if (!lmv_is_foreign(param->fp_lmv_md->lum_magic))
+			param->fp_lmv_md->lum_stripe_offset =
+				param->fp_file_mdt_index;
+	}
 
 	if (p == -1 && d == -1)
 		return -EINVAL;
@@ -3234,15 +3334,17 @@ static int cb_getstripe(char *path, int p, int *dp, struct find_param *param,
 			return ret;
 	}
 
-	if (!param->fp_no_follow && de && de->d_type == DT_LNK && d == -1)
+	if (follow_symlink && de && de->d_type == DT_LNK && d == -1)
 		d = fd = open(path, O_RDONLY | O_DIRECTORY);
 
 	if (d != -1 && (param->fp_get_lmv || param->fp_get_default_lmv))
 		ret = cb_get_dirstripe(path, d, param);
-	else if (d != -1)
-		ret = get_lmd_info_fd(path, p, d, &param->fp_lmd->lmd_lmm,
-				      param->fp_lum_size, GET_LMD_STRIPE);
-	else if (d == -1 && (param->fp_get_lmv || param->fp_get_default_lmv)) {
+	else if (d != -1) {
+		ret = get_lmd_info_fd(path, p, d, lmd_buf, param->fp_lum_size,
+				      lmd_type);
+		lmd_err_logged = ret && lmd_type == GET_LMD_INFO;
+	} else if (d == -1 &&
+		   (param->fp_get_lmv || param->fp_get_default_lmv)) {
 		/* in case of a dangling or valid faked symlink dir, opendir()
 		 * should have return either EINVAL or ENOENT, so let's try
 		 * to get LMV just in case, and by opening it as a file but
@@ -3270,14 +3372,15 @@ static int cb_getstripe(char *path, int p, int *dp, struct find_param *param,
 		close(fd);
 		return 0;
 	} else if (d == -1) {
-		if (!param->fp_no_follow && de && de->d_type == DT_LNK) {
+		if (follow_symlink && de && de->d_type == DT_LNK) {
 			/* open the target of symlink as a file */
 			fd = open(path, O_RDONLY);
 			if (fd == -1)
 				return 0;
 		}
-		ret = get_lmd_info_fd(path, p, fd, &param->fp_lmd->lmd_lmm,
-				      param->fp_lum_size, GET_LMD_STRIPE);
+		ret = get_lmd_info_fd(path, p, fd, lmd_buf, param->fp_lum_size,
+				      lmd_type);
+		lmd_err_logged = ret && lmd_type == GET_LMD_INFO;
 	} else
 		return 0;
 
@@ -3333,10 +3436,13 @@ static int cb_getstripe(char *path, int p, int *dp, struct find_param *param,
 					     "%s has no stripe info\n", path);
 			goto out;
 		} else if (errno == ENOENT) {
-			llapi_error(LLAPI_MSG_WARN, -ENOENT,
-				    "warning: %s: %s does not exist",
-				    __func__, path);
+			if (!lmd_err_logged)
+				llapi_error(LLAPI_MSG_WARN, -ENOENT,
+					    "warning: %s: %s does not exist",
+					    __func__, path);
 			goto out;
+		} else if (lmd_err_logged) {
+			ret = -errno;
 		} else if (errno == ENOTTY) {
 			ret = -errno;
 			llapi_error(LLAPI_MSG_ERROR, ret,
@@ -3356,9 +3462,60 @@ err_out:
 	}
 
 dump:
-	if (!(param->fp_verbose & VERBOSE_MDTINDEX))
-		llapi_lov_dump_user_lmm(param, path, d != -1 ? LDF_IS_DIR : 0);
+	ret = 0;
+	if (param->fp_format_printf_str) {
+		lstat_t lst;
 
+		if (d != -1 && fd == -1)
+			ret = fstat_f(d, &lst);
+		else if (de != NULL)
+			ret = fstatat_f(p, de->d_name, &lst,
+					AT_SYMLINK_NOFOLLOW);
+		else
+			ret = lstat_f(path, &lst);
+
+		if (ret) {
+			ret = -errno;
+			if (ret == -ENOENT) {
+				llapi_error(LLAPI_MSG_WARN, ret,
+					    "warning: %s: %s does not exist",
+					    __func__, path);
+				goto out;
+			}
+			llapi_error(LLAPI_MSG_ERROR, ret,
+				    "error: %s: stat failed for %s",
+				    __func__, path);
+			return ret;
+		}
+
+		convert_lmd_statx(param->fp_lmd, &lst, true);
+
+		if (printf_format_find_directive(param->fp_format_printf_str,
+						 "LP") >= 0) {
+			int projid_fd = d;
+
+			ret = get_projid(path, &projid_fd,
+					 param->fp_lmd->lmd_stx.stx_mode,
+					 &projid);
+			if (projid_fd >= 0 && projid_fd != d)
+				close(projid_fd);
+			/* not on Lustre: DEFAULT_PROJID, as lfs find prints */
+			if (ret == -ENOTTY) {
+				projid = DEFAULT_PROJID;
+				ret = 0;
+			}
+			if (ret) {
+				llapi_error(LLAPI_MSG_ERROR, ret,
+					    "error: %s: cannot get project id for %s",
+					    __func__, path);
+				return ret;
+			}
+		}
+
+		printf_format_string(param, NULL, path, NULL, projid, d);
+	} else if (!(param->fp_verbose & VERBOSE_MDTINDEX)) {
+		llapi_lov_dump_user_lmm(param, path, d != -1 ? LDF_IS_DIR : 0);
+	}
 out:
 	/* Do not get down anymore? */
 	if (param->fp_depth == param->fp_max_depth)
@@ -3371,7 +3528,11 @@ out:
 
 int llapi_getstripe(char *path, struct find_param *param)
 {
-	return param_callback(path, (param->fp_verbose & VERBOSE_MDTINDEX) ?
+	if (param->fp_format_printf_str)
+		validate_printf_str(param);
+
+	return param_callback(path, (!param->fp_format_printf_str &&
+				    (param->fp_verbose & VERBOSE_MDTINDEX)) ?
 			      cb_get_mdt_index : cb_getstripe,
 			      cb_common_fini, param);
 }

@@ -63,6 +63,10 @@ int llapi_yaml_get_device_index(const char *source);
 #define PROC_MOUNTS "/proc/mounts"
 #endif
 
+#ifndef DEFAULT_PROJID
+#define DEFAULT_PROJID	0
+#endif
+
 int get_root_path(int want, char *fsname, int *outfd, char *path, int index,
 		  dev_t *dev, char **out_nid);
 struct obd_ioctl_data;
@@ -1077,6 +1081,11 @@ int llapi_semantic_traverse(char *path, int size, int parent,
 			    llapi_find_cb_t sem_init,
 			    llapi_find_cb_t sem_fini, void *data,
 			    struct dirent64 *de);
+void printf_format_string(struct find_param *param,
+			  const struct llapi_scan_rec *rec, char *path,
+			  const char *name, __u32 projid, int d);
+void convert_lmd_statx(struct lov_user_mds_data *lmd_v2, lstat_t *st,
+		       bool strict);
 
 #ifndef NSEC_PER_SEC
 #define NSEC_PER_SEC 1000000000UL

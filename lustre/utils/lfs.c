@@ -482,8 +482,8 @@ command_t cmdlist[] = {
 	 "		   [--component-end|-E[[+-]END_OFFSET]]\n"
 	 "		   [[!] --mirror-index=[+-]MIRROR_INDEX |\n"
 	 "		   [!] --mirror-id=[+-]MIRROR_ID] [--mirror-count|-N]\n"
-	 "		   [--ec-map] [--no-follow]\n"
-	 "		   FILENAME|DIRECTORY"},
+	 "		   [--ec-map] [--no-follow] [--printf FORMAT]\n"
+	 "		   [--ls] FILENAME|DIRECTORY"},
 	{"getdirstripe", lfs_getdirstripe, 0,
 	 "To list the layout pattern info for a given directory\n"
 	 "or recursively for all directories in a directory tree.\n"
@@ -8578,6 +8578,8 @@ static int lfs_getstripe_internal(int argc, char **argv,
 	{ .val = 'I',	.name = "component-id",	.has_arg = optional_argument },
 /* find { .val = 'l',	.name = "lazy",		.has_arg = no_argument }, */
 	{ .val = 'L',	.name = "layout",	.has_arg = no_argument },
+	{ .val = LFS_PRINTF_LS,
+			.name = "ls",		.has_arg = no_argument },
 	{ .val = 'm',	.name = "mdt",		.has_arg = no_argument },
 	{ .val = 'm',	.name = "mdt-index",	.has_arg = no_argument },
 	{ .val = 'm',	.name = "mdt_index",	.has_arg = no_argument },
@@ -8594,6 +8596,8 @@ static int lfs_getstripe_internal(int argc, char **argv,
 	{ .val = 'O',	.name = "ost",		.has_arg = required_argument },
 	{ .val = 'p',	.name = "pool",		.has_arg = no_argument },
 /* find	{ .val = 'P',	.name = "print",	.has_arg = no_argument }, */
+	{ .val = LFS_PRINTF_OPT,
+			.name = "printf",       .has_arg = required_argument },
 	{ .val = 'q',	.name = "quiet",	.has_arg = no_argument },
 	{ .val = 'r',	.name = "recursive",	.has_arg = no_argument },
 	{ .val = 'R',	.name = "raw",		.has_arg = no_argument },
@@ -8628,7 +8632,8 @@ static int lfs_getstripe_internal(int argc, char **argv,
 			fprintf(stderr,
 				"error: %s: filename|dirname must either precede options or follow options\n",
 				argv[0]);
-			return CMD_HELP;
+			rc = CMD_HELP;
+			goto out;
 		}
 		if (!isoption && pathstart == -1)
 			pathstart = optind - 1;
@@ -8660,7 +8665,8 @@ static int lfs_getstripe_internal(int argc, char **argv,
 					fprintf(stderr,
 						"error: %s bad component flags '%s'.\n",
 						argv[0], optarg);
-					return CMD_HELP;
+					rc = CMD_HELP;
+					goto out;
 				}
 				param->fp_check_comp_flags = 1;
 			} else {
@@ -8685,7 +8691,8 @@ static int lfs_getstripe_internal(int argc, char **argv,
 					fprintf(stderr,
 						"error: %s bad component start '%s'.\n",
 						argv[0], tmp);
-					return CMD_HELP;
+					rc = CMD_HELP;
+					goto out;
 				}
 				param->fp_check_comp_start = 1;
 			} else {
@@ -8712,7 +8719,8 @@ static int lfs_getstripe_internal(int argc, char **argv,
 				fprintf(stderr,
 					"%s %s: invalid mirror index '%s'\n",
 					progname, argv[0], optarg);
-				return CMD_HELP;
+				rc = CMD_HELP;
+				goto out;
 			}
 
 			param->fp_mirror_index = (__u16)mirror_index;
@@ -8721,7 +8729,8 @@ static int lfs_getstripe_internal(int argc, char **argv,
 				fprintf(stderr,
 					"%s %s: can't specify both mirror index and mirror ID\n",
 					progname, argv[0]);
-				return CMD_HELP;
+				rc = CMD_HELP;
+				goto out;
 			}
 			param->fp_check_mirror_index = 1;
 			param->fp_exclude_mirror_index = !!neg_opt;
@@ -8746,7 +8755,8 @@ static int lfs_getstripe_internal(int argc, char **argv,
 				fprintf(stderr,
 					"%s %s: invalid mirror ID '%s'\n",
 					progname, argv[0], optarg);
-				return CMD_HELP;
+				rc = CMD_HELP;
+				goto out;
 			}
 
 			param->fp_mirror_id = (__u16)mirror_id;
@@ -8755,7 +8765,8 @@ static int lfs_getstripe_internal(int argc, char **argv,
 				fprintf(stderr,
 					"%s %s: can't specify both mirror index and mirror ID\n",
 					progname, argv[0]);
-				return CMD_HELP;
+				rc = CMD_HELP;
+				goto out;
 			}
 			param->fp_check_mirror_id = 1;
 			param->fp_exclude_mirror_id = !!neg_opt;
@@ -8800,7 +8811,8 @@ static int lfs_getstripe_internal(int argc, char **argv,
 					fprintf(stderr,
 						"error: %s bad component end '%s'.\n",
 						argv[0], tmp);
-					return CMD_HELP;
+					rc = CMD_HELP;
+					goto out;
 				}
 				param->fp_check_comp_end = 1;
 			} else {
@@ -8846,7 +8858,8 @@ static int lfs_getstripe_internal(int argc, char **argv,
 					fprintf(stderr,
 						"error: %s bad component id '%s'\n",
 						argv[0], optarg);
-					return CMD_HELP;
+					rc = CMD_HELP;
+					goto out;
 				}
 				param->fp_check_comp_id = 1;
 			} else {
@@ -8881,7 +8894,8 @@ static int lfs_getstripe_internal(int argc, char **argv,
 				fprintf(stderr,
 					"error: %s: only one obduuid allowed",
 					argv[0]);
-				return CMD_HELP;
+				rc = CMD_HELP;
+				goto out;
 			}
 			param->fp_obd_uuid = (struct obd_uuid *)optarg;
 			break;
@@ -8890,6 +8904,15 @@ static int lfs_getstripe_internal(int argc, char **argv,
 				param->fp_verbose |= VERBOSE_POOL;
 				param->fp_max_depth = 0;
 			}
+			break;
+		case LFS_PRINTF_OPT:
+			free(param->fp_format_printf_str);
+			param->fp_format_printf_str = strdup(optarg);
+			break;
+		case LFS_PRINTF_LS:
+			free(param->fp_format_printf_str);
+			param->fp_format_printf_str =
+				strdup(LFS_FIND_LS_FORMAT);
 			break;
 		case 'q':
 			param->fp_quiet++;
@@ -8923,21 +8946,59 @@ static int lfs_getstripe_internal(int argc, char **argv,
 			fprintf(stderr, "%s: unrecognized option '%s'\n",
 				progname, argv[optind - 1]);
 		case 'h':
-			return CMD_HELP;
+			rc = CMD_HELP;
+			goto out;
 		}
 	}
 
 	if (pathstart == -1) {
 		fprintf(stderr, "error: %s: no filename|pathname\n",
 				argv[0]);
-		return CMD_HELP;
+		rc = CMD_HELP;
+		goto out;
 	} else if (pathend == -1) {
 		/* no options */
 		pathend = argc;
 	}
 
-	if (pathend > argc)
-		return CMD_HELP;
+	if (pathend > argc) {
+		rc = CMD_HELP;
+		goto out;
+	}
+
+	if (param->fp_format_printf_str) {
+		/* Options that select which layouts, components, or mirrors
+		 * are shown are applied while dumping the layout, which
+		 * --printf/--ls replace, so reject them rather than silently
+		 * printing every entry.
+		 */
+		const char *opt = NULL;
+
+		if (param->fp_obd_uuid)
+			opt = "-O, --ost";
+		else if (param->fp_get_default_lmv)
+			opt = "-D, --default";
+		else if (param->fp_check_comp_id)
+			opt = "-I, --component-id, --comp-id";
+		else if (param->fp_check_comp_flags)
+			opt = "--component-flags, --comp-flags";
+		else if (param->fp_check_comp_start)
+			opt = "--component-start, --comp-start";
+		else if (param->fp_check_comp_end)
+			opt = "-E, --component-end, --comp-end";
+		else if (param->fp_check_mirror_id)
+			opt = "--mirror-id";
+		else if (param->fp_check_mirror_index)
+			opt = "--mirror-index";
+
+		if (opt) {
+			fprintf(stderr,
+				"error: %s: %s can't be used with --printf/--ls, use 'lfs find'\n",
+				argv[0], opt);
+			rc = CMD_HELP;
+			goto out;
+		}
+	}
 
 	if (param->fp_recursive)
 		param->fp_max_depth = -1;
@@ -8963,6 +9024,12 @@ static int lfs_getstripe_internal(int argc, char **argv,
 				rc = rc2;
 		}
 	} while (++pathstart < pathend);
+
+out:
+	if (param->fp_format_printf_str) {
+		free(param->fp_format_printf_str);
+		param->fp_format_printf_str = NULL;
+	}
 
 	return rc;
 }
