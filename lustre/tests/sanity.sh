@@ -15942,6 +15942,26 @@ test_101d() {
 	stack_trap "$LCTL set_param -n llite.*.max_read_ahead_mb=$old_RA" EXIT
 	$LCTL get_param -n llite.*.max_read_ahead_mb
 
+	# Set DEBUG_101D=1 to dump readahead debug info for LU-20703
+	# verification, or DEBUG_101D=trace to also capture the D_READA
+	# debug trace of the readahead-enabled read.
+	# Expected if the LU-20703 root cause holds:
+	# max_read_ahead_per_file_mb and read_ahead_async_file_threshold_mb
+	# are NOT lowered together with max_read_ahead_mb, async_readahead
+	# stays 0, and hit_max_readahead_issue grows while the
+	# readahead-enabled read degenerates into 1-page (64K) read RPCs.
+	local DEBUG_101D=${DEBUG_101D:-}
+	if [ -n "$DEBUG_101D" ]; then
+		$LCTL set_param -n llite.*.read_ahead_stats=0
+		$LCTL set_param -n osc.*.rpc_stats=0
+		echo "101d debug: page size $PAGE_SIZE, readahead parameters with RA off:"
+		$LCTL get_param llite.*.max_read_ahead_mb \
+				 llite.*.max_read_ahead_per_file_mb \
+				 llite.*.read_ahead_async_file_threshold_mb \
+				 llite.*.max_read_ahead_whole_mb \
+				 llite.*.max_cached_mb || true
+	fi
+
 	echo "Reading the test file $file with read-ahead disabled"
 	local sz_KB=$((sz_MB * 1024 / 4))
 	# 10485760 bytes transferred in 0.000938 secs (11179579337 bytes/sec)
@@ -15955,12 +15975,45 @@ test_101d() {
 	echo Enable read-ahead with ${ra_MB}MB
 	$LCTL set_param -n llite.*.max_read_ahead_mb=$ra_MB
 
+	if [ -n "$DEBUG_101D" ]; then
+		# restart the accounting so the dumped stats reflect only the
+		# readahead-enabled read
+		$LCTL set_param -n llite.*.read_ahead_stats=0
+		$LCTL set_param -n osc.*.rpc_stats=0
+		if [ "$DEBUG_101D" == "trace" ]; then
+			# restore the debug mask on any exit path,
+			# debugrestore() without debugsave() is a no-op
+			debugsave
+			stack_trap 'debugrestore' EXIT
+			$LCTL set_param debug="reada"
+		fi
+	fi
+
 	echo "Reading the test file $file with read-ahead enabled"
 	local raON=$(LANG=C dd if=$file of=/dev/null bs=4k count=$sz_KB |&
 		      sed -e '/records/d' -e 's/.* \([0-9][0-9\.]*\) *s.*/\1/')
 
 	echo "read-ahead disabled time read '$raOFF'"
 	echo "read-ahead enabled time read '$raON'"
+
+	if [ -n "$DEBUG_101D" ]; then
+		echo "101d debug: readahead parameters with RA enabled:"
+		$LCTL get_param llite.*.max_read_ahead_mb \
+				 llite.*.max_read_ahead_per_file_mb \
+				 llite.*.read_ahead_async_file_threshold_mb || true
+		echo "101d debug: readahead stats of the RA-enabled read:"
+		$LCTL get_param llite.*.read_ahead_stats
+		echo "101d debug: read RPC size histogram of the RA-enabled read:"
+		$LCTL get_param osc.*.rpc_stats
+	fi
+
+	if [ "$DEBUG_101D" == "trace" ]; then
+		echo "101d debug: D_READA trace (see $TMP/${TESTSUITE}-${TESTNAME}.debuglog):"
+		$LCTL dk > $TMP/${TESTSUITE}-${TESTNAME}.debuglog
+		grep -a "read ahead\|ria:\|RAS:" \
+			$TMP/${TESTSUITE}-${TESTNAME}.debuglog |
+			tail -n 200
+	fi
 
 	rm -f $file
 	wait_delete_completed

@@ -1142,6 +1142,19 @@ static void ras_init_stride_detector(struct ll_readahead_state *ras,
 	RAS_CDEBUG(ras);
 }
 
+/*
+ * The effective per-file readahead window limit.  It bounds the window
+ * growth and the async readahead throttle in kickoff_async_readahead(),
+ * keeping that gate reachable when the readahead budget @ra_max_pages is
+ * set below ra_max_pages_per_file, where the throttle would otherwise
+ * wait for a window that budget-clamped reservations (ll_ra_count_get())
+ * cannot sustain ahead of the reader.  See LU-20703.
+ */
+static unsigned long ra_max_window_pages(struct ll_ra_info *ra)
+{
+	return min(ra->ra_max_pages_per_file, ra->ra_max_pages);
+}
+
 /* Stride Read-ahead window will be increased inc_pages according to
  * stride I/O pattern
  */
@@ -1200,7 +1213,7 @@ out:
 	if (stride_page_count(ras->ras_stride_offset, ras->ras_stride_length,
 			      ras->ras_stride_bytes, ras->ras_window_start_idx,
 			      window_pages) <=
-	    ra->ra_max_pages_per_file || ras->ras_window_pages == 0)
+	    ra_max_window_pages(ra) || ras->ras_window_pages == 0)
 		ras->ras_window_pages = window_pages;
 
 	LASSERT(ras->ras_window_pages > 0);
@@ -1222,7 +1235,7 @@ static void ras_increase_window(struct inode *inode,
 		pgoff_t window_pages;
 
 		window_pages = min(ras->ras_window_pages + ras->ras_rpc_pages,
-				   ra->ra_max_pages_per_file);
+				   ra_max_window_pages(ra));
 		if (window_pages < ras->ras_rpc_pages)
 			ras->ras_window_pages = window_pages;
 		else
@@ -1424,8 +1437,9 @@ void ll_ras_enter(struct file *f, loff_t pos, size_t bytes)
 			ras->ras_whole_file_read = true;
 			ras->ras_window_start_idx = 0;
 			ras->ras_next_readahead_idx = 0;
-			ras->ras_window_pages = min(ra->ra_max_pages_per_file,
-					    ra->ra_max_read_ahead_whole_pages);
+			ras->ras_window_pages =
+				min(ra_max_window_pages(ra),
+				    ra->ra_max_read_ahead_whole_pages);
 			GOTO(out_unlock, 0);
 		}
 	}
@@ -1913,7 +1927,19 @@ static int kickoff_async_readahead(struct file *file, unsigned long pages)
 	}
 
 	throttle = min(ra->ra_async_pages_per_file_threshold,
-		       ra->ra_max_pages_per_file);
+		       ra_max_window_pages(ra));
+	/*
+	 * The window grows in ras_rpc_pages steps once it reaches one
+	 * RPC (ras_increase_window() aligns every step), so it tops out
+	 * at ra_max_window_pages() rounded down to the RPC size.  Round
+	 * the throttle down to the same granularity, otherwise it can
+	 * exceed every value the window can take and async readahead
+	 * would never fire.  Below one RPC the raw window is reachable
+	 * via the sub-RPC window in ras_increase_window(), so such
+	 * throttles are left unaligned.
+	 */
+	if (throttle >= ras->ras_rpc_pages)
+		throttle -= throttle % ras->ras_rpc_pages;
 	/*
 	 * If this is strided i/o or the window is smaller than the
 	 * throttle limit, we do not do async readahead. Otherwise,
