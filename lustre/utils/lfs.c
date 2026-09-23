@@ -154,6 +154,9 @@ static int lfs_migrate_to_dom(int fd_src, int fd_dst, char *name,
 			      unsigned long long bandwidth_bytes_sec,
 			      long stats_interval_sec);
 
+static int layout_primary_pool_name_get(struct llapi_layout *layout,
+					char *pool_buf, size_t buf_len);
+
 struct pool_to_id_cbdata {
 	const char *pool;
 	__u32 id;
@@ -217,8 +220,10 @@ static inline int lfs_mirror_delete(int argc, char **argv)
 	"\t\t[--foreign=FOREIGN_TYPE --xattr|-x LAYOUT]\n"	\
 	"\t\t[--layout|-L PATTERN] [--mode FILE_MODE]\n"	\
 	"\t\t[--mirror-count|-N[MIRROR_COUNT]]\n"		\
+	"\t\t[--not-pool POOL_NAME]\n"				\
 	"\t\t[--ost|-o OST_INDEX[,OST_INDEX,...]]\n"		\
 	"\t\t[--overstripe-count|-C STRIPE_COUNT]\n"		\
+	"\t\t[--pin]\n"						\
 	"\t\t[--pool|-p POOL_NAME]\n"				\
 	"\t\t[--stripe-count|-c STRIPE_COUNT]\n"		\
 	"\t\t[--stripe-index|-i START_OST_IDX]\n"		\
@@ -5856,6 +5861,130 @@ static int mirror_set_ec_parity(struct mirror_args *m,
 	return 0;
 }
 
+/*
+ * lfs_resolve_pool_for_pin_fd() - Infer a pool name from @fd's layout.
+ * @prefix: Message prefix to print before ": " on every diagnostic line,
+ *          so this helper can match each caller's existing message style.
+ * @fd: Open file descriptor whose layout's primary-mirror pool is wanted.
+ *      Not closed by this function on either success or failure; the
+ *      caller retains ownership of @fd throughout.
+ * @desc: Pre-formatted, already-quoted description of the target for the
+ *        message, e.g. "'/path/to/file'" or "FID '0x...' on '/mnt/lustre'".
+ * @quiet: Suppress the diagnostic output (the return value is unaffected).
+ * @pool_buf: Buffer to receive the inferred pool name on success.
+ * @buf_len: Size of @pool_buf.
+ *
+ * Return: 0 on success with @pool_buf filled in; a negative errno value on
+ *         failure, with a diagnostic already printed unless @quiet. The
+ *         caller is responsible for folding the returned error into its
+ *         own result tracking.
+ */
+static int lfs_resolve_pool_for_pin_fd(const char *prefix, int fd,
+				       const char *desc, bool quiet,
+				       char *pool_buf, size_t buf_len)
+{
+	struct llapi_layout *pin_layout;
+	int err;
+	int rc;
+
+	pin_layout = llapi_layout_get_by_fd(fd, 0);
+	if (pin_layout == NULL) {
+		err = errno ?: EINVAL;
+		if (!quiet)
+			fprintf(stderr, "%s: cannot get layout for %s: %s\n",
+				prefix, desc, strerror(err));
+		return -err;
+	}
+
+	rc = layout_primary_pool_name_get(pin_layout, pool_buf, buf_len);
+	if (rc < 0) {
+		err = errno ?: EINVAL;
+		if (!quiet)
+			fprintf(stderr,
+				"%s: cannot get pool name from layout for %s: %s\n",
+				prefix, desc, strerror(err));
+		llapi_layout_free(pin_layout);
+		return -err;
+	}
+
+	llapi_layout_free(pin_layout);
+
+	if (pool_buf[0] == '\0') {
+		if (!quiet)
+			fprintf(stderr,
+				"%s: layout for %s has no associated pool; please specify --pool\n",
+				prefix, desc);
+		return -ENOENT;
+	}
+
+	return 0;
+}
+
+/*
+ * lfs_pin_or_deny_fd() - Pin @fd to @pool_name, or add a deny_pool entry.
+ * @prefix: Message prefix to print before ": " on every diagnostic line
+ *          (typically argv[0], or "progname argv[0]"), so this helper can
+ *          match each caller's existing message style.
+ * @fd: Open file descriptor to pin or deny; not closed by this function.
+ * @deny: If true, add a deny_pool entry via llapi_pool_deny_fd() instead
+ *        of pinning via llapi_pool_pin_fd().
+ * @pool_name: Pool name to pin to, or to deny.
+ * @desc: Pre-formatted, already-quoted description of the target for the
+ *        message, e.g. "'/path/to/file'" or "FID '0x...' on '/mnt/lustre'".
+ * @quiet: Suppress the diagnostic output (the return value is unaffected).
+ *
+ * Return: 0 on success; a negative errno value on failure, with errno left
+ *         set to the failure's errno.
+ */
+static int lfs_pin_or_deny_fd(const char *prefix, int fd, bool deny,
+			      const char *pool_name, const char *desc,
+			      bool quiet)
+{
+	int rc;
+	int saved_errno;
+
+	if (deny)
+		rc = llapi_pool_deny_fd(fd, pool_name);
+	else
+		rc = llapi_pool_pin_fd(fd, pool_name);
+
+	if (rc >= 0)
+		return 0;
+
+	saved_errno = errno;
+	if (!quiet) {
+		if (deny)
+			fprintf(stderr,
+				"%s: cannot add not-pool '%s' for %s: %s\n",
+				prefix, pool_name, desc,
+				strerror(saved_errno));
+		else
+			fprintf(stderr,
+				"%s: cannot pin %s to pool '%s': %s\n",
+				prefix, desc, pool_name,
+				strerror(saved_errno));
+		if (saved_errno == EPERM)
+			fprintf(stderr,
+				"%s: permission denied while updating lustre.pin; see mdt.enable_pin_gid(4).\n",
+				prefix);
+	}
+	errno = saved_errno;
+	return rc;
+}
+
+/*
+ * Strip a leading "fsname." qualifier from a --pool/--not-pool argument,
+ * matching llapi_pool_name_validate()'s handling of the same "fsname.pool"
+ * notation elsewhere, so the pin/deny options accept it too instead of
+ * rejecting it as an illegal character.
+ */
+static inline char *lfs_poolarg_strip_fsname(char *pool)
+{
+	char *dot = strchr(pool, '.');
+
+	return dot ? dot + 1 : pool;
+}
+
 static int lfs_setstripe_internal(int argc, char **argv,
 				  enum setstripe_origin opc)
 {
@@ -5926,7 +6055,10 @@ static int lfs_setstripe_internal(int argc, char **argv,
 	char mntdir[PATH_MAX];
 	int lustre_dir_fd = -1;
 	bool fid_mode = false;
+	bool pin_pool = false;
+	const char *not_pool_name = NULL;
 	struct lu_fid fid;
+	int fd_created;
 
 	struct option long_opts[] = {
 	{ .val = LFS_COMP_ADD_OPT,
@@ -5976,6 +6108,10 @@ static int lfs_setstripe_internal(int argc, char **argv,
 		.name = "files-from",		.has_arg = required_argument},
 	{ .val = LFS_LUSTRE_DIR,
 		.name = "lustre-dir",		.has_arg = required_argument},
+	{ .val = LFS_PIN_OPT,
+			.name = "pin",		.has_arg = no_argument },
+	{ .val = LFS_NOT_POOL_OPT,
+			.name = "not-pool",	.has_arg = required_argument },
 	{ .val = '0',	.name = "null",		.has_arg = no_argument },
 	{ .val = 'A',	.name = "auto-stripe",	.has_arg = no_argument },
 	/* find { .val = 'A',	.name = "atime",	.has_arg = required_argument }*/
@@ -6293,6 +6429,17 @@ static int lfs_setstripe_internal(int argc, char **argv,
 			break;
 		case LFS_LUSTRE_DIR:
 			lustre_dir = optarg;
+			break;
+		case LFS_PIN_OPT:
+			pin_pool = true;
+			break;
+		case LFS_NOT_POOL_OPT:
+			if (!optarg || optarg[0] == '\0')
+				goto usage_error;
+			optarg = lfs_poolarg_strip_fsname(optarg);
+			if (llint_pool_name_verify(optarg))
+				goto usage_error;
+			not_pool_name = optarg;
 			break;
 		case '0':
 			null_mode = true;
@@ -6988,6 +7135,23 @@ create_mirror:
 	    !lsa.lsa_pool_name)
 		from_copy = true;
 
+	/*
+	 * It is invalid to specify the same pool for --pool and --not-pool.
+	 * Skip this for SO_MIRROR_SPLIT/SO_MIRROR_DELETE, where --pool
+	 * selects an existing mirror to operate on rather than naming a
+	 * layout pool, so e.g. "--pool P --not-pool P" is a sensible way to
+	 * remove mirror P and deny it in a single command.
+	 */
+	if (opc != SO_MIRROR_SPLIT && opc != SO_MIRROR_DELETE &&
+	    lsa.lsa_pool_name && not_pool_name &&
+	    strcmp(lfs_poolarg_strip_fsname(lsa.lsa_pool_name),
+		   not_pool_name) == 0) {
+		fprintf(stderr,
+			"%s %s: --pool and --not-pool must use different pool names\n",
+			progname, argv[0]);
+		goto usage_error;
+	}
+
 	if (xattr && !foreign_mode) {
 		/*
 		 * only print a warning as this is harmless and will be ignored
@@ -7010,6 +7174,14 @@ create_mirror:
 			"%s %s: only --xattr/--flags/--mode options are valid with --foreign\n",
 			progname, argv[0]);
 		return CMD_HELP;
+	}
+
+	/* a foreign or deleted layout has no pool for --pin to resolve */
+	if (pin_pool && (foreign_mode || delete)) {
+		fprintf(stderr,
+			"%s %s: --pin cannot be used with --foreign or --delete\n",
+			progname, argv[0]);
+		goto usage_error;
 	}
 
 	/* Validate EC options */
@@ -7575,6 +7747,8 @@ create_mirror:
 			fname = buf;
 		}
 
+		fd_created = -1;
+
 		/* Handle restripe */
 		if (restripe) {
 			llapi_layout_free(layout);
@@ -7737,14 +7911,20 @@ create_mirror:
 			result = lfs_component_create(fname, O_CREAT | O_WRONLY,
 						      mode, layout);
 			if (result >= 0) {
-				close(result);
+				if (pin_pool || not_pool_name)
+					fd_created = result;
+				else
+					close(result);
 				result = 0;
 			}
 		} else if (foreign_mode) {
 			result = llapi_file_create_foreign(fname, mode, type,
 							   flags, xattr);
 			if (result >= 0) {
-				close(result);
+				if (pin_pool || not_pool_name)
+					fd_created = result;
+				else
+					close(result);
 				result = 0;
 			}
 		} else {
@@ -7752,7 +7932,10 @@ create_mirror:
 						       O_CREAT | O_WRONLY,
 						       mode, param);
 			if (result >= 0) {
-				close(result);
+				if (pin_pool || not_pool_name)
+					fd_created = result;
+				else
+					close(result);
 				result = 0;
 			}
 		}
@@ -7761,6 +7944,88 @@ create_mirror:
 			if (result2 == 0)
 				result2 = result;
 			continue;
+		}
+
+		/* Optionally pin to or deny pools after a successful
+		 * operation.
+		 */
+		if (pin_pool || not_pool_name) {
+			int fd;
+			char pool_buf[LOV_MAXPOOLNAME + 1];
+			char prefix[128];
+			char desc[PATH_MAX + 3];
+			int rc3;
+			int err;
+
+			if (fd_created >= 0) {
+				fd = fd_created;
+				fd_created = -1;
+			} else {
+				fd = open(fname, O_RDONLY | O_NONBLOCK);
+			}
+			if (fd < 0) {
+				err = errno;
+				fprintf(stderr,
+					"%s %s: cannot open '%s' for pinning: %s\n",
+					progname, argv[0], fname,
+					strerror(err));
+				if (result2 == 0)
+					result2 = -err;
+				continue;
+			}
+
+			snprintf(prefix, sizeof(prefix), "%s %s",
+				progname, argv[0]);
+			snprintf(desc, sizeof(desc), "'%s'", fname);
+
+			if (pin_pool) {
+				/*
+				 * Always infer from the actual on-disk
+				 * layout's primary component/mirror, rather
+				 * than trust lsa.lsa_pool_name: with multiple
+				 * -N/-p components it holds whichever -p was
+				 * parsed last, not necessarily the primary
+				 * one. Unlike "lfs pool pin --pool", which
+				 * honors an explicit --pool immediately, this
+				 * always re-reads the layout, since --pool
+				 * here may not be the primary component's
+				 * pool.
+				 */
+				rc3 = lfs_resolve_pool_for_pin_fd(
+					prefix, fd, desc, false, pool_buf,
+					sizeof(pool_buf));
+				/* the usage check only sees an explicit -p */
+				if (rc3 >= 0 && not_pool_name &&
+				    strcmp(pool_buf, not_pool_name) == 0) {
+					fprintf(stderr,
+						"%s: --pin and --not-pool resolve to the same pool '%s' for %s\n",
+						prefix, pool_buf, desc);
+					if (result2 == 0)
+						result2 = -EINVAL;
+					close(fd);
+					continue;
+				}
+				if (rc3 < 0) {
+					if (result2 == 0)
+						result2 = rc3;
+				} else {
+					rc3 = lfs_pin_or_deny_fd(
+						prefix, fd, false, pool_buf,
+						desc, false);
+					if (rc3 < 0 && result2 == 0)
+						result2 = rc3;
+				}
+			}
+
+			if (not_pool_name) {
+				rc3 = lfs_pin_or_deny_fd(prefix, fd, true,
+							 not_pool_name, desc,
+							 false);
+				if (rc3 < 0 && result2 == 0)
+					result2 = rc3;
+			}
+
+			close(fd);
 		}
 	}
 
@@ -10842,19 +11107,6 @@ static inline int has_times_option(int argc, char **argv)
 	return 0;
 }
 
-/*
- * Strip a leading "fsname." qualifier from a --pool/--not-pool argument,
- * matching llapi_pool_name_validate()'s handling of the same "fsname.pool"
- * notation elsewhere, so lfs pool pin/unpin/pin_info accept it too instead
- * of rejecting it as an illegal character.
- */
-static inline char *lfs_poolarg_strip_fsname(char *pool)
-{
-	char *dot = strchr(pool, '.');
-
-	return dot ? dot + 1 : pool;
-}
-
 /* special grace time, only notify the user when its quota is over soft limit
  * but doesn't block new writes until the hard limit is reached.
  */
@@ -11560,10 +11812,8 @@ static int lfs_pool_pin_open_target(const char *prefix, const char *target,
 				    char *pool_buf, size_t pool_buf_len,
 				    const char **pool_for_target)
 {
-	struct llapi_layout *layout;
 	int fd;
 	int rc2;
-	int err;
 
 	*pool_for_target = pool;
 
@@ -11586,6 +11836,8 @@ static int lfs_pool_pin_open_target(const char *prefix, const char *target,
 			return fd;
 		}
 	} else {
+		int err;
+
 		fd = open(target, O_RDONLY | O_NONBLOCK);
 		if (fd < 0) {
 			err = errno;
@@ -11599,37 +11851,11 @@ static int lfs_pool_pin_open_target(const char *prefix, const char *target,
 	if (pool)
 		return fd;
 
-	layout = llapi_layout_get_by_fd(fd, 0);
-	if (layout == NULL) {
-		err = errno ? errno : EINVAL;
-		if (!quiet)
-			fprintf(stderr, "%s: cannot get layout for %s: %s\n",
-				prefix, desc, strerror(err));
-		close(fd);
-		return -err;
-	}
-
-	rc2 = layout_primary_pool_name_get(layout, pool_buf, pool_buf_len);
+	rc2 = lfs_resolve_pool_for_pin_fd(prefix, fd, desc, quiet, pool_buf,
+					  pool_buf_len);
 	if (rc2 < 0) {
-		err = errno ? errno : EINVAL;
-		if (!quiet)
-			fprintf(stderr,
-				"%s: cannot get pool name from layout for %s: %s\n",
-				prefix, desc, strerror(err));
-		llapi_layout_free(layout);
 		close(fd);
-		return -err;
-	}
-
-	llapi_layout_free(layout);
-
-	if (pool_buf[0] == '\0') {
-		if (!quiet)
-			fprintf(stderr,
-				"%s: layout for %s has no associated pool; please specify --pool\n",
-				prefix, desc);
-		close(fd);
-		return -ENOENT;
+		return rc2;
 	}
 
 	*pool_for_target = pool_buf;
@@ -11797,25 +12023,7 @@ static int lfs_pool_pin(int argc, char **argv)
 			continue;
 		}
 
-		if (deny) {
-			/* Add a deny_pool entry for pool_for_target. */
-			rc2 = llapi_pool_deny_fd(fd, pool_for_target);
-			if (rc2 < 0) {
-				int saved_errno = errno;
-
-				any_not_pinned = true;
-				if (!quiet) {
-					fprintf(stderr,
-						"%s: cannot add not-pool '%s' for %s: %s\n",
-						argv[0], pool_for_target, desc,
-						strerror(saved_errno));
-					if (saved_errno == EPERM)
-						fprintf(stderr,
-							"%s: permission denied while updating lustre.pin; see mdt.enable_pin_gid(4).\n",
-							argv[0]);
-				}
-			}
-		} else if (only) {
+		if (!deny && only) {
 			rc2 = llapi_pool_pin_only_fd(fd, pool_for_target);
 			if (rc2 < 0) {
 				int saved_errno = errno;
@@ -11833,22 +12041,10 @@ static int lfs_pool_pin(int argc, char **argv)
 				}
 			}
 		} else {
-			rc2 = llapi_pool_pin_fd(fd, pool_for_target);
-			if (rc2 < 0) {
-				int saved_errno = errno;
-
+			rc2 = lfs_pin_or_deny_fd(argv[0], fd, deny,
+						 pool_for_target, desc, quiet);
+			if (rc2 < 0)
 				any_not_pinned = true;
-				if (!quiet) {
-					fprintf(stderr,
-						"%s: cannot pin %s to pool '%s': %s\n",
-						argv[0], desc, pool_for_target,
-						strerror(saved_errno));
-					if (saved_errno == EPERM)
-						fprintf(stderr,
-							"%s: permission denied while updating lustre.pin; see mdt.enable_pin_gid(4).\n",
-							argv[0]);
-				}
-			}
 		}
 
 		close(fd);

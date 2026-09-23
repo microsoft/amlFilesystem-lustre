@@ -269,6 +269,55 @@ or
 (since Lustre 2.15) to force a component to inherit the pool from the parent
 or root directory instead of the previous component.
 .TP
+.BR --pin
+After successfully creating or modifying the layout of each target,
+.B lfs setstripe
+will force the file or directory to use the OST pool associated with its
+layout, the same way
+.BR lfs-pool-pin (1)
+does.  The pool used is always the one inferred from the primary
+component/mirror of the resulting on-disk layout, regardless of whether
+.B --pool
+was also given: with multiple
+.B -E
+components each specifying its own
+.BR --pool ,
+.I POOL_NAME
+by itself would only reflect whichever one was parsed last, not necessarily
+the primary component's pool.
+If no pool can be determined for a target (for example, the layout has no
+associated pool), the pin operation for that target fails and an error message
+is printed.
+Updating the pin may require additional privileges on the MDT; see
+.BR mdt.enable_pin_gid (4)
+for details.
+.TP
+.BR --not-pool " " POOL_NAME
+After a successful layout operation, prevent each target from being migrated
+or mirrored to
+.I POOL_NAME
+in the future.  The layout itself is created first, using
+whatever pool was requested via
+.B --pool
+(or inferred); the deny rule is recorded only afterwards, and constrains
+.B subsequent
+pool pinning requests for the target -- it does not affect the object
+placement already performed by this command.  This is in addition to any
+existing pool pins or other constraints.
+It is valid to specify both
+.B --pool
+and
+.B --not-pool
+in a single command, as long as they refer to different pool names.
+Using the same name for both options is treated as invalid input and causes
+.B lfs setstripe
+to report a usage error.
+See
+.BR lfs-pool (1)
+and
+.BR lfs-pool-pin (1)
+for more details on pool pinning and deny constraints.
+.TP
 .B --foreign \fR[\fIFOREIGN_TYPE\fR]
 file layout is non-lustre/free-format and of type
 .IR FOREIGN_TYPE
@@ -817,6 +866,7 @@ so that new files created in this directory will automatically use an
 .BR lfs-migrate (1),
 .BR lfs-mirror-create (1),
 .BR lfs-mirror-split (1),
+.BR lfs-pool-pin (1),
 .BR obdfilter.failure_domain (4),
 .BR lustre (7)
 .BR setcap (8)

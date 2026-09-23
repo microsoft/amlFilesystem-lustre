@@ -61,7 +61,14 @@ if specified, it must follow the option without a space.
 .I SETSTRIPE_OPTIONS
 The layout of one mirror. The options are the same as those for
 .BR lfs-setstripe (1)
-command.
+command, including
+.B --pin
+and
+.BR --not-pool ,
+which respectively force or prevent the file from using the specified OST
+pool, after the mirrored file has been created.  See
+.BR lfs-pool-pin (1)
+for details.
 If
 .I SETSTRIPE_OPTIONS
 are not specified,
@@ -179,5 +186,6 @@ filesystem package since release 2.11.0
 .BR lfs-mirror-resync (1),
 .BR lfs-mirror-split (1),
 .BR lfs-mirror-verify (1),
+.BR lfs-pool-pin (1),
 .BR lfs-setstripe (1),
 .BR obdfilter.failure_domain (4)

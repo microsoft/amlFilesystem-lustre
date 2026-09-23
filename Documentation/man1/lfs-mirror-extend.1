@@ -150,7 +150,15 @@ file names are separated by a NUL char.
 .I SETSTRIPE_OPTIONS
 specify the specific layout for the mirror.
 These are the same options that are used by
-.BR lfs-setstripe (1).
+.BR lfs-setstripe (1),
+including
+.B --pin
+and
+.BR --not-pool ,
+which respectively force or prevent the mirror from using the specified OST
+pool, after the mirror has been added.  See
+.BR lfs-pool-pin (1)
+for details.
 If
 .I SETSTRIPE_OPTIONS
 are not specified,
@@ -484,5 +492,6 @@ filesystem package since release 2.11.0
 .BR lfs-mirror-resync (1),
 .BR lfs-mirror-split (1),
 .BR lfs-mirror-verify (1),
+.BR lfs-pool-pin (1),
 .BR lfs-setstripe (1),
 .BR obdfilter.failure_domain (4)

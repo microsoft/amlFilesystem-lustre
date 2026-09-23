@@ -25743,6 +25743,117 @@ test_157f()
 }
 run_test 157f "lfs pcc pin/unpin with pool pin"
 
+test_157g()
+{
+	(( $MDS1_VERSION >= $(version_code v2_17_53-1-g1bf8713c57) )) ||
+		skip "Need MDS >= 2.17.53 for lustre.pin pool/deny support"
+
+	which getfattr > /dev/null || skip_env "could not find getfattr"
+
+	local dir=$DIR/$tdir
+	local file=$dir/${tfile}.setstripe_pin
+	local pool
+	local val
+	local layout_pool
+	local out
+	local rc
+
+	test_mkdir $dir
+
+	if [[ -n "$FS_POOL" ]]; then
+		pool=${FS_POOL%% *}
+	else
+		pool="setstripe_pin"
+		pool_add $pool 1 || error "pool_add $pool failed"
+	fi
+
+	$LFS setstripe --pool $pool --pin $file ||
+		error "lfs setstripe --pool/--pin failed"
+
+	layout_pool=$($LFS getstripe --pool $file 2>/dev/null) ||
+		error "lfs getstripe --pool on $file failed"
+	[[ "$layout_pool" == "$pool" ]] ||
+		error "layout pool '$layout_pool' != expected '$pool'"
+
+	val=$(getfattr --only-values -n lustre.pin $file 2>/dev/null) ||
+		error "getfattr lustre.pin on $file failed"
+	[[ "$val" =~ "pool: $pool" ]] ||
+		error "lustre.pin '$val' missing 'pool: $pool'"
+
+	out=$($LFS pool pin_info --pool $pool --file $file)
+	rc=$?
+	(( rc == 0 )) ||
+		error "lfs pool pin_info after setstripe --pin failed with rc=$rc"
+	echo "$out" | grep -F -q "$file:$pool: pinned" ||
+		error "pin_info did not report $file pinned to $pool after setstripe --pin"
+}
+run_test 157g "lfs setstripe with --pool and --pin"
+
+test_157h()
+{
+	(( $MDS1_VERSION >= $(version_code v2_17_53-1-g1bf8713c57) )) ||
+		skip "Need MDS >= 2.17.53 for lustre.pin pool/deny syntax support"
+
+	which getfattr > /dev/null || skip_env "could not find getfattr"
+
+	local dir=$DIR/$tdir
+	local file=$dir/${tfile}.setstripe_deny
+	local deny_pool
+	local pool
+	local val
+	local val2
+	local layout_pool
+	local out
+	local rc
+
+	test_mkdir $dir
+
+	if [[ -n "$FS_POOL" ]]; then
+		deny_pool=${FS_POOL%% *}
+	else
+		deny_pool="setstripe_deny"
+		pool_add $deny_pool 1 || error "pool_add $deny_pool failed"
+	fi
+	pool="${deny_pool}2"
+	pool_add $pool 1 || error "pool_add $pool failed"
+
+	rm -f $file
+
+	$LFS setstripe --not-pool $deny_pool --pool $pool $file ||
+		error "lfs setstripe --not-pool/--pool with different pools failed"
+
+	layout_pool=$($LFS getstripe --pool $file 2>/dev/null) ||
+		error "lfs getstripe --pool on $file failed"
+	[[ "$layout_pool" == "$pool" ]] ||
+		error "layout pool '$layout_pool' != expected '$pool'"
+
+	# Verify the deny rule through the public "lfs pool pin_info" query
+	# and the pinning behaviour it enforces, rather than matching the
+	# lustre.pin xattr against a specific internal encoding.
+	out=$($LFS pool pin_info --pool $deny_pool --file $file)
+	rc=$?
+	(( rc == 1 )) ||
+		error "lfs pool pin_info on denied file failed with rc=$rc"
+	echo "$out" | grep -F -q "$file:$deny_pool: UNPINNED" ||
+		error "pin_info reported $file as pinned to denied pool $deny_pool"
+
+	val=$(getfattr --only-values -n lustre.pin $file 2>/dev/null) ||
+		error "getfattr lustre.pin on $file failed"
+	[[ -n "$val" ]] ||
+		error "lustre.pin is empty after lfs setstripe --not-pool $deny_pool"
+
+	# The deny rule set via "lfs setstripe --not-pool" must actually be
+	# enforced, not just recorded in lustre.pin.
+	$LFS pool pin --pool $deny_pool --file $file 2>/dev/null &&
+		error "lfs pool pin to denied pool '$deny_pool' unexpectedly worked"
+
+	val2=$(getfattr --only-values -n lustre.pin $file 2>/dev/null) ||
+		error "getfattr lustre.pin on $file (after denied pin attempt) failed"
+	[[ "$val2" == "$val" ]] ||
+		error "lustre.pin changed after failed pin to denied pool:'$val2' != '$val'"
+}
+run_test 157h "lfs setstripe with --not-pool and --pool to different pools"
+
 test_160a() {
 	[ $PARALLEL == "yes" ] && skip "skip parallel run"
 	remote_mds_nodsh && skip "remote MDS with nodsh"

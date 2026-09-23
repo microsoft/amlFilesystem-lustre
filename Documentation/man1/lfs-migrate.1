@@ -67,7 +67,15 @@ In OST object migration mode, the command supports the same
 .I SETSTRIPE_OPTIONS
 listed in
 .BR lfs-setstripe (1)
-to specify the layout of the target file. The migrate command differs from
+to specify the layout of the target file, including
+.B --pin
+and
+.BR --not-pool ,
+which respectively force or prevent the file from using the specified OST
+pool, after the file has been migrated to its new layout.  See
+.BR lfs-pool-pin (1)
+for details.
+The migrate command differs from
 .B lfs setstripe
 in that
 .B lfs migrate
@@ -424,5 +432,6 @@ filesystem package since release 2.4.0
 .BR lfs (1),
 .BR lfs-getdirstripe (1),
 .BR lfs-mkdir (1),
+.BR lfs-pool-pin (1),
 .BR lfs-setdirstripe (1),
 .BR lfs-setstripe (1)
