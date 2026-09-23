@@ -45,17 +45,24 @@ static char ref_selinux_mode = -1;
 
 static void errlog(const char *fmt, ...)
 {
+	int saved_errno = errno;
 	va_list args;
 
 	openlog(progname, LOG_PID, LOG_AUTHPRIV);
 
 	va_start(args, fmt);
 	vsyslog(LOG_NOTICE, fmt, args);
-	if (isatty(STDIN_FILENO))
-		vfprintf(stderr, fmt, args);
 	va_end(args);
 
+	if (isatty(STDIN_FILENO)) {
+		va_start(args, fmt);
+		vfprintf(stderr, fmt, args);
+		va_end(args);
+	}
+
 	closelog();
+	/* isatty() and syslog can change errno; callers return -errno */
+	errno = saved_errno;
 }
 
 /* Retrieve name of policy loaded, and version */
