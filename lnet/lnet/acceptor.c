@@ -37,6 +37,7 @@ struct listening_socket {
 	struct		list_head liss_list;
 	struct		list_head liss_tmp_list;
 	atomic_t	refcnt;
+	void		(*liss_odata)(struct sock *sk);
 };
 
 static LIST_HEAD(socket_list);
@@ -49,7 +50,6 @@ static struct {
 	struct completion	pta_signal;
 	struct net		*pta_ns;
 	atomic_t		pta_ready;
-	void			(*pta_odata)(struct sock *s);
 } lnet_acceptor_state = {
 	.pta_shutdown = 1
 };
@@ -60,8 +60,6 @@ static struct {
  * thread starts.
  */
 static DECLARE_WAIT_QUEUE_HEAD(lnet_acceptor_waitq);
-
-extern void sock_def_readable(struct sock *sk);
 
 int
 lnet_acceptor_port(void)
@@ -174,11 +172,94 @@ EXPORT_SYMBOL(lnet_connect_console_error);
 
 static void lnet_acceptor_ready(struct sock *sk)
 {
-	rmb();
-	lnet_acceptor_state.pta_odata(sk);
+	struct listening_socket *lsock;
+
+	/* serialise with lnet_acceptor_unhook_socket(): the listener, and
+	 * this module, must not go away while this callback is running.
+	 */
+	read_lock_bh(&sk->sk_callback_lock);
+
+	lsock = sk->sk_user_data;
+	if (!lsock) {	/* raced with lnet_acceptor_unhook_socket */
+		if (sk->sk_data_ready != lnet_acceptor_ready)
+			sk->sk_data_ready(sk);
+		read_unlock_bh(&sk->sk_callback_lock);
+		return;
+	}
+
+	if (lsock->liss_odata)
+		lsock->liss_odata(sk);
 
 	atomic_set(&lnet_acceptor_state.pta_ready, 1);
 	wake_up_interruptible(&lnet_acceptor_waitq);
+
+	read_unlock_bh(&sk->sk_callback_lock);
+}
+
+static void lnet_acceptor_hook_socket(struct listening_socket *lsock)
+{
+	struct sock *sk = lsock->liss_sock->sk;
+
+	write_lock_bh(&sk->sk_callback_lock);
+	lsock->liss_odata = sk->sk_data_ready;
+	sk->sk_user_data = lsock;
+	sk->sk_data_ready = lnet_acceptor_ready;
+	write_unlock_bh(&sk->sk_callback_lock);
+}
+
+/* NB the callback _has_ to be restored, rather than left pointing at this
+ * module, since the socket may survive past this module being unloaded.
+ */
+static void lnet_acceptor_unhook_socket(struct listening_socket *lsock)
+{
+	struct sock *sk = lsock->liss_sock->sk;
+
+	if (!sk)
+		return;
+
+	write_lock_bh(&sk->sk_callback_lock);
+	if (sk->sk_data_ready == lnet_acceptor_ready)
+		sk->sk_data_ready = lsock->liss_odata;
+	sk->sk_user_data = NULL;
+	write_unlock_bh(&sk->sk_callback_lock);
+}
+
+/* A socket returned by kernel_accept() inherits the listener's sk_data_ready
+ * and sk_user_data. Restore them before the socket is handed to an LND, so
+ * that lnet_acceptor_ready() is never called with an sk_user_data that is
+ * not @lsock, or after @lsock is freed.
+ */
+static void lnet_acceptor_unhook_child(struct listening_socket *lsock,
+				       struct socket *newsock)
+{
+	struct sock *sk = newsock->sk;
+
+	/* the child is cloned without sk_callback_lock, so it may have only
+	 * one of the two fields set by lnet_acceptor_hook_socket()
+	 */
+	write_lock_bh(&sk->sk_callback_lock);
+	if (sk->sk_data_ready == lnet_acceptor_ready)
+		sk->sk_data_ready = lsock->liss_odata;
+	if (sk->sk_user_data == lsock)
+		sk->sk_user_data = NULL;
+	write_unlock_bh(&sk->sk_callback_lock);
+}
+
+/* Drop a reference on @lsock, releasing the listener once the last one is
+ * gone. Must be called in process context, without socket_lock held.
+ */
+static void lnet_acceptor_put_socket(struct listening_socket *lsock)
+{
+	if (!atomic_dec_and_test(&lsock->refcnt))
+		return;
+
+	lnet_acceptor_unhook_socket(lsock);
+
+	/* wait for any callback still running in softirq context */
+	synchronize_net();
+
+	sock_release(lsock->liss_sock);
+	kfree(lsock);
 }
 
 static int lnet_acceptor_add_socket(const char *iface, struct sockaddr *addr,
@@ -210,18 +291,16 @@ static int lnet_acceptor_add_socket(const char *iface, struct sockaddr *addr,
 
 	strscpy(lsock->liss_iface, iface, IFNAMSIZ);
 	lsock->liss_port = port;
+	atomic_set(&lsock->refcnt, 1);
 
 	/* Setup socket callback properly */
-	lnet_acceptor_state.pta_odata = lsock->liss_sock->sk->sk_data_ready;
-	lsock->liss_sock->sk->sk_data_ready = lnet_acceptor_ready;
+	lnet_acceptor_hook_socket(lsock);
 
 	spin_lock(&socket_lock);
-	atomic_set(&lsock->refcnt, 1);
 	list_add_tail(&lsock->liss_list, &socket_list);
 	atomic_inc(&active_sockets);
 	spin_unlock(&socket_lock);
 
-	wmb();
 	atomic_set(&lnet_acceptor_state.pta_ready, 1);
 
 	switch (addr->sa_family) {
@@ -248,8 +327,7 @@ static int lnet_acceptor_add_socket(const char *iface, struct sockaddr *addr,
 
 static int lnet_acceptor_remove_socket(const char *iface, int port)
 {
-	struct listening_socket *lsock, *tmp, *to_free = NULL;
-	bool found = false;
+	struct listening_socket *lsock, *tmp, *found = NULL;
 
 	spin_lock(&socket_lock);
 	list_for_each_entry_safe(lsock, tmp, &socket_list, liss_list) {
@@ -257,30 +335,24 @@ static int lnet_acceptor_remove_socket(const char *iface, int port)
 		    port == lsock->liss_port) {
 			list_del(&lsock->liss_list);
 			atomic_dec(&active_sockets);
-
-			if (lsock->liss_sock->sk)
-				lsock->liss_sock->sk->sk_data_ready =
-					lnet_acceptor_state.pta_odata;
-
-			if (atomic_dec_and_test(&lsock->refcnt)) {
-				/* Defer release to avoid sleeping under
-				   spinlock */
-				to_free = lsock;
-			}
-
-			CDEBUG(D_NET, "Removed socket on %s\n", iface);
-			found = true;
+			found = lsock;
 			break;
 		}
 	}
 	spin_unlock(&socket_lock);
 
-	if (to_free) {
-		sock_release(to_free->liss_sock);
-		kfree(to_free);
-	}
+	if (!found)
+		return -ENOENT;
 
-	return found ? 0 : -ENOENT;
+	/* stop feeding the acceptor from this listener, even if the
+	 * acceptor thread still holds a reference on it
+	 */
+	lnet_acceptor_unhook_socket(found);
+	lnet_acceptor_put_socket(found);
+
+	CDEBUG(D_NET, "Removed socket on %s\n", iface);
+
+	return 0;
 }
 
 int lnet_acceptor_add_sockets(const char *iface, struct sockaddr *addr,
@@ -541,6 +613,12 @@ lnet_accept(struct socket *sock, __u32 magic)
 		/* right NET, wrong NID! */
 		if (ni != NULL)
 			lnet_ni_decref(ni);
+		/* the nets are being shut down before the acceptor */
+		if (the_lnet.ln_state == LNET_STATE_STOPPING) {
+			CDEBUG(D_NET, "Refusing connection from %pISc for %s: LNet stopping\n",
+			       &peer, libcfs_nidstr(&nid));
+			return -ESHUTDOWN;
+		}
 		LCONSOLE_ERROR("Refusing connection from %pISc for %s: No matching NI\n",
 			       &peer, libcfs_nidstr(&nid));
 		return -EPERM;
@@ -613,18 +691,11 @@ lnet_acceptor(void *arg)
 					schedule_timeout_uninterruptible(
 					cfs_time_seconds(1));
 				}
-				if (atomic_dec_and_test(&lsock->refcnt)) {
-					/* publish restore before release */
-					if (lsock->liss_sock && lsock->liss_sock->sk) {
-						WRITE_ONCE(lsock->liss_sock->sk->sk_data_ready,
-							   lnet_acceptor_state.pta_odata);
-						smp_wmb();
-					}
-					sock_release(lsock->liss_sock);
-					kfree(lsock);
-				}
+				lnet_acceptor_put_socket(lsock);
 				continue;
 			}
+			lnet_acceptor_unhook_child(lsock, newsock);
+
 			/* make sure we call lnet_sock_accept() again,
 			   until it fails */
 			atomic_set(&lnet_acceptor_state.pta_ready, 1);
@@ -658,33 +729,13 @@ lnet_acceptor(void *arg)
 			if (rc != 0)
 				goto failed;
 
-			if (atomic_dec_and_test(&lsock->refcnt)) {
-				/* publish restore before release */
-				if (lsock->liss_sock && lsock->liss_sock->sk) {
-					WRITE_ONCE(lsock->liss_sock->sk->sk_data_ready,
-						   lnet_acceptor_state.pta_odata);
-					smp_wmb();
-				}
-				sock_release(lsock->liss_sock);
-				kfree(lsock);
-			}
+			lnet_acceptor_put_socket(lsock);
 			continue;
 
 failed:
-			if (newsock) {
-				sock_release(newsock);
-				newsock = NULL;
-			}
-			if (atomic_dec_and_test(&lsock->refcnt)) {
-				/* publish restore before release */
-				if (lsock->liss_sock && lsock->liss_sock->sk) {
-					WRITE_ONCE(lsock->liss_sock->sk->sk_data_ready,
-						   lnet_acceptor_state.pta_odata);
-					smp_wmb();
-				}
-				sock_release(lsock->liss_sock);
-				kfree(lsock);
-			}
+			sock_release(newsock);
+			newsock = NULL;
+			lnet_acceptor_put_socket(lsock);
 		}
 	}
 
@@ -694,21 +745,15 @@ failed:
 	list_for_each_entry_safe(lsock, tmp, &socket_list, liss_list) {
 		list_del(&lsock->liss_list);
 		atomic_dec(&active_sockets);
-
-		if (lsock->liss_sock->sk)
-			lsock->liss_sock->sk->sk_data_ready =
-				lnet_acceptor_state.pta_odata;
-
-		if (atomic_dec_and_test(&lsock->refcnt))
-			list_add_tail(&lsock->liss_tmp_list, &copy_list);
+		list_add_tail(&lsock->liss_tmp_list, &copy_list);
 	}
 	spin_unlock(&socket_lock);
 
-	/* Now safely free all lsocks outside lock */
+	/* Now safely unhook and free all lsocks outside lock */
 	list_for_each_entry_safe(lsock, tmp, &copy_list, liss_tmp_list) {
 		list_del_init(&lsock->liss_tmp_list);
-		sock_release(lsock->liss_sock);
-		kfree(lsock);
+		lnet_acceptor_unhook_socket(lsock);
+		lnet_acceptor_put_socket(lsock);
 	}
 
 	CDEBUG(D_NET, "Acceptor stopping\n");

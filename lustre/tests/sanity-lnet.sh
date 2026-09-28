@@ -7174,6 +7174,60 @@ test_294() {
 }
 run_test 294 "failed local net add keeps peers and routes"
 
+test_295() {
+	[[ ${NETTYPE} == tcp* ]] || skip "Need tcp NETTYPE"
+
+	reinit_dlc || return $?
+	cleanup_lnet || return $?
+
+	load_lnet || error "load_lnet failed"
+	$LCTL net up $LNET_CONFIG_OPT || error "lctl net up failed"
+
+	local nid=$($LCTL list_nids | head -n 1)
+	local ip=${nid%@*}
+	local port=$(< /sys/module/lnet/parameters/accept_port)
+	local marker="acceptor-reload-${testnum}-${RANDOM}"
+
+	log "$marker"
+
+	# connect to the acceptor continuously, so that the listener's
+	# sk_data_ready is called while LNet is stopped and unloaded.
+	# The loop ends with this test, without a stack_trap that would
+	# also run cleanup_testsuite (LU-21059).
+	local parent=$BASHPID
+
+	(
+		while kill -0 $parent 2>/dev/null; do
+			: 2>/dev/null >"/dev/tcp/$ip/$port"
+			sleep 0.01
+		done
+	) &
+	local pid=$!
+
+	local i
+
+	for ((i = 0; i < 10; i++)); do
+		# conns accepted and handed to ksocklnd, closed by the unload
+		$LNETCTL ping "$nid" >/dev/null || error "ping $nid failed ($i)"
+		cleanup_lnet || error "cleanup_lnet failed ($i)"
+		load_lnet || error "load_lnet failed ($i)"
+		$LCTL net up $LNET_CONFIG_OPT || error "net up failed ($i)"
+	done
+
+	kill $pid
+	wait $pid 2>/dev/null
+
+	# LNetNIFini() stopped the acceptor, which released the listening
+	# sockets, before the LNDs removed them (LU-19651)
+	if dmesg | sed -n "/$marker/,\$p" |
+	   grep -q "listening socket not found"; then
+		error "acceptor stopped before its listening sockets removed"
+	fi
+
+	cleanup_lnet || return $?
+}
+run_test 295 "reload LNet while connections arrive at the acceptor"
+
 test_300() {
 	# LU-13274
 	local header

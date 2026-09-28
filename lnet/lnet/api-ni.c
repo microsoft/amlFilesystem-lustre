@@ -3608,7 +3608,7 @@ LNetNIInit(lnet_pid_t requested_pid)
 
 	rc = lnet_ping_target_setup(&pbuf, &ping_mdh, ni_bytes, true);
 	if (rc != 0)
-		goto err_acceptor_stop;
+		goto err_reset_refcount;
 
 	lnet_ping_target_update(pbuf, ping_mdh);
 
@@ -3644,16 +3644,19 @@ err_destroy_push_target:
 	lnet_push_target_fini();
 err_stop_ping:
 	lnet_ping_target_fini();
-err_acceptor_stop:
+err_reset_refcount:
 	the_lnet.ln_refcount = 0;
-	lnet_acceptor_stop();
 err_destroy_routes:
 #if LUSTRE_VERSION_CODE < OBD_OCD_VERSION(2, 19, 53, 0)
 	if (!the_lnet.ln_nis_from_mod_params)
 		lnet_destroy_routes();
 err_shutdown_lndnis:
 #endif
+	/* NB the LNDs own the acceptor's listening sockets, so they must be
+	 * given the chance to remove them before the acceptor thread exits.
+	 */
 	lnet_shutdown_lndnets();
+	lnet_acceptor_stop();
 err_empty_list:
 	lnet_unprepare();
 	LASSERT(rc < 0);
@@ -3707,9 +3710,13 @@ LNetNIFini(void)
 		/* Teardown fns that use my own API functions BEFORE here */
 		the_lnet.ln_refcount = 0;
 
-		lnet_acceptor_stop();
 		lnet_destroy_routes();
+		/* NB the LNDs own the acceptor's listening sockets, so they
+		 * must be given the chance to remove them before the acceptor
+		 * thread exits.
+		 */
 		lnet_shutdown_lndnets();
+		lnet_acceptor_stop();
 		lnet_unprepare();
 	}
 
