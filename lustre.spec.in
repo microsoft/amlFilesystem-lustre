@@ -384,7 +384,7 @@ Userspace tools and files for the Lustre file system.
 %if %{with lustre_utils}
 %package osd-ldiskfs-mount
 Summary: Lustre mount's ldiskfs-specific helper library
-BuildRequires: e2fsprogs-devel >= 1.47.3-wc2 pkgconfig(mount)
+BuildRequires: e2fsprogs-devel >= 1.47.3-wc2 pkgconfig(mount) pkgconfig(blkid)
 Requires: ldiskfsprogs > 1.45.6
 Provides: lustre-osd-mount = %{version}
 Provides: %{name}-osd-mount = %{version}
@@ -407,7 +407,7 @@ It also holds the ldiskfs backend of a device scan, llapi_scan_open().
 %if %{with lustre_utils}
 %package osd-zfs-mount
 Summary: Lustre mount's zfs-specific helper library
-BuildRequires: pkgconfig(mount)
+BuildRequires: pkgconfig(mount) pkgconfig(blkid)
 Provides: %{name}-osd-mount = %{version}
 Obsoletes: lustre-osd-mount < %{version}
 %if 0%{confzfsdobjpath} != 0
@@ -442,7 +442,7 @@ lustre tools (mount/mkfs) to provide support for ZFS.
 %if %{with lustre_utils}
 %package osd-wbcfs-mount
 Summary: Lustre mount's wbcfs-specific helper library
-BuildRequires: pkgconfig(mount)
+BuildRequires: pkgconfig(mount) pkgconfig(blkid)
 Provides: %{name}-osd-mount = %{version}
 Obsoletes: lustre-osd-mount < %{version}
 Provides: %{name}-osd-mount = %{version}
