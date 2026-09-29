@@ -44,13 +44,11 @@ space in 64 KiB units times the free inodes in units of 256.
 .TP
 .B tgt_weight
 The weight of the target in the last allocation.
-For OSTs this is
+This is
 .B tgt_avail
 adjusted by
 .BR lod.qos_prio_free (4)
-and limited to one stripe per file, and for MDTs it is
-.B tgt_avail
-less the penalties.
+and limited to one stripe per file or directory.
 It is scaled down by a power of two if the largest
 .B tgt_avail
 is too large to sum.
@@ -86,7 +84,7 @@ The slot of the target in the round-robin array shown by
 .BR lod.qos_rr_state (4),
 or -1 if it is not in the array, for example because it is inactive.
 .PP
-The penalty and last used values are only used for MDTs.
+The penalty and last used values are no longer used by the allocator.
 Writing to either file resets the weights and penalties.
 .SH EXAMPLES
 Show the free space and weights of the OSTs on the MDTs of the

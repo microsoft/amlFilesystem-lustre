@@ -65,18 +65,14 @@ An OST gets at most one stripe of each file, so the weight of an OST
 with much more free space than the others is limited to its share of
 the file stripe count.
 .PP
-MDTs are chosen at random, with a weight of their free space and free
-inodes, less a penalty for each recently used MDT and MDS, which decays
-over time.
 .B mdt_qos_prio_free
-is the priority of the free space in the weight compared to the
-penalties, which spread new directories over MDTs that have not been
-used recently.
+does the same for the MDTs, whose weight is the product of their free
+space and free inodes, and a directory gets at most one stripe on each
+MDT.
 .PP
 The
 .B %
 sign is optional when setting the value, which is kept in 1/256 steps.
-Setting it also resets the penalties.
 .SH EXAMPLES
 Allocate OST objects in proportion to the free space of the OSTs on all
 MDTs of the
@@ -95,7 +91,7 @@ since release 2.13.0.
 Before that it was
 .BR lov.qos_prio_free ,
 since release 1.8.0.
-OST allocation is weighted round-robin since release 2.18.0.
+OST and MDT allocation is weighted round-robin since release 2.18.0.
 .\" lov.qos_prio_free added in commit v1_7_90_1~1^2
 .\" Added in commit v2_3_50_0-153-g189c466ff8f7
 .\" mdt_qos_prio_free added in commit v2_12_58-179-gc1d0a355a6a6

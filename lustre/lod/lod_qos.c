@@ -3500,9 +3500,9 @@ out_nolock:
  * by the caller. All the internal structures are protected by the function.
  *
  * The algorithm has two steps: find available MDTs and calculate their
- * weights, then select the MDTs with their weights used as the probability.
- * An MDT with a higher weight is proportionately more likely to be selected
- * than one with a lower weight.
+ * weights, then select the MDTs by weighted round-robin, see lu_wrr_slot().
+ * An MDT with a higher weight is selected proportionately more often than
+ * one with a lower weight.
  *
  * Return:
  * * %positive stripes allocated, and it should be equal to
@@ -3518,15 +3518,16 @@ int lod_mdt_alloc_qos(const struct lu_env *env, struct lod_object *lo,
 	struct lod_device *lod = lu2lod_dev(lo->ldo_obj.do_lu.lo_dev);
 	struct lu_tgt_descs *ltd = &lod->lod_mdt_descs;
 	struct lu_object_conf conf = { .loc_flags = LOC_F_NEW };
+	unsigned int good_mdts, count, ticks, wanted;
 	struct lu_fid fid = { 0 };
 	const struct lu_tgt_pool *pool;
+	struct lu_qos_rr_stream *lqrs;
 	struct lu_tgt_desc *mdt;
+	struct lu_qos_rr *lqr;
 	struct dt_object *dto;
-	u64 total_weight = 0;
 	u32 saved_idx = stripe_idx;
 	u32 mdt_idx;
-	unsigned int good_mdts;
-	unsigned int i;
+	unsigned int i, j;
 	int rc = 0;
 
 	ENTRY;
@@ -3553,10 +3554,16 @@ int lod_mdt_alloc_qos(const struct lu_env *env, struct lod_object *lo,
 	 * can be passed in as argument like OST object allocation.
 	 */
 	pool = &ltd->ltd_tgt_pool;
+	lqr = &ltd->ltd_qos.lq_rr;
 
 	/* Detect -EAGAIN early, before expensive lock is taken. */
 	if (!ltd_qos_is_usable(ltd))
 		RETURN(-EAGAIN);
+
+	/* the MDTs are used in the order of the round-robin array */
+	rc = lod_qos_calc_rr(lod, ltd, pool, lqr);
+	if (rc)
+		RETURN(rc);
 
 	rc = lod_qos_mdt_in_use_init(env, ltd, stripe_idx, stripe_count, pool,
 				     stripes);
@@ -3594,9 +3601,12 @@ int lod_mdt_alloc_qos(const struct lu_env *env, struct lod_object *lo,
 		    (OS_STATFS_DEGRADED | OS_STATFS_NOCREATE))
 			continue;
 
+		/* existing stripes of a directory being split */
+		if (lod_qos_is_tgt_used(env, pool->op_array[i], stripe_idx))
+			continue;
+
 		mdt->ltd_qos.ltq_usable = 1;
 		lu_tgt_qos_weight_calc(mdt, true);
-		total_weight += mdt->ltd_qos.ltq_weight;
 
 		good_mdts++;
 	}
@@ -3606,40 +3616,36 @@ int lod_mdt_alloc_qos(const struct lu_env *env, struct lod_object *lo,
 	if (good_mdts < stripe_count - stripe_idx)
 		GOTO(unlock, rc = -EAGAIN);
 
-	/* Find enough MDTs with weighted random allocation. */
-	while (stripe_idx < stripe_count) {
-		u64 rand, cur_weight;
+	/*
+	 * Weighted round-robin over the round-robin array by free space and
+	 * inodes, like lod_ost_alloc_qos(), without the penalties.
+	 */
+	wanted = stripe_count - stripe_idx;
+	ticks = ltd_qos_wrr_weights(ltd, lqr, wanted);
+	count = lqr->lqr_pool.op_count;
+	lqrs = lu_rr_start(lqr, ticks, wanted, wanted, false);
 
-		cur_weight = 0;
-		rc = -ENOSPC;
+	for (i = 0; i < count && stripe_idx < stripe_count; i++) {
+		unsigned int slot = ltd_qos_slot(ltd, lqr, lqrs, ticks);
 
-		rand = lu_prandom_u64_max(total_weight);
+		if (slot >= count)
+			break;
 
-		/* On average, this will hit larger-weighted MDTs more often.
-		 * 0-weight MDT will always get used last (only when rand=0) */
-		for (i = 0; i < pool->op_count; i++) {
+		/* if this MDT can't be used, try the next ones in order */
+		for (j = 0; j < count; j++, slot = (slot + 1) % count) {
 			int rc2;
 
-			mdt_idx = pool->op_array[i];
-			mdt = LTD_TGT(ltd, mdt_idx);
-
-			if (!mdt->ltd_qos.ltq_usable)
+			mdt_idx = lqr->lqr_pool.op_array[slot];
+			if (mdt_idx == LU_RR_EMPTY ||
+			    !test_bit(mdt_idx, ltd->ltd_tgt_bitmap))
 				continue;
 
-			cur_weight += mdt->ltd_qos.ltq_weight;
-
-			CDEBUG(D_OTHER, "stripe_count=%d stripe_index=%d cur_weight=%llu rand=%llu total_weight=%llu\n",
-				  stripe_count, stripe_idx, cur_weight, rand,
-				  total_weight);
-
-			if (cur_weight < rand)
+			mdt = LTD_TGT(ltd, mdt_idx);
+			if (!mdt->ltd_qos.ltq_usable)
 				continue;
 
 			CDEBUG(D_OTHER, "stripe=%d to idx=%d\n",
 			       stripe_idx, mdt_idx);
-
-			if (lod_qos_is_tgt_used(env, mdt_idx, stripe_idx))
-				continue;
 
 			rc2 = dt_fid_alloc(env, mdt->ltd_tgt, &fid, NULL, NULL);
 			if (rc2 < 0) {
@@ -3660,14 +3666,14 @@ int lod_mdt_alloc_qos(const struct lu_env *env, struct lod_object *lo,
 
 			lod_qos_tgt_in_use(env, stripe_idx, mdt_idx);
 			stripes[stripe_idx] = dto;
-			ltd_qos_update(ltd, mdt, &total_weight);
+			/* one stripe per MDT */
+			mdt->ltd_qos.ltq_usable = 0;
 			stripe_idx++;
-			rc = 0;
 			break;
 		}
 
-		/* no MDT found on this iteration, give up */
-		if (rc)
+		/* no MDT could be used, give up */
+		if (j == count)
 			break;
 	}
 

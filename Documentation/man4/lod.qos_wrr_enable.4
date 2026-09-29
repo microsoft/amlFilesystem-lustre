@@ -1,11 +1,15 @@
 .TH LOD.QOS_WRR_ENABLE 4 2026-10-02 Lustre "Lustre Kernel Interfaces"
 .SH NAME
-lod.qos_wrr_enable \- allocate targets by weighted round-robin
+lod.qos_wrr_enable, lod.mdt_qos_wrr_enable \- allocate targets by weighted round-robin
 .SH SYNOPSIS
 .SY
 .BI "lctl get_param lod." FSNAME "*.qos_wrr_enable"
 .SY
 .BI "lctl set_param lod." FSNAME "*.qos_wrr_enable=" 0|1
+.SY
+.BI "lctl get_param lod." FSNAME "*.mdt_qos_wrr_enable"
+.SY
+.BI "lctl set_param lod." FSNAME "*.mdt_qos_wrr_enable=" 0|1
 .YS
 .SS PROPERTIES
 .TP
@@ -24,12 +28,18 @@ Always present on MDS nodes
 .B Default
 .br
 .RB lod.*.qos_wrr_enable= 1
+.br
+.RB lod.*.mdt_qos_wrr_enable= 1
 .TP
 .B Valid Range
 .br
 .RB lod.*.qos_wrr_enable= 0
 .br
 .RB lod.*.qos_wrr_enable= 1
+.br
+.RB lod.*.mdt_qos_wrr_enable= 0
+.br
+.RB lod.*.mdt_qos_wrr_enable= 1
 .SH DESCRIPTION
 When the free space of the OSTs differs by more than
 .BR lod.qos_threshold_rr (4),
@@ -45,6 +55,10 @@ same weights as weighted round-robin allocation, without the penalties
 for recently used OSTs and OSSs that were used before release 2.18.0.
 This is a fallback in case weighted round-robin allocation causes problems,
 and makes the balance worse over short runs.
+.PP
+.B mdt_qos_wrr_enable
+does the same for the MDTs of the stripes of new or split striped
+directories.
 .SH EXAMPLES
 Allocate OST objects at random by weight on all MDTs of the
 .B testfs
@@ -54,7 +68,9 @@ filesystem:
 .EE
 .SH AVAILABILITY
 .B qos_wrr_enable
-is part of the
+and
+.B mdt_qos_wrr_enable
+are part of the
 .BR lustre (7)
 filesystem package since release 2.18.0.
 .\" Added in commit 2.17.59

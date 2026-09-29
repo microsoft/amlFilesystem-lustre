@@ -773,6 +773,10 @@ static ssize_t maxage_store(struct kobject *kobj, struct attribute *attr,
 		return -ERANGE;
 
 	osp->opd_statfs_maxage = val;
+	/* don't keep a refresh scheduled for a longer old maxage */
+	if (ktime_after(osp->opd_statfs_fresh_till,
+			ktime_add_ns(ktime_get(), val * NSEC_PER_SEC)))
+		osp_statfs_need_now(osp);
 
 	return count;
 }

@@ -39515,6 +39515,116 @@ test_413l() {
 }
 run_test 413l "QoS mkdir exclude patterns"
 
+test_413m() {
+	(( MDS1_VERSION >= $(version_code 2.17.62.1) )) ||
+		skip "need MDS >= 2.17.62.1 for MDT weighted round-robin"
+	(( MDSCOUNT >= 3 )) || skip_env "needs >= 3 MDTs"
+
+	local mdts=$(mdts_nodes)
+	local lmv_rr=$($LCTL get_param -n lmv.*.qos_threshold_rr | head -n1)
+	local lod=lod.$FSNAME-MDT0000-mdtlov
+	local lod_rr=$(do_facet mds1 \
+		$LCTL get_param -n $lod.mdt_qos_threshold_rr)
+	local lod_pf=$(do_facet mds1 $LCTL get_param -n $lod.mdt_qos_prio_free)
+	local lod_ma=$(do_facet mds1 $LCTL get_param -n $lod.mdt_qos_maxage)
+
+	# stripe 0 by client round-robin, the other stripes by MDT QoS, in
+	# proportion to the tgt_avail of the MDTs, which stays the same for
+	# the whole test while the MDT statfs isn't refreshed
+	wait_delete_completed
+	stack_trap "$LCTL set_param lmv.*.qos_threshold_rr=${lmv_rr%%%}"
+	$LCTL set_param lmv.*.qos_threshold_rr=100 ||
+		error "set lmv qos_threshold_rr failed"
+	stack_trap "do_nodes $mdts $LCTL set_param \
+		lod.*.mdt_qos_threshold_rr=${lod_rr%%%} \
+		lod.*.mdt_qos_prio_free=${lod_pf%%%} \
+		lod.*.mdt_qos_maxage=${lod_ma%% *}"
+	do_nodes $mdts $LCTL set_param lod.*.mdt_qos_threshold_rr=0 \
+		lod.*.mdt_qos_prio_free=100 ||
+		error "set lod mdt_qos tunables failed"
+
+	local per_mdt=60
+	local total=$((MDSCOUNT * per_mdt))
+	local i
+
+	# refresh the MDT statfs of every LOD before keeping it for the test,
+	# since a new filesystem has none yet, and OST statfs refreshes within
+	# twice the maxage skip it
+	sleep $((2 * ${lod_ma%% *} + 1))
+	stack_trap "rm -rf $DIR/$tdir.warm"
+	mkdir $DIR/$tdir.warm || error "mkdir $tdir.warm failed"
+	for ((i = 0; i < MDSCOUNT; i++)); do
+		$LFS mkdir -i -1 -c 2 $DIR/$tdir.warm/d$i ||
+			error "mkdir warm d$i failed"
+	done
+	do_nodes $mdts $LCTL set_param lod.*.mdt_qos_maxage=3600 ||
+		error "set lod mdt_qos_maxage failed"
+
+	mkdir $DIR/$tdir || error "mkdir $tdir failed"
+	stack_trap "rm -rf $DIR/$tdir"
+	for ((i = 0; i < total; i++)); do
+		$LFS mkdir -i -1 -c 2 $DIR/$tdir/d$i || error "mkdir d$i failed"
+	done
+
+	# MDTs of the first and second stripe of each directory
+	local pairs=$($LFS getdirstripe $DIR/$tdir/* |
+		awk '/^lmv_stripe_count/ { n = 0 }
+		     /^[ \t]+[0-9]+\t/ {
+			if (++n == 1) first = $1
+			if (n == 2) print first, $1
+		     }')
+	local npairs=$(wc -l <<< "$pairs")
+
+	(( npairs == total )) ||
+		error "found $npairs second stripes, wanted $total"
+
+	# the tgt_avail of the other MDTs as each LOD sees them, separately
+	# as output from several servers is interleaved
+	local j lodj tgt_avail=""
+
+	for ((j = 0; j < MDSCOUNT; j++)); do
+		lodj=lod.$FSNAME-MDT$(printf "%04x" $j)-mdtlov
+		tgt_avail+=$(do_facet mds$((j + 1)) $LCTL get_param -n \
+				$lodj.qos_mdt_weights |
+			awk -F'tgt_avail: ' -v j=$j '
+			match($0, /mdt_idx: [0-9]+/) {
+				print j, substr($0, RSTART + 9) + 0, $2 + 0
+			}')$'\n'
+	done
+
+	# the LOD of each first stripe puts the second stripe on another MDT
+	# in proportion to the tgt_avail of the MDTs, in floating point as it
+	# can be large.  In a model of the allocator, weighted round-robin is
+	# within 2.7 of that share of 60 directories for each pair of MDTs
+	# with weights up to 20% apart, and weighted random has a standard
+	# deviation of 3.7.
+	local bad=$(awk -v n=$MDSCOUNT '
+		NF == 3 { w[$1, $2] = $3 + 0; sum[$1] += $3; next }
+		NF == 2 { m[$1, $2]++; first[$1]++ }
+		END {
+			for (j = 0; j < n; j++) {
+				if (!sum[j]) {
+					printf "LOD%d-no-weights ", j
+					continue
+				}
+				for (i = 0; i < n; i++) {
+					if (i == j)
+						continue
+					want = first[j] * w[j, i] / sum[j]
+					printf "LOD%d MDT%d: %d wanted %.1f\n",
+						j, i, m[j, i], want \
+						> "/dev/stderr"
+					if (m[j, i] < want - 4 ||
+					    m[j, i] > want + 4)
+						printf "MDT%d->%d ", j, i
+				}
+			}
+		}' <<< "$tgt_avail"$'\n'"$pairs")
+
+	[[ -z "$bad" ]] || error "2nd stripes off by more than 4: $bad"
+}
+run_test 413m "QoS mkdir balances remote stripes over MDTs"
+
 test_413z() {
 	local pids=""
 	local subdir
