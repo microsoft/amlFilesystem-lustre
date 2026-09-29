@@ -355,7 +355,8 @@ static int lod_ost_pool_weights_seq_show(struct seq_file *m, void *data)
 	struct lod_pool_desc *pool = m->private;
 	struct lod_device *lod = lu2lod_dev(pool->pool_lobd->obd_lu_dev);
 
-	return lod_tgt_weights_seq_show(m, lod,	&pool->pool_obds, false);
+	return lod_tgt_weights_seq_show(m, lod, &pool->pool_obds,
+					&pool->pool_rr, false);
 }
 
 static ssize_t
@@ -371,9 +372,21 @@ lod_ost_pool_weights_seq_write(struct file *file, const char __user *buf,
 }
 LDEBUGFS_SEQ_FOPS(lod_ost_pool_weights);
 
+static int lod_ost_pool_rr_state_seq_show(struct seq_file *m, void *data)
+{
+	struct lod_pool_desc *pool = m->private;
+	struct lod_device *lod = lu2lod_dev(pool->pool_lobd->obd_lu_dev);
+
+	return lod_rr_state_seq_show(m, &lod->lod_ost_descs, &pool->pool_rr);
+}
+LDEBUGFS_SEQ_FOPS_RO(lod_ost_pool_rr_state);
+
 static struct ldebugfs_vars ldebugfs_lod_pool_vars[] = {
 	{ .name	=	"qos_ost_weights",
 	  .fops	=	&lod_ost_pool_weights_fops,
+	  .proc_mode =	0444 },
+	{ .name	=	"qos_rr_state",
+	  .fops	=	&lod_ost_pool_rr_state_fops,
 	  .proc_mode =	0444 },
 	{ 0 }
 };

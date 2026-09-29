@@ -1,0 +1,135 @@
+.TH LOD.QOS_RR_STATE 4 2026-09-29 Lustre "Lustre Kernel Interfaces"
+.SH NAME
+lod.qos_rr_state, lod.mdt_qos_rr_state \- round-robin allocator state
+.SH SYNOPSIS
+.SY
+.BI "lctl get_param lod." FSNAME "*.qos_rr_state"
+.SY
+.BI "lctl get_param lod." FSNAME "*.pool." POOL ".qos_rr_state"
+.SY
+.BI "lctl get_param lod." FSNAME "*.mdt_qos_rr_state"
+.YS
+.SS PROPERTIES
+.TP
+.B Perms
+.br
+.BR 444 " | " -r--r--r--
+.TP
+.B Scope
+.br
+Per-MDT
+.TP
+.B Config
+.br
+Present in debugfs on MDS nodes
+.SH DESCRIPTION
+.B qos_rr_state
+shows the round-robin array that the MDS allocates OST objects from,
+for all OSTs or for the OSTs of a pool, and
+.B mdt_qos_rr_state
+the array of MDTs used for the stripes of striped directories.
+Both round-robin and weighted round-robin allocation, see
+.BR lod.qos_wrr_enable (4),
+use the targets in the order of the array, which spreads the targets of
+each failure domain and server evenly over it.
+The targets without a failure domain that can fail over to each other,
+which share the lowest of their primary and failover NIDs, are spread
+over the array as well, and a change of the failover NIDs takes effect
+when the array is next rebuilt.
+Reading it waits for allocations in progress, which can take a long
+time while an OST is unavailable, and can be interrupted.
+The state is shown in YAML with these fields:
+.TP
+.B rr_gen
+The generation of the target states when the array was last rebuilt.
+It changes when any target becomes active or inactive, or changes its
+failure domain.
+The array is also rebuilt when a target is added or removed.
+.TP
+.B rr_dirty
+1 if the array will be rebuilt, because a target was added or removed
+or changed its state.
+It is rebuilt by a later allocation, not by reading this file.
+.TP
+.B rr_start_count
+The number of layouts until the start index of the stream that
+allocates next is chosen at random again.
+.TP
+.B rr_array
+The target indices in the order of the array.
+Inactive targets are left out, unless all of them are inactive.
+The slot of each target is also shown by
+.BR lod.qos_ost_weights (4).
+.TP
+.B rr_streams
+The streams of layouts that recently allocated from the array.
+Layouts with the same stripe count and component start share a
+stream, so that each stream spreads its first stripes evenly over the
+targets.
+For each stream:
+.RS
+.TP
+.B key
+The component start plus the stripe count of the layouts, where the
+mirrors and parity of a component use the stripe count of its first
+mirror, or the number of stripes on other MDTs for directories.
+.TP
+.B start_idx
+The index of the next layout, before it is reduced modulo the array
+size, or the number of weighted round-robin ticks.
+.TP
+.B offset_idx
+The offset added to the index, which shifts after each round of
+layouts so the first stripes use every target, or every tick for
+weighted round-robin allocation.
+.TP
+.B layouts
+The number of layouts since the offset last shifted.
+.TP
+.B laps
+The number of rounds in which every target, or every tick for weighted
+round-robin allocation, was the first stripe of a layout once, which
+weighted round-robin allocation uses to shift its spacing.
+.TP
+.B age
+How many allocations from other streams ago the stream was last used.
+.RE
+.SH EXAMPLES
+Show the round-robin state of the OSTs on MDT0000 of the
+.B testfs
+filesystem, after files with 1, 2 and 4 stripes were created:
+.EX
+.RB "mds# " "lctl get_param lod.testfs-MDT0000-mdtlov.qos_rr_state"
+lod.testfs-MDT0000-mdtlov.qos_rr_state=
+rr_gen: 27
+rr_dirty: 0
+rr_start_count: 191
+rr_array: [ 0, 1, 2, 3, 4, 5, 6, 7 ]
+rr_streams:
+- { key: 2, start_idx: 7, offset_idx: 160, layouts: 0, laps: 80, age: 1 }
+- { key: 4, start_idx: 4, offset_idx: 388, layouts: 1, laps: 97, age: 0 }
+- { key: 1, start_idx: 6, offset_idx: 6267, layouts: 3, laps: 6267, age: 346 }
+.EE
+.PP
+Show the round-robin state of the OSTs of pool
+.B flash
+on the MDTs of the
+.B testfs
+filesystem:
+.EX
+.RB "mds# " "lctl get_param lod.testfs-*.pool.flash.qos_rr_state"
+.EE
+.SH AVAILABILITY
+.B qos_rr_state
+and
+.B mdt_qos_rr_state
+are part of the
+.BR lustre (7)
+filesystem package since release 2.18.0.
+.\" Added in commit 2.17.59
+.SH SEE ALSO
+.BR lod.qos_ost_weights (4),
+.BR lod.qos_prio_free (4),
+.BR lod.qos_threshold_rr (4),
+.BR lod.qos_wrr_enable (4),
+.BR lctl-get_param (8)

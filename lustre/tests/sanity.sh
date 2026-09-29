@@ -8832,6 +8832,87 @@ test_51i() {
 }
 run_test 51i "check RR balance with an inactive OST"
 
+test_51j() {
+	(( MDS1_VERSION >= $(version_code 2.17.62.1) )) ||
+		skip "need MDS >= 2.17.62.1 for qos_rr_state"
+	[[ $PARALLEL != "yes" ]] || skip "skip parallel run"
+	(( OSTCOUNT >= 2 )) || skip_env "needs >= 2 OSTs"
+	! remote_mds_nodsh || skip "remote MDS with nodsh"
+
+	local lod=lod.$FSNAME-MDT0000-mdtlov
+	local osp=$FSNAME-OST0001-osc-MDT0000
+
+	test_mkdir -i 0 -c 1 $DIR/$tdir
+	stack_trap "rm -rf $DIR/$tdir"
+	$LFS setstripe -c 2 $DIR/$tdir || error "setstripe $DIR/$tdir failed"
+
+	# every running OST has its own slot in the round-robin array, once
+	# an OST reactivated by an earlier test is seen active and the array
+	# rebuilt; OSTs configured but not running stay out of it
+	local all_slots="$(seq -s ' ' 0 $((OSTCOUNT - 1)))"
+	local weights
+	local slots
+	local i
+
+	for ((i = 0; i < 20; i++)); do
+		touch $DIR/$tdir/f$i || error "touch f$i failed"
+		weights=$(do_facet mds1 $LCTL get_param -n $lod.qos_ost_weights)
+		slots=$(awk -F'rr_slot: ' '/rr_slot/ && $2 + 0 >= 0 {
+			print $2 + 0 }' <<< "$weights" | sort -n | xargs)
+		[[ "$slots" == "$all_slots" ]] && break
+		sleep 1
+	done
+	[[ "$slots" == "$all_slots" ]] ||
+		error "rr_slot '$slots' not '$all_slots'"
+
+	local state=$(do_facet mds1 $LCTL get_param -n $lod.qos_rr_state)
+
+	echo "$state"
+	grep -q "key: 2," <<< "$state" || error "no stream for 2 stripes"
+	if verify_yaml_available; then
+		local param
+
+		for param in qos_rr_state qos_ost_weights mdt_qos_rr_state \
+			     qos_mdt_weights; do
+			do_facet mds1 $LCTL get_param -n $lod.$param |
+				verify_yaml || error "$param not valid YAML"
+		done
+	fi
+	# resets the MDT weights, with lq_rw_sem of the MDTs
+	do_facet mds1 $LCTL set_param $lod.qos_mdt_weights=0 ||
+		error "reset qos_mdt_weights failed"
+
+	# a pool has its own round-robin array, of only the pool OSTs
+	pool_add $TESTNAME || error "pool_add $TESTNAME failed"
+	pool_add_targets $TESTNAME 0 1 || error "pool_add_targets failed"
+	$LFS setstripe -p $TESTNAME -c 1 $DIR/$tdir/p0 ||
+		error "setstripe -p $TESTNAME failed"
+	state=$(do_facet mds1 $LCTL get_param -n \
+		$lod.pool.$TESTNAME.qos_rr_state)
+	echo "$state"
+	grep -q "rr_array: \[ [01], [01] \]" <<< "$state" ||
+		error "pool rr_array not OST0 and OST1"
+	if verify_yaml_available; then
+		for param in qos_rr_state qos_ost_weights; do
+			do_facet mds1 $LCTL get_param -n \
+				$lod.pool.$TESTNAME.$param |
+				verify_yaml || error "pool $param not YAML"
+		done
+	fi
+
+	# an inactive OST leaves the array at the next allocation
+	do_facet mds1 $LCTL --device %$osp deactivate ||
+		error "deactivate $osp failed"
+	stack_trap "do_facet mds1 $LCTL --device %$osp activate; \
+		    wait_lod_ost_active 1"
+	createmany -o $DIR/$tdir/g 10 || error "createmany g failed"
+
+	weights=$(do_facet mds1 $LCTL get_param -n $lod.qos_ost_weights)
+	grep "ost_idx: 1," <<< "$weights" | grep -q "rr_slot: -1 " ||
+		error "inactive OST1 still in the array: $weights"
+}
+run_test 51j "check the round-robin allocator state"
+
 test_52a() {
 	[ -f $DIR/$tdir/foo ] && chattr -a $DIR/$tdir/foo
 	test_mkdir $DIR/$tdir

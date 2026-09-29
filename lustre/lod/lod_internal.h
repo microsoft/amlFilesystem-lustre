@@ -1033,7 +1033,10 @@ void lod_spill_target_refresh(const struct lu_env *env, struct lod_device *lod,
 			      struct lod_pool_desc *pool);
 struct lod_pool_desc *lod_pool_find(struct lod_device *lod, const char *poolname);
 int lod_tgt_weights_seq_show(struct seq_file *m, struct lod_device *lod,
-			     struct lu_tgt_pool *tgts, bool mdt);
+			     struct lu_tgt_pool *tgts, struct lu_qos_rr *lqr,
+			     bool is_mdt);
+int lod_rr_state_seq_show(struct seq_file *m, struct lu_tgt_descs *ltd,
+			  struct lu_qos_rr *lqr);
 int lod_tgt_weights_seq_write(struct seq_file *m, const char __user *buf,
 			      size_t count, struct lod_device *lod,
 			      struct lu_tgt_pool *tgts, bool is_mdt);

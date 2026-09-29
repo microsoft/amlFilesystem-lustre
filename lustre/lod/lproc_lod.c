@@ -1502,21 +1502,54 @@ static struct attribute *lod_attrs[] = {
 ATTRIBUTE_GROUPS(lod); /* creates lod_groups from lod_attrs */
 
 int lod_tgt_weights_seq_show(struct seq_file *m, struct lod_device *lod,
-			     struct lu_tgt_pool *tgts, bool is_mdt)
+			     struct lu_tgt_pool *tgts, struct lu_qos_rr *lqr,
+			     bool is_mdt)
 {
+	struct lu_tgt_descs *ltd = is_mdt ? &lod->lod_mdt_descs :
+					    &lod->lod_ost_descs;
+	unsigned int size;
+	int *slots;
 	int i;
+	int rc;
 
 	if (!tgts->op_count)
 		return 0;
 
+	/* keep removed targets from being freed while they are shown */
+	lod_getref(ltd);
+	/* the slot of each target index in the round-robin array, or -1 */
+	size = ltd->ltd_tgts_size;
+	OBD_ALLOC_PTR_ARRAY_LARGE(slots, size);
+	if (!slots) {
+		lod_putref(lod, ltd);
+		return -ENOMEM;
+	}
+	memset(slots, 0xff, size * sizeof(*slots));
 	down_read(&tgts->op_rw_sem);
+	/* allocators may hold it for write while waiting for precreate */
+	rc = down_read_killable(&ltd->ltd_qos.lq_rw_sem);
+	if (rc) {
+		up_read(&tgts->op_rw_sem);
+		GOTO(out, rc);
+	}
+	/* lod_pools_fini() frees the global arrays before debugfs is removed */
+	down_read_nested(&lqr->lqr_pool.op_rw_sem, SINGLE_DEPTH_NESTING);
+	for (i = 0; i < lqr->lqr_pool.op_count; i++)
+		if (lqr->lqr_pool.op_array[i] < size)
+			slots[lqr->lqr_pool.op_array[i]] = i;
 	for (i = 0; i < tgts->op_count; i++) {
 		u32 *op_array = tgts->op_array;
-		struct lod_tgt_desc *tgt = is_mdt ? MDT_TGT(lod, op_array[i]) :
-						 OST_TGT(lod, op_array[i]);
-		struct lu_svr_qos *svr = tgt->ltd_qos.ltq_svr;
+		struct lod_tgt_desc *tgt;
+		struct lu_svr_qos *svr;
 
-		seq_printf(m, "- { %s: %d, tgt_weight: %llu, tgt_penalty: %llu, tgt_penalty_per_obj: %llu, tgt_avail: %llu, tgt_last_used: %llu, svr_nid: %s, svr_bavail: %llu, svr_iavail: %llu, svr_penalty: %llu, svr_penalty_per_obj: %llu, svr_last_used: %llu }\n",
+		/* a pool may still list a target that was removed */
+		if (!test_bit(op_array[i], ltd->ltd_tgt_bitmap))
+			continue;
+		tgt = is_mdt ? MDT_TGT(lod, op_array[i]) :
+			       OST_TGT(lod, op_array[i]);
+		svr = tgt->ltd_qos.ltq_svr;
+
+		seq_printf(m, "- { %s: %d, tgt_weight: %llu, tgt_penalty: %llu, tgt_penalty_per_obj: %llu, tgt_avail: %llu, tgt_last_used: %llu, svr_nid: %s, svr_bavail: %llu, svr_iavail: %llu, svr_penalty: %llu, svr_penalty_per_obj: %llu, svr_last_used: %llu, svr_id: %u, tgt_active: %d, failure_domain: %u, rr_slot: %d }\n",
 			   is_mdt ? "mdt_idx" : "ost_idx", tgt->ltd_index,
 			   tgt->ltd_qos.ltq_weight,
 			   tgt->ltd_qos.ltq_penalty,
@@ -1524,9 +1557,77 @@ int lod_tgt_weights_seq_show(struct seq_file *m, struct lod_device *lod,
 			   tgt->ltd_qos.ltq_avail, tgt->ltd_qos.ltq_used,
 			   svr->lsq_uuid.uuid, svr->lsq_bavail, svr->lsq_iavail,
 			   svr->lsq_penalty, svr->lsq_penalty_per_obj,
-			   svr->lsq_used);
+			   svr->lsq_used, svr->lsq_id, tgt->ltd_active,
+			   tgt->ltd_qos.ltq_failure_domain,
+			   slots[tgt->ltd_index]);
 	}
+	up_read(&lqr->lqr_pool.op_rw_sem);
+	up_read(&ltd->ltd_qos.lq_rw_sem);
 	up_read(&tgts->op_rw_sem);
+out:
+	OBD_FREE_PTR_ARRAY_LARGE(slots, size);
+	lod_putref(lod, ltd);
+
+	return rc;
+}
+
+/**
+ * lod_rr_state_seq_show() - Show the state of a round-robin array
+ * @m: seq_file to print to
+ * @ltd: target descriptors of @lqr
+ * @lqr: round-robin array and streams
+ *
+ * Print the round-robin array in allocation order and the state of the
+ * streams that recently allocated from it, as YAML, to show why the
+ * allocator chose a target.
+ *
+ * Context: takes lq_rw_sem for read, which may wait behind QoS allocation.
+ *
+ * Return:
+ * * %0 on success
+ * * %-EINTR if interrupted while an allocator holds lq_rw_sem
+ */
+int lod_rr_state_seq_show(struct seq_file *m, struct lu_tgt_descs *ltd,
+			  struct lu_qos_rr *lqr)
+{
+	int start_count;
+	unsigned int i;
+	int rc;
+
+	rc = down_read_killable(&ltd->ltd_qos.lq_rw_sem);
+	if (rc)
+		return rc;
+	/* the round-robin allocators update it under lqr_alloc */
+	spin_lock(&lqr->lqr_alloc);
+	start_count = lqr->lqr_start_count;
+	spin_unlock(&lqr->lqr_alloc);
+	seq_printf(m, "rr_gen: %d\nrr_dirty: %d\nrr_start_count: %d\n",
+		   lqr->lqr_rr_gen, test_bit(LQ_DIRTY, &lqr->lqr_flags) ||
+		   lqr->lqr_rr_gen != atomic_read(&ltd->ltd_qos.lq_rr_gen),
+		   start_count);
+	seq_puts(m, "rr_array: [");
+	/* same lock class as tgts->op_rw_sem in lod_tgt_weights_seq_show() */
+	down_read_nested(&lqr->lqr_pool.op_rw_sem, SINGLE_DEPTH_NESTING);
+	for (i = 0; i < lqr->lqr_pool.op_count; i++)
+		seq_printf(m, "%s%u", i ? ", " : " ",
+			   lqr->lqr_pool.op_array[i]);
+	up_read(&lqr->lqr_pool.op_rw_sem);
+	seq_puts(m, " ]\nrr_streams:\n");
+	/* the stream fields other than lqrs_start_idx change under lqr_alloc */
+	spin_lock(&lqr->lqr_alloc);
+	for (i = 0; i < LQR_STREAMS; i++) {
+		struct lu_qos_rr_stream *lqrs = &lqr->lqr_streams[i];
+
+		if (!lqrs->lqrs_used)
+			continue;
+		seq_printf(m, "- { key: %llu, start_idx: %u, offset_idx: %u, layouts: %u, laps: %u, age: %u }\n",
+			   lqrs->lqrs_key,
+			   (unsigned int)atomic_read(&lqrs->lqrs_start_idx),
+			   lqrs->lqrs_offset_idx, lqrs->lqrs_layouts,
+			   lqrs->lqrs_laps, lqr->lqr_clock - lqrs->lqrs_used);
+	}
+	spin_unlock(&lqr->lqr_alloc);
+	up_read(&ltd->ltd_qos.lq_rw_sem);
 
 	return 0;
 }
@@ -1535,25 +1636,32 @@ int lod_tgt_weights_seq_write(struct seq_file *m, const char __user *buf,
 			      size_t count, struct lod_device *lod,
 			      struct lu_tgt_pool *tgts, bool is_mdt)
 {
+	struct lu_tgt_descs *ltd = is_mdt ? &lod->lod_mdt_descs :
+					    &lod->lod_ost_descs;
 	int i;
 
 	if (!tgts->op_count)
 		return count;
 
+	lod_getref(ltd);
 	down_read(&tgts->op_rw_sem);
-	down_write(&lod->lod_ost_descs.ltd_qos.lq_rw_sem);
+	down_write(&ltd->ltd_qos.lq_rw_sem);
 	for (i = 0; i < tgts->op_count; i++) {
 		u32 *op_array = tgts->op_array;
-		struct lod_tgt_desc *tgt = is_mdt ? MDT_TGT(lod, op_array[i]) :
-						 OST_TGT(lod, op_array[i]);
+		struct lod_tgt_desc *tgt;
 
+		if (!test_bit(op_array[i], ltd->ltd_tgt_bitmap))
+			continue;
+		tgt = is_mdt ? MDT_TGT(lod, op_array[i]) :
+			       OST_TGT(lod, op_array[i]);
 		tgt->ltd_qos.ltq_weight = 0;
 		tgt->ltd_qos.ltq_penalty = 0;
 		tgt->ltd_qos.ltq_svr->lsq_penalty = 0;
 	}
-	set_bit(LQ_DIRTY, &lod->lod_ost_descs.ltd_qos.lq_flags);
-	up_write(&lod->lod_ost_descs.ltd_qos.lq_rw_sem);
+	set_bit(LQ_DIRTY, &ltd->ltd_qos.lq_flags);
+	up_write(&ltd->ltd_qos.lq_rw_sem);
 	up_read(&tgts->op_rw_sem);
+	lod_putref(lod, ltd);
 
 	return count;
 }
@@ -1561,9 +1669,10 @@ int lod_tgt_weights_seq_write(struct seq_file *m, const char __user *buf,
 static int lod_mdt_weights_seq_show(struct seq_file *m, void *data)
 {
 	struct lod_device *lod = m->private;
-	struct lu_tgt_pool *tgts = &lod->lod_mdt_descs.ltd_tgt_pool;
+	struct lu_tgt_descs *ltd = &lod->lod_mdt_descs;
 
-	return lod_tgt_weights_seq_show(m, lod, tgts, true);
+	return lod_tgt_weights_seq_show(m, lod, &ltd->ltd_tgt_pool,
+					&ltd->ltd_qos.lq_rr, true);
 }
 
 static ssize_t
@@ -1582,9 +1691,10 @@ LDEBUGFS_SEQ_FOPS(lod_mdt_weights);
 static int lod_ost_weights_seq_show(struct seq_file *m, void *data)
 {
 	struct lod_device *lod = m->private;
-	struct lu_tgt_pool *tgts = &lod->lod_ost_descs.ltd_tgt_pool;
+	struct lu_tgt_descs *ltd = &lod->lod_ost_descs;
 
-	return lod_tgt_weights_seq_show(m, lod, tgts, false);
+	return lod_tgt_weights_seq_show(m, lod, &ltd->ltd_tgt_pool,
+					&ltd->ltd_qos.lq_rr, false);
 }
 
 static ssize_t
@@ -1599,12 +1709,36 @@ lod_ost_weights_seq_write(struct file *file, const char __user *buf,
 }
 LDEBUGFS_SEQ_FOPS(lod_ost_weights);
 
+static int lod_mdt_rr_state_seq_show(struct seq_file *m, void *data)
+{
+	struct lod_device *lod = m->private;
+
+	return lod_rr_state_seq_show(m, &lod->lod_mdt_descs,
+				     &lod->lod_mdt_descs.ltd_qos.lq_rr);
+}
+LDEBUGFS_SEQ_FOPS_RO(lod_mdt_rr_state);
+
+static int lod_ost_rr_state_seq_show(struct seq_file *m, void *data)
+{
+	struct lod_device *lod = m->private;
+
+	return lod_rr_state_seq_show(m, &lod->lod_ost_descs,
+				     &lod->lod_ost_descs.ltd_qos.lq_rr);
+}
+LDEBUGFS_SEQ_FOPS_RO(lod_ost_rr_state);
+
 static struct ldebugfs_vars ldebugfs_lod_vars[] = {
 	{ .name	=	"qos_mdt_weights",
 	  .fops	=	&lod_mdt_weights_fops,
 	  .proc_mode =	0444 },
 	{ .name	=	"qos_ost_weights",
 	  .fops	=	&lod_ost_weights_fops,
+	  .proc_mode =	0444 },
+	{ .name	=	"mdt_qos_rr_state",
+	  .fops	=	&lod_mdt_rr_state_fops,
+	  .proc_mode =	0444 },
+	{ .name	=	"qos_rr_state",
+	  .fops	=	&lod_ost_rr_state_fops,
 	  .proc_mode =	0444 },
 	{ 0 }
 };

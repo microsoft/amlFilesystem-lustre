@@ -5,6 +5,8 @@ lod.qos_ost_weights, lod.qos_mdt_weights \- target QoS weights
 .SY
 .BI "lctl get_param lod." FSNAME "*.qos_ost_weights"
 .SY
+.BI "lctl get_param lod." FSNAME "*.pool." POOL ".qos_ost_weights"
+.SY
 .BI "lctl get_param lod." FSNAME "*.qos_mdt_weights"
 .YS
 .SS PROPERTIES
@@ -26,6 +28,11 @@ shows, for each OST, what the MDS uses to allocate OST objects by free
 space, and
 .B qos_mdt_weights
 the same for the MDTs used by striped directories.
+The file of an OST pool shows its OSTs, and their slots in the
+round-robin array of the pool.
+Reading any of these files waits for allocations in progress, which
+can take a long time while a target is unavailable, and can be
+interrupted.
 Each target is shown as a YAML list entry with these fields:
 .TP
 .BR ost_idx ", " mdt_idx
@@ -62,6 +69,22 @@ of 256.
 .TP
 .BR svr_penalty ", " svr_penalty_per_obj ", " svr_last_used
 The same penalty values for the server.
+.TP
+.B svr_id
+The number of the server of the target, the same for all targets with
+the same
+.BR svr_nid .
+.TP
+.B tgt_active
+1 if the target is active, 0 if it is inactive.
+.TP
+.B failure_domain
+The failure domain of the target, or 0 if it has none.
+.TP
+.B rr_slot
+The slot of the target in the round-robin array shown by
+.BR lod.qos_rr_state (4),
+or -1 if it is not in the array, for example because it is inactive.
 .PP
 The penalty and last used values are only used for MDTs.
 Writing to either file resets the weights and penalties.
@@ -79,9 +102,14 @@ and
 are part of the
 .BR lustre (7)
 filesystem package since release 2.16.0.
+The
+.BR svr_id ", " tgt_active ", " failure_domain " and " rr_slot
+fields were added in release 2.18.0.
 .\" Added in commit v2_15_54-83-ga44956f0d57d
+.\" svr_id, tgt_active, failure_domain, rr_slot added in commit 2.17.59
 .SH SEE ALSO
 .BR lod.qos_maxage (4),
 .BR lod.qos_prio_free (4),
+.BR lod.qos_rr_state (4),
 .BR lod.qos_threshold_rr (4),
 .BR lctl-get_param (8)
