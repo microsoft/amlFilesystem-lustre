@@ -39,6 +39,7 @@
 #include <uapi/linux/lustre/lustre_ioctl.h>
 #include <lustre_ioctl_old.h>
 #include <lustre_kernelcomm.h>
+#include <lu_tgt_alloc.h>
 
 #include "lmv_internal.h"
 
@@ -1307,6 +1308,8 @@ static struct lu_device *lmv_device_alloc(const struct lu_env *env,
 	while (LNetGetId(i++, &lnet_id, true) != -ENOENT) {
 		if (!nid_is_lo0(&lnet_id.nid)) {
 			lmv->lmv_qos_rr_index = nidhash(&lnet_id.nid);
+			lmv->lmv_qos.lq_rr.lqr_wrr_shift =
+				nidhash(&lnet_id.nid);
 			break;
 		}
 	}
@@ -1320,6 +1323,9 @@ static struct lu_device *lmv_device_alloc(const struct lu_env *env,
 	if (rc)
 		CWARN("%s: error initialize target table: rc = %d\n",
 		      obd->obd_name, rc);
+	rc = lu_qos_rr_init(&lmv->lmv_qos.lq_rr);
+	if (rc)
+		GOTO(out_free, rc);
 
 	OBD_ALLOC_PTR(pat);
 	if (!pat)
@@ -1346,6 +1352,7 @@ static struct lu_device *lmv_device_alloc(const struct lu_env *env,
 	RETURN(lu);
 
 out_free:
+	lu_qos_rr_fini(&lmv->lmv_qos.lq_rr);
 	OBD_FREE_PTR(lu);
 	RETURN(ERR_PTR(rc));
 }
@@ -1378,6 +1385,7 @@ static struct lu_device *lmv_device_free(const struct lu_env *env,
 
 	lmv_foreach_tgt_safe(lmv, tgt, tmp)
 		lmv_del_target(lmv, tgt);
+	lu_qos_rr_fini(&lmv->lmv_qos.lq_rr);
 	lu_tgt_descs_fini(&lmv->lmv_mdt_descs);
 	OBD_FREE_PTR(lu);
 
@@ -1765,14 +1773,109 @@ static inline bool tgt_qos_is_usable(struct lmv_obd *lmv,
 		now - lmv->lmv_setup_time < (maxage << 1));
 }
 
+/**
+ * lmv_qos_calc_rr() - Build the round-robin array of the MDTs
+ * @lmv: LMV device
+ *
+ * Build the round-robin array of the connected MDTs, ordered to keep the
+ * MDTs of each MDS and each failover group apart, and the array for their
+ * weights, after MDTs are added or removed.
+ *
+ * Context: caller holds lq_rw_sem for write.
+ *
+ * Return:
+ * * %0 on success
+ * * %-EAGAIN if no MDT is connected yet
+ * * %-ENOMEM if the arrays could not be allocated
+ */
+static int lmv_qos_calc_rr(struct lmv_obd *lmv)
+{
+	struct lu_qos_rr *lqr = &lmv->lmv_qos.lq_rr;
+	struct lu_rr_tgt *tgts;
+	struct lu_tgt_desc *tgt;
+	unsigned int size = 0;
+	unsigned int count = 0;
+	int rc;
+
+	if (!test_bit(LQ_DIRTY, &lqr->lqr_flags) && lqr->lqr_pool.op_count)
+		return 0;
+
+	/* the server is set once the MDT is connected */
+	lmv_foreach_tgt(lmv, tgt)
+		if (tgt->ltd_qos.ltq_svr)
+			size++;
+	if (!size)
+		return -EAGAIN;
+
+	OBD_ALLOC_PTR_ARRAY(tgts, size);
+	if (!tgts)
+		return -ENOMEM;
+
+	rc = lu_qos_rr_resize(lqr, size);
+	if (rc)
+		GOTO(out, rc);
+
+	lmv_foreach_tgt(lmv, tgt) {
+		if (!tgt->ltd_qos.ltq_svr)
+			continue;
+		if (count == size)
+			break;
+		tgts[count].lrrt_idx = tgt->ltd_index;
+		tgts[count].lrrt_svr = tgt->ltd_qos.ltq_svr->lsq_id;
+		tgts[count].lrrt_fdom = 0;
+		count++;
+	}
+	if (count > 1)
+		ltd_rr_failover_order(&lmv->lmv_mdt_descs, tgts, count);
+	lu_rr_fill(&lqr->lqr_pool, NULL, tgts, count);
+	lqr->lqr_pool.op_count = count;
+	clear_bit(LQ_DIRTY, &lqr->lqr_flags);
+out:
+	OBD_FREE_PTR_ARRAY(tgts, size);
+	return rc;
+}
+
+/**
+ * lmv_qos_wrr() - Pick an MDT by weighted round-robin
+ * @lmv: LMV device
+ *
+ * Pick the next MDT by weighted round-robin over the round-robin array, so
+ * each MDT is used in proportion to its free space and inodes, adjusted by
+ * qos_prio_free, as for the stripes of directories (LU-17601).
+ *
+ * Context: caller holds lq_rw_sem for write.
+ *
+ * Return: MDT to use, or ERR_PTR(-EAGAIN) to fall back to another policy
+ */
+static struct lu_tgt_desc *lmv_qos_wrr(struct lmv_obd *lmv)
+{
+	struct lu_qos_rr *lqr = &lmv->lmv_qos.lq_rr;
+	struct lu_qos_rr_stream *lqrs;
+	struct lu_tgt_desc *tgt;
+	unsigned int ticks, slot;
+
+	/* picking an MDT by space is only an optimization */
+	if (lmv_qos_calc_rr(lmv))
+		return ERR_PTR(-EAGAIN);
+
+	ticks = ltd_qos_wrr_weights(&lmv->lmv_mdt_descs, lqr, 1);
+	lqrs = lu_rr_start(lqr, ticks, 1, 1, false);
+	slot = ltd_qos_slot(&lmv->lmv_mdt_descs, lqr, lqrs, ticks);
+	if (slot >= lqr->lqr_pool.op_count)
+		return ERR_PTR(-EAGAIN);
+
+	/* only usable MDTs have a weight, so the slot can be used */
+	tgt = lmv_tgt(lmv, lqr->lqr_pool.op_array[slot]);
+
+	return tgt ?: ERR_PTR(-EAGAIN);
+}
+
 static struct lu_tgt_desc *lmv_locate_tgt_qos(struct lmv_obd *lmv,
 					      struct md_op_data *op_data)
 {
 	struct lu_tgt_desc *tgt, *cur = NULL;
 	time64_t now = ktime_get_seconds();
 	__u64 total_avail = 0;
-	__u64 total_weight = 0;
-	__u64 cur_weight = 0;
 	int total_usable = 0;
 	__u64 rand;
 	int rc;
@@ -1787,7 +1890,7 @@ static struct lu_tgt_desc *lmv_locate_tgt_qos(struct lmv_obd *lmv,
 	if (!ltd_qos_is_usable(&lmv->lmv_mdt_descs))
 		GOTO(unlock, tgt = ERR_PTR(-EAGAIN));
 
-	rc = ltd_qos_penalties_calc(&lmv->lmv_mdt_descs);
+	rc = ltd_qos_space_calc(&lmv->lmv_mdt_descs);
 	if (rc)
 		GOTO(unlock, tgt = ERR_PTR(rc));
 
@@ -1804,11 +1907,10 @@ static struct lu_tgt_desc *lmv_locate_tgt_qos(struct lmv_obd *lmv,
 			lmv_statfs_check_update(lmv2obd_dev(lmv), tgt);
 
 		tgt->ltd_qos.ltq_usable = 1;
-		lu_tgt_qos_weight_calc(tgt, true);
+		lu_tgt_qos_avail_calc(tgt, true);
 		if (tgt->ltd_index == op_data->op_mds)
 			cur = tgt;
 		total_avail += tgt->ltd_qos.ltq_avail;
-		total_weight += tgt->ltd_qos.ltq_weight;
 		total_usable++;
 	}
 	if (!total_usable)
@@ -1834,22 +1936,7 @@ static struct lu_tgt_desc *lmv_locate_tgt_qos(struct lmv_obd *lmv,
 		}
 	}
 
-	rand = lu_prandom_u64_max(total_weight);
-
-	lmv_foreach_connected_tgt(lmv, tgt) {
-		if (!tgt->ltd_qos.ltq_usable)
-			continue;
-
-		cur_weight += tgt->ltd_qos.ltq_weight;
-		if (cur_weight < rand)
-			continue;
-
-		ltd_qos_update(&lmv->lmv_mdt_descs, tgt, &total_weight);
-		GOTO(unlock, tgt);
-	}
-
-	/* no proper target found */
-	GOTO(unlock, tgt = ERR_PTR(-EAGAIN));
+	tgt = lmv_qos_wrr(lmv);
 unlock:
 	up_write(&lmv->lmv_qos.lq_rw_sem);
 
@@ -1910,7 +1997,7 @@ static struct lu_tgt_desc *lmv_locate_tgt_lf(struct lmv_obd *lmv)
 		}
 
 		tgt->ltd_qos.ltq_usable = 1;
-		lu_tgt_qos_weight_calc(tgt, true);
+		lu_tgt_qos_avail_calc(tgt, true);
 		avail += tgt->ltd_qos.ltq_avail;
 		if (!min || min->ltd_qos.ltq_avail > tgt->ltd_qos.ltq_avail)
 			min = tgt;

@@ -1585,12 +1585,10 @@ int lu_tgt_pool_extend(struct lu_tgt_pool *op, unsigned int min_count);
 enum lq_flag {
 	LQ_DIRTY	= 0, /* recalc qos data */
 	LQ_SAME_SPACE,	     /* OSTs all have approx the same space avail */
-	LQ_RESET,	     /* zero current penalties */
 	LQ_REBUILD,	     /* RR array rebuild pending or running */
 	LQ_SF_PROGRESS,      /* statfs op in progress */
 };
 
-#ifdef CONFIG_LUSTRE_FS_SERVER
 /* round-robin state of the layouts that share a start index */
 struct lu_qos_rr_stream {
 	__u64			 lqrs_key;	/* stripe count, extent */
@@ -1600,6 +1598,7 @@ struct lu_qos_rr_stream {
 	__u32			 lqrs_stride;	/* stripes, with mirrors */
 	__u32			 lqrs_used;	/* lqr_clock when last used */
 	__u32			 lqrs_laps;	/* weighted RR phase */
+	__u32			 lqrs_shift;	/* lqr_wrr_shift at creation */
 };
 
 #define LQR_STREAMS	16
@@ -1612,6 +1611,7 @@ struct lu_qos_rr {
 	struct lu_qos_rr_stream	 lqr_streams[LQR_STREAMS];
 	__u32			 lqr_clock;	/* for lqrs_used */
 	int			 lqr_start_count;/* reseed counter */
+	__u32			 lqr_wrr_shift;	/* weighted RR shift of node */
 	struct lu_tgt_pool	 lqr_pool;	/* round-robin optimized list */
 	unsigned long		 lqr_flags;
 	int			 lqr_rr_gen;	/* lq_rr_gen of lqr_pool */
@@ -1632,17 +1632,12 @@ int lu_qos_rr_init(struct lu_qos_rr *lqr);
 void lu_qos_rr_fini(struct lu_qos_rr *lqr);
 int lu_qos_rr_resize(struct lu_qos_rr *lqr, unsigned int count);
 
-#endif /* CONFIG_LUSTRE_FS_SERVER */
-
 /* QoS data per MDS/OSS */
 struct lu_svr_qos {
 	struct obd_uuid		 lsq_uuid;	/* ptlrpc's c_remote_uuid */
 	struct list_head	 lsq_svr_list;	/* link to lq_svr_list */
 	__u64			 lsq_bavail;	/* total bytes avail on svr */
 	__u64			 lsq_iavail;	/* total inode avail on svr */
-	__u64			 lsq_penalty;	/* current penalty */
-	__u64			 lsq_penalty_per_obj; /* penalty dec per obj*/
-	time64_t		 lsq_used;	/* last used time, seconds */
 	__u32			 lsq_tgt_count;	/* number of tgts on this svr */
 	__u32			 lsq_id;	/* unique svr id */
 };
@@ -1650,11 +1645,8 @@ struct lu_svr_qos {
 /* QoS data per MDT/OST */
 struct lu_tgt_qos {
 	struct lu_svr_qos	*ltq_svr;	/* svr info */
-	__u64			 ltq_penalty;	/* current penalty */
-	__u64			 ltq_penalty_per_obj; /* penalty dec per obj */
 	__u64			 ltq_avail;	/* bytes/inode avail */
-	__u64			 ltq_weight;	/* net weighting */
-	time64_t		 ltq_used;	/* last used time, seconds */
+	__u64			 ltq_weight;	/* weight in last QoS alloc */
 	bool			 ltq_usable:1;	/* usable for striping */
 	__u32			 ltq_failure_domain;
 };
@@ -1694,18 +1686,6 @@ struct lu_tgt_desc {
 			   ltd_llog_pending:1; /* MDT update log not set up */
 };
 
-static inline __u64 tgt_statfs_bavail(struct lu_tgt_desc *tgt)
-{
-	struct obd_statfs *statfs = &tgt->ltd_statfs;
-
-	return statfs->os_bavail * statfs->os_bsize;
-}
-
-static inline __u64 tgt_statfs_iavail(struct lu_tgt_desc *tgt)
-{
-	return tgt->ltd_statfs.os_ffree;
-}
-
 /* number of pointers at 2nd level */
 #define TGT_PTRS_PER_BLOCK	(PAGE_SIZE / sizeof(void *))
 /* number of pointers at 1st level - only need as many as max OST/MDT count */
@@ -1721,15 +1701,12 @@ struct lu_tgt_desc_idx {
 struct lu_qos {
 	struct list_head	 lq_svr_list;	/* lu_svr_qos list */
 	struct rw_semaphore	 lq_rw_sem;
-	__u32			 lq_active_svr_count;
 	unsigned int		 lq_prio_free;   /* priority for free space */
 	bool			 lq_wrr_enable;	/* weighted RR, else random */
 	unsigned int		 lq_threshold_rr;/* priority for rr */
-#if IS_ENABLED(CONFIG_LUSTRE_FS_SERVER)
 	struct lu_qos_rr	 lq_rr;          /* round robin qos data */
 	atomic_t		 lq_rr_gen;	/* RR array changes */
 	atomic_t		 lq_active_gen;	/* targets becoming active */
-#endif
 	unsigned long		 lq_flags;
 	time64_t		 lq_statfs_age;	/* last statfs of all tgts */
 };
@@ -1768,14 +1745,15 @@ struct lu_tgt_descs {
 u64 lu_prandom_u64_max(u64 ep_ro);
 int lu_qos_add_tgt(struct lu_qos *qos, struct lu_tgt_desc *ltd);
 int lu_qos_del_tgt(struct lu_qos *qos, struct lu_tgt_desc *ltd);
-void lu_tgt_qos_weight_calc(struct lu_tgt_desc *tgt, bool is_mdt);
+void lu_tgt_qos_avail_calc(struct lu_tgt_desc *tgt, bool is_mdt);
 
 int lu_tgt_descs_init(struct lu_tgt_descs *ltd, bool is_mdt);
 void lu_tgt_descs_fini(struct lu_tgt_descs *ltd);
 int ltd_add_tgt(struct lu_tgt_descs *ltd, struct lu_tgt_desc *tgt);
 void ltd_del_tgt(struct lu_tgt_descs *ltd, struct lu_tgt_desc *tgt);
-int ltd_qos_penalties_calc(struct lu_tgt_descs *ltd);
-#ifdef CONFIG_LUSTRE_FS_SERVER
+bool ltd_qos_same_space(struct lu_tgt_descs *ltd,
+			const struct lu_tgt_pool *pool);
+int ltd_qos_space_calc(struct lu_tgt_descs *ltd);
 unsigned int ltd_qos_wrr_weights(struct lu_tgt_descs *ltd,
 				 struct lu_qos_rr *lqr, unsigned int stripes);
 unsigned int ltd_qos_slot(struct lu_tgt_descs *ltd, struct lu_qos_rr *lqr,
@@ -1783,9 +1761,6 @@ unsigned int ltd_qos_slot(struct lu_tgt_descs *ltd, struct lu_qos_rr *lqr,
 struct lu_rr_tgt;
 void ltd_rr_failover_order(struct lu_tgt_descs *ltd, struct lu_rr_tgt *tgts,
 			   unsigned int count);
-#endif
-int ltd_qos_update(struct lu_tgt_descs *ltd, struct lu_tgt_desc *tgt,
-		   __u64 *total_wt);
 
 /* Whether MDT inode and space usages are balanced. */
 static inline bool ltd_qos_is_balanced(struct lu_tgt_descs *ltd)

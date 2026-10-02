@@ -21,9 +21,7 @@
 #include <lustre_disk.h>
 #include <lustre_fid.h>
 #include <lu_object.h>
-#ifdef CONFIG_LUSTRE_FS_SERVER
 #include <lu_tgt_alloc.h>
-#endif
 
 /**
  * lu_prandom_u64_max() - returns pseudo-rand u64 number in interval [0, ep_ro)
@@ -139,9 +137,7 @@ int lu_qos_add_tgt(struct lu_qos *qos, struct lu_tgt_desc *tgt)
 	list_add_tail(&svr->lsq_svr_list, &tempsvr->lsq_svr_list);
 
 	set_bit(LQ_DIRTY, &qos->lq_flags);
-#if IS_ENABLED(CONFIG_LUSTRE_FS_SERVER)
 	set_bit(LQ_DIRTY, &qos->lq_rr.lqr_flags);
-#endif
 out:
 	up_write(&qos->lq_rw_sem);
 	RETURN(rc);
@@ -182,16 +178,13 @@ int lu_qos_del_tgt(struct lu_qos *qos, struct lu_tgt_desc *ltd)
 	}
 
 	set_bit(LQ_DIRTY, &qos->lq_flags);
-#if IS_ENABLED(CONFIG_LUSTRE_FS_SERVER)
 	set_bit(LQ_DIRTY, &qos->lq_rr.lqr_flags);
-#endif
 out:
 	up_write(&qos->lq_rw_sem);
 	RETURN(rc);
 }
 EXPORT_SYMBOL(lu_qos_del_tgt);
 
-#if IS_ENABLED(CONFIG_LUSTRE_FS_SERVER)
 /**
  * lu_qos_rr_init() - Initialize round-robin allocation state
  * @lqr: round-robin state
@@ -490,36 +483,37 @@ void ltd_rr_failover_order(struct lu_tgt_descs *ltd, struct lu_rr_tgt *tgts,
 	OBD_FREE_PTR_ARRAY_LARGE(nids, count);
 }
 EXPORT_SYMBOL(ltd_rr_failover_order);
-#endif /* CONFIG_LUSTRE_FS_SERVER */
+
+static void lu_tgt_qos_avail(struct lu_tgt_desc *tgt, __u64 *bavail,
+			     __u64 *iavail)
+{
+	struct obd_statfs *sfs = &tgt->ltd_statfs;
+
+	*bavail = READ_ONCE(sfs->os_bavail) * READ_ONCE(sfs->os_bsize);
+	*iavail = READ_ONCE(sfs->os_ffree);
+}
 
 /**
- * lu_tgt_qos_weight_calc() - Calculate weight for a given tgt.
+ * lu_tgt_qos_avail_calc() - Calculate the QoS free space of a target
  * @tgt: target descriptor
  * @is_mdt: target table is for MDT selection (use inodes)
  *
- * The final tgt weight uses only free space for OSTs, but combines
- * both free space and inodes for MDTs, minus tgt and server penalties.
- * See ltd_qos_penalties_calc() for how penalties are calculated.
+ * Set ltq_avail, which ltd_qos_wrr_weights() uses as the weight of the
+ * target.  It uses free space for OSTs, and free space times inodes for
+ * MDTs.
  */
-void lu_tgt_qos_weight_calc(struct lu_tgt_desc *tgt, bool is_mdt)
+void lu_tgt_qos_avail_calc(struct lu_tgt_desc *tgt, bool is_mdt)
 {
 	struct lu_tgt_qos *ltq = &tgt->ltd_qos;
-	__u64 penalty;
+	__u64 bavail, iavail;
 
+	lu_tgt_qos_avail(tgt, &bavail, &iavail);
 	if (is_mdt)
-		ltq->ltq_avail = (tgt_statfs_bavail(tgt) >> 16) *
-				 (tgt_statfs_iavail(tgt) >> 8);
+		ltq->ltq_avail = (bavail >> 16) * (iavail >> 8);
 	else
-		ltq->ltq_avail = tgt_statfs_bavail(tgt) >> 8;
-	penalty = ltq->ltq_penalty + ltq->ltq_svr->lsq_penalty;
-	CDEBUG(D_OTHER, "ltq_penalty: %llu lsq_penalty: %llu tgt_bavail: %llu\n",
-		  ltq->ltq_penalty, ltq->ltq_svr->lsq_penalty, ltq->ltq_avail);
-	if (ltq->ltq_avail < penalty)
-		ltq->ltq_weight = 0;
-	else
-		ltq->ltq_weight = ltq->ltq_avail - penalty;
+		ltq->ltq_avail = bavail >> 8;
 }
-EXPORT_SYMBOL(lu_tgt_qos_weight_calc);
+EXPORT_SYMBOL(lu_tgt_qos_avail_calc);
 
 /**
  * lu_tgt_descs_init() - Allocate and initialize target table.
@@ -556,7 +550,6 @@ int lu_tgt_descs_init(struct lu_tgt_descs *ltd, bool is_mdt)
 	ltd->ltd_qos.lq_statfs_age = ktime_get_seconds() - 1000;
 	init_rwsem(&ltd->ltd_qos.lq_rw_sem);
 	set_bit(LQ_DIRTY, &ltd->ltd_qos.lq_flags);
-	set_bit(LQ_RESET, &ltd->ltd_qos.lq_flags);
 	ltd->ltd_qos.lq_wrr_enable = true;
 	ltd->ltd_is_mdt = is_mdt;
 	/* MDT imbalance threshold is low to balance across MDTs
@@ -709,266 +702,96 @@ void ltd_del_tgt(struct lu_tgt_descs *ltd, struct lu_tgt_desc *tgt)
 EXPORT_SYMBOL(ltd_del_tgt);
 
 /**
- * ltd_qos_penalties_calc() - Calculate penalties per-tgt and per-server
- * @ltd: lu_tgt_descs
+ * ltd_qos_same_space() - Whether targets have about the same free space
+ * @ltd: target table
+ * @pool: targets to check, or NULL for all targets of @ltd
  *
- * Re-calculate penalties when the configuration changes, active targets
- * change and after statfs refresh (all these are reflected by LQ_DIRTY flag).
- * On every tgt and server: decay the penalty by half for every 8x the update
- * interval that the device has been idle. That gives lots of time for the
- * statfs information to be updated (which the penalty is only a proxy for),
- * and avoids penalizing server/tgt under light load.
- * See lu_qos_tgt_weight_calc() for how penalties are factored into the weight.
+ * Also sum the free space and inodes of each server for qos_*_weights,
+ * if @pool is NULL.
  *
- * Return:
- * * %0 on success
- * * %-EAGAIN number of tgt isn't enough or all tgt spaces are almost the same
+ * Context: caller holds lq_rw_sem for write.
+ *
+ * Return: true if the free space of the active targets, and the free
+ * inodes of MDTs, are within qos_threshold_rr of each other
  */
-int ltd_qos_penalties_calc(struct lu_tgt_descs *ltd)
+bool ltd_qos_same_space(struct lu_tgt_descs *ltd,
+			const struct lu_tgt_pool *pool)
 {
-	struct lu_qos *qos = &ltd->ltd_qos;
-	struct lov_desc *desc = &ltd->ltd_lov_desc;
+	unsigned int keep = QOS_THRESHOLD_MAX - ltd->ltd_qos.lq_threshold_rr;
+	unsigned int count = pool ? pool->op_count : ltd->ltd_tgts_size;
+	__u64 ba_min = U64_MAX, ba_max = 0;
+	__u64 ia_min = U64_MAX, ia_max = 0;
 	struct lu_tgt_desc *tgt;
 	struct lu_svr_qos *svr;
-	__u64 ba_max, ba_min, ba;
-	__u64 ia_max, ia_min, ia = 1;
-	__u32 num_active;
-	int prio_wide;
-	time64_t now, age;
-	int rc;
+	unsigned int i;
+	__u64 ba, ia;
 
-	ENTRY;
+	if (!pool)
+		list_for_each_entry(svr, &ltd->ltd_qos.lq_svr_list,
+				    lsq_svr_list)
+			svr->lsq_bavail = svr->lsq_iavail = 0;
 
-	if (!test_bit(LQ_DIRTY, &qos->lq_flags))
-		GOTO(out, rc = 0);
+	for (i = 0; i < count; i++) {
+		__u32 idx = pool ? pool->op_array[i] : i;
 
-	num_active = desc->ld_active_tgt_count - 1;
-	if (num_active < 1)
-		GOTO(out, rc = -EAGAIN);
-
-	/* find bavail on each server */
-	list_for_each_entry(svr, &qos->lq_svr_list, lsq_svr_list) {
-		svr->lsq_bavail = 0;
-		/* if inode is not counted, set to 1 to ignore */
-		svr->lsq_iavail = ltd->ltd_is_mdt ? 0 : 1;
-	}
-	qos->lq_active_svr_count = 0;
-
-	/*
-	 * How badly user wants to select targets "widely" (not recently chosen
-	 * and not on recent MDS's).  As opposed to "freely" (free space avail.)
-	 * 0-256
-	 */
-	prio_wide = 256 - qos->lq_prio_free;
-
-	ba_min = (__u64)(-1);
-	ba_max = 0;
-	ia_min = (__u64)(-1);
-	ia_max = 0;
-	now = ktime_get_real_seconds();
-
-	/* Calculate server penalty per object */
-	ltd_foreach_tgt(ltd, tgt) {
+		if (idx >= ltd->ltd_tgts_size ||
+		    !test_bit(idx, ltd->ltd_tgt_bitmap))
+			continue;
+		tgt = LTD_TGT(ltd, idx);
 		if (!tgt->ltd_active)
 			continue;
 
-		/* when inode is counted, bavail >> 16 to avoid overflow */
-		ba = tgt_statfs_bavail(tgt);
-		if (ltd->ltd_is_mdt)
-			ba >>= 16;
-		else
-			ba >>= 8;
+		/* scaled down as for ltq_avail, to avoid overflow */
+		lu_tgt_qos_avail(tgt, &ba, &ia);
+		ba >>= ltd->ltd_is_mdt ? 16 : 8;
+		ia >>= 8;
 		if (!ba)
 			continue;
 
 		ba_min = min(ba, ba_min);
 		ba_max = max(ba, ba_max);
-
-		/* Count the number of usable servers */
-		if (tgt->ltd_qos.ltq_svr->lsq_bavail == 0)
-			qos->lq_active_svr_count++;
-		tgt->ltd_qos.ltq_svr->lsq_bavail += ba;
-
-		if (ltd->ltd_is_mdt) {
-			/* iavail >> 8 to avoid overflow */
-			ia = tgt_statfs_iavail(tgt) >> 8;
-			if (!ia)
-				continue;
-
-			ia_min = min(ia, ia_min);
-			ia_max = max(ia, ia_max);
-
+		if (!pool) {
+			tgt->ltd_qos.ltq_svr->lsq_bavail += ba;
 			tgt->ltd_qos.ltq_svr->lsq_iavail += ia;
 		}
-
-		/*
-		 * per-tgt penalty is
-		 * prio * bavail * iavail / (num_tgt - 1) / prio_max / 2
-		 */
-		tgt->ltd_qos.ltq_penalty_per_obj = prio_wide * ba * ia >> 9;
-		do_div(tgt->ltd_qos.ltq_penalty_per_obj, num_active);
-
-		age = (now - tgt->ltd_qos.ltq_used) >> 3;
-		if (test_bit(LQ_RESET, &qos->lq_flags) ||
-		    age > 32 * desc->ld_qos_maxage)
-			tgt->ltd_qos.ltq_penalty = 0;
-		else if (age > desc->ld_qos_maxage)
-			/* Decay tgt penalty. */
-			tgt->ltd_qos.ltq_penalty >>= age / desc->ld_qos_maxage;
-	}
-
-	num_active = qos->lq_active_svr_count - 1;
-	if (num_active < 1) {
-		/*
-		 * If there's only 1 server, we can't penalize it, so instead
-		 * we have to double the tgt penalty
-		 */
-		num_active = 1;
-		ltd_foreach_tgt(ltd, tgt) {
-			if (!tgt->ltd_active)
-				continue;
-
-			tgt->ltd_qos.ltq_penalty_per_obj <<= 1;
+		if (ltd->ltd_is_mdt && ia) {
+			ia_min = min(ia, ia_min);
+			ia_max = max(ia, ia_max);
 		}
 	}
 
-	/*
-	 * Per-server penalty is
-	 * prio * bavail * iavail / server_tgts / (num_svr - 1) / 2
-	 */
-	list_for_each_entry(svr, &qos->lq_svr_list, lsq_svr_list) {
-		ba = svr->lsq_bavail;
-		ia = svr->lsq_iavail;
-		svr->lsq_penalty_per_obj = prio_wide * ba  * ia >> 8;
-		do_div(svr->lsq_penalty_per_obj,
-		       svr->lsq_tgt_count * num_active);
-		svr->lsq_penalty_per_obj >>= 1;
-
-		age = (now - svr->lsq_used) >> 3;
-		if (test_bit(LQ_RESET, &qos->lq_flags) ||
-		    age > 32 * desc->ld_qos_maxage)
-			svr->lsq_penalty = 0;
-		else if (age > desc->ld_qos_maxage)
-			/* Decay server penalty. */
-			svr->lsq_penalty >>= age / desc->ld_qos_maxage;
-	}
-
-
-	/*
-	 * If each tgt has almost same free space, do rr allocation for better
-	 * creation performance
-	 */
-	if (((ba_max * (QOS_THRESHOLD_MAX - qos->lq_threshold_rr)) /
-	    QOS_THRESHOLD_MAX) < ba_min &&
-	    ((ia_max * (QOS_THRESHOLD_MAX - qos->lq_threshold_rr)) /
-	    QOS_THRESHOLD_MAX) < ia_min) {
-		set_bit(LQ_SAME_SPACE, &qos->lq_flags);
-		/* Reset weights for the next time we enter qos mode */
-		set_bit(LQ_RESET, &qos->lq_flags);
-	} else {
-		clear_bit(LQ_SAME_SPACE, &qos->lq_flags);
-		clear_bit(LQ_RESET, &qos->lq_flags);
-	}
-	clear_bit(LQ_DIRTY, &qos->lq_flags);
-	rc = 0;
-
-out:
-	if (!rc && test_bit(LQ_SAME_SPACE, &qos->lq_flags))
-		RETURN(-EAGAIN);
-
-	RETURN(rc);
+	return ba_max * keep / QOS_THRESHOLD_MAX < ba_min &&
+	       ia_max * keep / QOS_THRESHOLD_MAX < ia_min;
 }
-EXPORT_SYMBOL(ltd_qos_penalties_calc);
+EXPORT_SYMBOL(ltd_qos_same_space);
 
 /**
- * ltd_qos_update() - Re-calculate penalties and weights of all tgts.
- * @ltd: lu_tgt_descs
- * @tgt: recently used tgt
- * @total_wt: new total weight for the pool [out]
+ * ltd_qos_space_calc() - Check whether QoS allocation is needed
+ * @ltd: target table
  *
- * The function is called when some target was used for a new object. In
- * this case we should re-calculate all the weights to keep new allocations
- * balanced well.
+ * After the configuration, the active targets, or their statfs change
+ * (LQ_DIRTY), check whether all targets have about the same free space.
  *
- * Return 0 always
+ * Context: caller holds lq_rw_sem for write.
+ *
+ * Return:
+ * * %0 if the targets should be allocated by QoS
+ * * %-EAGAIN if there are too few targets, or they have the same space
  */
-int ltd_qos_update(struct lu_tgt_descs *ltd, struct lu_tgt_desc *tgt,
-		   __u64 *total_wt)
+int ltd_qos_space_calc(struct lu_tgt_descs *ltd)
 {
 	struct lu_qos *qos = &ltd->ltd_qos;
-	struct lu_tgt_qos *ltq;
-	struct lu_svr_qos *svr;
 
-	ENTRY;
-
-	ltq = &tgt->ltd_qos;
-	LASSERT(ltq);
-
-	/* Don't allocate on this device anymore, until the next alloc_qos */
-	ltq->ltq_usable = 0;
-
-	svr = ltq->ltq_svr;
-
-	/*
-	 * Decay old penalty by half (we're adding max penalty, and don't
-	 * want it to run away.)
-	 */
-	ltq->ltq_penalty >>= 1;
-	svr->lsq_penalty >>= 1;
-
-	/* mark the server and tgt as recently used */
-	ltq->ltq_used = svr->lsq_used = ktime_get_real_seconds();
-
-	/* Set max penalties for this tgt and server */
-	ltq->ltq_penalty += ltq->ltq_penalty_per_obj *
-			    ltd->ltd_lov_desc.ld_active_tgt_count;
-	CDEBUG(D_OTHER, "ltq_penalty: %llu per_obj: %llu tgt_count: %d\n",
-	       ltq->ltq_penalty, ltq->ltq_penalty_per_obj,
-	       ltd->ltd_lov_desc.ld_active_tgt_count);
-	svr->lsq_penalty += svr->lsq_penalty_per_obj *
-			    qos->lq_active_svr_count;
-	CDEBUG(D_OTHER, "lsq_penalty: %llu per_obj: %llu srv_count: %d\n",
-	       svr->lsq_penalty, svr->lsq_penalty_per_obj,
-	       qos->lq_active_svr_count);
-
-
-	/* Decrease all MDS penalties */
-	list_for_each_entry(svr, &qos->lq_svr_list, lsq_svr_list) {
-		if (svr->lsq_penalty < svr->lsq_penalty_per_obj)
-			svr->lsq_penalty = 0;
+	if (test_bit(LQ_DIRTY, &qos->lq_flags)) {
+		if (ltd->ltd_lov_desc.ld_active_tgt_count < 2)
+			return -EAGAIN;
+		if (ltd_qos_same_space(ltd, NULL))
+			set_bit(LQ_SAME_SPACE, &qos->lq_flags);
 		else
-			svr->lsq_penalty -= svr->lsq_penalty_per_obj;
+			clear_bit(LQ_SAME_SPACE, &qos->lq_flags);
+		clear_bit(LQ_DIRTY, &qos->lq_flags);
 	}
 
-	*total_wt = 0;
-	/* Decrease all tgt penalties */
-	ltd_foreach_tgt(ltd, tgt) {
-		if (!tgt->ltd_active)
-			continue;
-
-		ltq = &tgt->ltd_qos;
-		if (ltq->ltq_penalty < ltq->ltq_penalty_per_obj)
-			ltq->ltq_penalty = 0;
-		else
-			ltq->ltq_penalty -= ltq->ltq_penalty_per_obj;
-
-		lu_tgt_qos_weight_calc(tgt, ltd->ltd_is_mdt);
-
-		/* Recalc the total weight of usable osts */
-		if (ltq->ltq_usable)
-			*total_wt += ltq->ltq_weight;
-
-		CDEBUG(D_OTHER, "recalc tgt %d usable=%d bavail=%llu ffree=%llu tgtppo=%llu tgtp=%llu svrppo=%llu svrp=%llu wt=%llu\n",
-			  tgt->ltd_index, ltq->ltq_usable,
-			  tgt_statfs_bavail(tgt) >> 16,
-			  tgt_statfs_iavail(tgt) >> 8,
-			  ltq->ltq_penalty_per_obj >> 10,
-			  ltq->ltq_penalty >> 10,
-			  ltq->ltq_svr->lsq_penalty_per_obj >> 10,
-			  ltq->ltq_svr->lsq_penalty >> 10,
-			  ltq->ltq_weight >> 10);
-	}
-
-	RETURN(0);
+	return test_bit(LQ_SAME_SPACE, &qos->lq_flags) ? -EAGAIN : 0;
 }
-EXPORT_SYMBOL(ltd_qos_update);
+EXPORT_SYMBOL(ltd_qos_space_calc);

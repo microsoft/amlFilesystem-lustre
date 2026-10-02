@@ -3,7 +3,8 @@
 /*
  * This file is part of Lustre, http://www.lustre.org/
  *
- * Target allocation policy shared by the LOD OST and MDT allocators.
+ * Target allocation policy shared by the LOD OST and MDT allocators and
+ * the LMV MDT allocator.
  * This is also built in userspace by lustre/tests/lod_rr_test.c so the
  * allocation can be checked for many target and stripe counts without
  * a filesystem (see lu_tgt_alloc.h).
@@ -591,6 +592,7 @@ struct lu_qos_rr_stream *lu_rr_start(struct lu_qos_rr *lqr,
 				   get_random_u32_below(max(count, 1U)));
 		lqrs->lqrs_key = key;
 		lqrs->lqrs_stride = 0;
+		lqrs->lqrs_shift = lqr->lqr_wrr_shift;
 	}
 	if (!++lqr->lqr_clock)
 		lqr->lqr_clock = 1;
@@ -813,7 +815,11 @@ unsigned int lu_wrr_find(const __u64 *wsum, unsigned int count, __u64 pos)
  * their weight, and in round-robin order if the weights are equal.  The
  * spacing is shifted by a different fraction on each pass through the
  * array, so targets whose weight is not a multiple of the spacing still
- * get their share over several passes.
+ * get their share over several passes.  On the first pass the indices
+ * fall on exact multiples of the spacing, so the first slot always gets
+ * a whole share whatever its weight.  The spacing is also shifted by
+ * lqr_wrr_shift, which differs between clients, so that this bias does
+ * not add up over many clients making only a few allocations each.
  *
  * Context: caller holds lq_rw_sem for write, which keeps the round-robin
  * allocators, and their updates of the stream, out.
@@ -827,7 +833,8 @@ unsigned int lu_wrr_slot(struct lu_qos_rr_stream *lqrs, const __u64 *wsum,
 	__u64 step = div_u64(wsum[count - 1], ticks);
 	/* golden ratio fraction of @step for each pass */
 	__u64 pos = step * (idx % ticks) +
-		    mul_u64_u32_shr(step, lqrs->lqrs_laps * 0x9E3779B9U, 32);
+		    mul_u64_u32_shr(step, lqrs->lqrs_laps * 0x9E3779B9U +
+				    lqrs->lqrs_shift, 32);
 
 	if (!step)
 		return count;

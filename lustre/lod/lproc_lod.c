@@ -665,7 +665,6 @@ static ssize_t __qos_prio_free_store(struct kobject *kobj,
 
 	ltd->ltd_qos.lq_prio_free = (val << 8) / 100;
 	set_bit(LQ_DIRTY, &ltd->ltd_qos.lq_flags);
-	set_bit(LQ_RESET, &ltd->ltd_qos.lq_flags);
 
 	return count;
 }
@@ -1564,15 +1563,11 @@ int lod_tgt_weights_seq_show(struct seq_file *m, struct lod_device *lod,
 			       OST_TGT(lod, op_array[i]);
 		svr = tgt->ltd_qos.ltq_svr;
 
-		seq_printf(m, "- { %s: %d, tgt_weight: %llu, tgt_penalty: %llu, tgt_penalty_per_obj: %llu, tgt_avail: %llu, tgt_last_used: %llu, svr_nid: %s, svr_bavail: %llu, svr_iavail: %llu, svr_penalty: %llu, svr_penalty_per_obj: %llu, svr_last_used: %llu, svr_id: %u, tgt_active: %d, failure_domain: %u, rr_slot: %d }\n",
+		seq_printf(m, "- { %s: %d, tgt_weight: %llu, tgt_avail: %llu, svr_nid: %s, svr_bavail: %llu, svr_iavail: %llu, svr_id: %u, tgt_active: %d, failure_domain: %u, rr_slot: %d }\n",
 			   is_mdt ? "mdt_idx" : "ost_idx", tgt->ltd_index,
-			   tgt->ltd_qos.ltq_weight,
-			   tgt->ltd_qos.ltq_penalty,
-			   tgt->ltd_qos.ltq_penalty_per_obj,
-			   tgt->ltd_qos.ltq_avail, tgt->ltd_qos.ltq_used,
+			   tgt->ltd_qos.ltq_weight, tgt->ltd_qos.ltq_avail,
 			   svr->lsq_uuid.uuid, svr->lsq_bavail, svr->lsq_iavail,
-			   svr->lsq_penalty, svr->lsq_penalty_per_obj,
-			   svr->lsq_used, svr->lsq_id, tgt->ltd_active,
+			   svr->lsq_id, tgt->ltd_active,
 			   tgt->ltd_qos.ltq_failure_domain,
 			   slots[tgt->ltd_index]);
 	}
@@ -1670,8 +1665,6 @@ int lod_tgt_weights_seq_write(struct seq_file *m, const char __user *buf,
 		tgt = is_mdt ? MDT_TGT(lod, op_array[i]) :
 			       OST_TGT(lod, op_array[i]);
 		tgt->ltd_qos.ltq_weight = 0;
-		tgt->ltd_qos.ltq_penalty = 0;
-		tgt->ltd_qos.ltq_svr->lsq_penalty = 0;
 	}
 	set_bit(LQ_DIRTY, &ltd->ltd_qos.lq_flags);
 	up_write(&ltd->ltd_qos.lq_rw_sem);

@@ -16,7 +16,7 @@ obdclass-objs += lu_object.o cl_object.o cl_page.o cl_lock.o cl_io.o
 obdclass-objs += linkea.o upcall_cache.o
 obdclass-objs += kernelcomm.o jobid.o
 obdclass-objs += integrity.o obd_cksum.o
-obdclass-objs += lu_tgt_descs.o lu_tgt_pool.o
+obdclass-objs += lu_tgt_alloc.o lu_tgt_descs.o lu_tgt_pool.o
 obdclass-objs += range_lock.o
 obdclass-objs += page_pools.o
 
@@ -28,7 +28,6 @@ obdclass-objs += llog_ioctl.o
 obdclass-objs += llog_osd.o
 obdclass-objs += local_storage.o
 obdclass-objs += lprocfs_status_server.o
-obdclass-objs += lu_tgt_alloc.o
 obdclass-objs += lu_ucred.o
 obdclass-objs += md_attrs.o
 obdclass-objs += obdo_server.o

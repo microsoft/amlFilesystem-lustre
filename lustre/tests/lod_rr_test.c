@@ -126,6 +126,7 @@ struct lu_qos_rr_stream {
 	__u32			 lqrs_stride;
 	__u32			 lqrs_used;
 	__u32			 lqrs_laps;
+	__u32			 lqrs_shift;
 };
 
 #define LQR_STREAMS	16
@@ -138,6 +139,7 @@ struct lu_qos_rr {
 	struct lu_qos_rr_stream	 lqr_streams[LQR_STREAMS];
 	__u32			 lqr_clock;
 	int			 lqr_start_count;
+	__u32			 lqr_wrr_shift;
 	struct lu_tgt_pool	 lqr_pool;
 	struct lu_rr_fdoms	*lqr_fdoms;
 };

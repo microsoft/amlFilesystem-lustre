@@ -53,20 +53,12 @@ It is scaled down by a power of two if the largest
 .B tgt_avail
 is too large to sum.
 .TP
-.BR tgt_penalty ", " tgt_penalty_per_obj ", " tgt_last_used
-The penalty of a recently used target, how much it is increased for each
-new stripe, and when the target was last used, in seconds since the
-epoch.
-.TP
 .BR svr_nid ", " svr_bavail ", " svr_iavail
 The server of the target, and the free space and inodes of all of its
 targets, in the units of
 .BR tgt_avail :
 space in 256-byte units, or 64 KiB units for MDTs, and inodes in units
 of 256.
-.TP
-.BR svr_penalty ", " svr_penalty_per_obj ", " svr_last_used
-The same penalty values for the server.
 .TP
 .B svr_id
 The number of the server of the target, the same for all targets with
@@ -84,8 +76,9 @@ The slot of the target in the round-robin array shown by
 .BR lod.qos_rr_state (4),
 or -1 if it is not in the array, for example because it is inactive.
 .PP
-The penalty and last used values are no longer used by the allocator.
-Writing to either file resets the weights and penalties.
+Writing to either file as root clears the weights shown and checks
+.BR lod.qos_threshold_rr (4)
+again at the next allocation.
 .SH EXAMPLES
 Show the free space and weights of the OSTs on the MDTs of the
 .B testfs
@@ -102,7 +95,8 @@ are part of the
 filesystem package since release 2.16.0.
 The
 .BR svr_id ", " tgt_active ", " failure_domain " and " rr_slot
-fields were added in release 2.18.0.
+fields were added, and the penalty and last used time of the target
+and server removed, in release 2.18.0.
 .\" Added in commit v2_15_54-83-ga44956f0d57d
 .\" svr_id, tgt_active, failure_domain, rr_slot added in commit 2.17.59
 .SH SEE ALSO

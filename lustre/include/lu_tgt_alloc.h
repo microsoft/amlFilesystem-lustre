@@ -3,7 +3,8 @@
 /*
  * This file is part of Lustre, http://www.lustre.org/
  *
- * Target allocation policy shared by the LOD OST and MDT allocators.
+ * Target allocation policy shared by the LOD OST and MDT allocators and
+ * the LMV MDT allocator.
  *
  * lu_tgt_alloc.c is also built in userspace by lustre/tests/lod_rr_test.c,
  * so it must not use kernel interfaces beyond those stubbed there.  The

@@ -2933,93 +2933,30 @@ static bool pool_qos_is_usable(struct lod_pool_desc *pool)
 }
 
 /**
- * lod_pool_qos_penalties_calc() - Calculate penalties per-ost in a pool
- * @lod: lod_device
+ * lod_pool_qos_space_calc() - Check whether QoS allocation is needed in a pool
+ * @ltd: target table of the pool
  * @pool: pool_desc
  *
- * The algorithm is similar to ltd_qos_penalties_calc(), but much simpler,
- * just considering the space of each OST in this pool.
+ * Like ltd_qos_space_calc(), for the targets in @pool.
  *
  * Return:
- * * %0 on success
- * * %-EAGAIN the number of OSTs isn't enough or all tgt spaces are almost the
- * same
+ * * %0 if the targets should be allocated by QoS
+ * * %-EAGAIN if there are too few targets, or they have the same space
  */
-static int lod_pool_qos_penalties_calc(struct lod_device *lod,
-				       struct lod_pool_desc *pool)
+static int lod_pool_qos_space_calc(struct lu_tgt_descs *ltd,
+				   struct lod_pool_desc *pool)
 {
-	struct lu_tgt_descs *ltd = &lod->lod_ost_descs;
-	struct lu_qos *qos = &ltd->ltd_qos;
-	struct lov_desc *desc = &ltd->ltd_lov_desc;
-	struct lu_tgt_pool *osts = &pool->pool_obds;
-	struct lod_tgt_desc *ost;
-	__u64 ba_max, ba_min, ba;
-	__u32 num_active;
-	int prio_wide;
-	time64_t now, age;
-	int i, rc;
+	if (pool->pool_obds.op_count < 2)
+		return -EAGAIN;
 
-	ENTRY;
+	pool->pool_same_space = ltd_qos_same_space(ltd, &pool->pool_obds);
+	if (!pool->pool_same_space)
+		return 0;
 
-	num_active = osts->op_count - 1;
-	if (num_active < 1)
-		GOTO(out, rc = -EAGAIN);
+	pool->pool_same_space_expire = ktime_get_real_seconds() +
+				       ltd->ltd_lov_desc.ld_qos_maxage;
 
-	prio_wide = 256 - qos->lq_prio_free;
-
-	ba_min = (__u64)(-1);
-	ba_max = 0;
-	now = ktime_get_real_seconds();
-
-	/* Calculate penalty per OST */
-	for (i = 0; i < osts->op_count; i++) {
-		if (!test_bit(osts->op_array[i], lod->lod_ost_bitmap))
-			continue;
-
-		ost = OST_TGT(lod, osts->op_array[i]);
-		if (!ost->ltd_active)
-			continue;
-
-		ba = tgt_statfs_bavail(ost) >> 8;
-		if (!ba)
-			continue;
-
-		ba_min = min(ba, ba_min);
-		ba_max = max(ba, ba_max);
-		ost->ltd_qos.ltq_svr->lsq_bavail += ba;
-
-		/*
-		 * per-ost penalty is
-		 * prio * bavail / (num_tgt - 1) / prio_max / 2
-		 */
-		ost->ltd_qos.ltq_penalty_per_obj = prio_wide * ba >> 9;
-		do_div(ost->ltd_qos.ltq_penalty_per_obj, num_active);
-
-		age = (now - ost->ltd_qos.ltq_used) >> 3;
-		if (age > 32 * desc->ld_qos_maxage)
-			ost->ltd_qos.ltq_penalty = 0;
-		else if (age > desc->ld_qos_maxage)
-			/* Decay ost penalty. */
-			ost->ltd_qos.ltq_penalty >>= age / desc->ld_qos_maxage;
-	}
-
-	/*
-	 * If each ost has almost same free space, do rr allocation for better
-	 * creation performance
-	 */
-	if ((ba_max * (256 - qos->lq_threshold_rr)) >> 8 < ba_min) {
-		pool->pool_same_space = true;
-		pool->pool_same_space_expire = now + desc->ld_qos_maxage;
-	} else {
-		pool->pool_same_space = false;
-	}
-	rc = 0;
-
-out:
-	if (!rc && pool->pool_same_space)
-		rc = -EAGAIN;
-
-	RETURN(rc);
+	return -EAGAIN;
 }
 
 /**
@@ -3157,11 +3094,11 @@ static int lod_ost_alloc_qos(const struct lu_env *env, struct lod_object *lo,
 	if (pool) {
 		if (!pool_qos_is_usable(pool))
 			GOTO(out, rc = -EAGAIN);
-		rc = lod_pool_qos_penalties_calc(lod, pool);
+		rc = lod_pool_qos_space_calc(&lod->lod_ost_descs, pool);
 	} else {
 		if (!ltd_qos_is_usable(&lod->lod_ost_descs))
 			GOTO(out, rc = -EAGAIN);
-		rc = ltd_qos_penalties_calc(&lod->lod_ost_descs);
+		rc = ltd_qos_space_calc(&lod->lod_ost_descs);
 	}
 	if (rc)
 		GOTO(out, rc);
@@ -3201,7 +3138,7 @@ static int lod_ost_alloc_qos(const struct lu_env *env, struct lod_object *lo,
 			continue;
 
 		ost->ltd_qos.ltq_usable = 1;
-		lu_tgt_qos_weight_calc(ost, false);
+		lu_tgt_qos_avail_calc(ost, false);
 
 		good_osts++;
 	}
@@ -3248,9 +3185,7 @@ static int lod_ost_alloc_qos(const struct lu_env *env, struct lod_object *lo,
 
 	/*
 	 * Weighted round-robin over the round-robin array by free space,
-	 * see lu_wrr_slot().  Weights are not reduced by the penalties of
-	 * recently used OSTs and OSSs, which only served to spread weighted
-	 * random allocations, and qos_prio_free moves the weights above the
+	 * see lu_wrr_slot().  qos_prio_free moves the weights above the
 	 * average down toward it, see lu_qos_weight_adjust().
 	 */
 	if (!good_osts)
@@ -3581,7 +3516,7 @@ int lod_mdt_alloc_qos(const struct lu_env *env, struct lod_object *lo,
 	if (!ltd_qos_is_usable(ltd))
 		GOTO(unlock, rc = -EAGAIN);
 
-	rc = ltd_qos_penalties_calc(ltd);
+	rc = ltd_qos_space_calc(ltd);
 	if (rc)
 		GOTO(unlock, rc);
 
@@ -3607,7 +3542,7 @@ int lod_mdt_alloc_qos(const struct lu_env *env, struct lod_object *lo,
 			continue;
 
 		mdt->ltd_qos.ltq_usable = 1;
-		lu_tgt_qos_weight_calc(mdt, true);
+		lu_tgt_qos_avail_calc(mdt, true);
 
 		good_mdts++;
 	}
@@ -3619,7 +3554,7 @@ int lod_mdt_alloc_qos(const struct lu_env *env, struct lod_object *lo,
 
 	/*
 	 * Weighted round-robin over the round-robin array by free space and
-	 * inodes, like lod_ost_alloc_qos(), without the penalties.
+	 * inodes, like lod_ost_alloc_qos().
 	 */
 	wanted = stripe_count - stripe_idx;
 	ticks = ltd_qos_wrr_weights(ltd, lqr, wanted);

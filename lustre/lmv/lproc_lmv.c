@@ -124,7 +124,6 @@ static ssize_t qos_prio_free_store(struct kobject *kobj,
 
 	lmv->lmv_qos.lq_prio_free = (val << 8) / 100;
 	set_bit(LQ_DIRTY, &lmv->lmv_qos.lq_flags);
-	set_bit(LQ_RESET, &lmv->lmv_qos.lq_flags);
 
 	return count;
 }
@@ -211,6 +210,36 @@ static ssize_t qos_threshold_rr_store(struct kobject *kobj,
 	return count;
 }
 LUSTRE_RW_ATTR(qos_threshold_rr);
+
+/* 1 to pick the MDT by weighted round-robin, 0 at random by weight */
+static ssize_t qos_wrr_enable_show(struct kobject *kobj,
+				   struct attribute *attr, char *buf)
+{
+	struct obd_device *obd = container_of(kobj, struct obd_device,
+					      obd_kset.kobj);
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n",
+			 obd->u.lmv.lmv_qos.lq_wrr_enable);
+}
+
+static ssize_t qos_wrr_enable_store(struct kobject *kobj,
+				    struct attribute *attr,
+				    const char *buffer, size_t count)
+{
+	struct obd_device *obd = container_of(kobj, struct obd_device,
+					      obd_kset.kobj);
+	bool val;
+	int rc;
+
+	rc = kstrtobool(buffer, &val);
+	if (rc)
+		return rc;
+
+	obd->u.lmv.lmv_qos.lq_wrr_enable = val;
+
+	return count;
+}
+LUSTRE_RW_ATTR(qos_wrr_enable);
 
 static int qos_exclude_seq_show_internal(struct seq_file *m, void *v,
 						bool is_prefix)
@@ -523,6 +552,7 @@ static struct attribute *lmv_attrs[] = {
 	&lustre_attr_qos_prio_free.attr,
 	&lustre_attr_qos_rr_index.attr,
 	&lustre_attr_qos_threshold_rr.attr,
+	&lustre_attr_qos_wrr_enable.attr,
 	NULL,
 };
 
