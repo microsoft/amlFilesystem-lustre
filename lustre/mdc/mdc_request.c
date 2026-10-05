@@ -1079,9 +1079,14 @@ restart_bulk:
 	}
 
 	/* NB req now owns desc and will free it when it gets freed */
-	for (i = 0; i < nfolios; i++)
-		desc->bd_frag_ops->add_kiov_frag(desc,
+	for (i = 0; i < nfolios; i++) {
+		rc = desc->bd_frag_ops->add_kiov_frag(desc,
 			folio_page(folios[i], 0), 0, PAGE_SIZE);
+		if (rc) {
+			ptlrpc_req_put(req);
+			RETURN(rc);
+		}
+	}
 
 	mdc_readdir_pack(&req->rq_pill, offset, PAGE_SIZE * nfolios, fid);
 

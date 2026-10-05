@@ -16160,7 +16160,6 @@ test_101g() {
 		fi
 
 		test_101g_brw_size_test 16 || error "16MB RPC test failed"
-		# should be able to set brw_size=12, but no rpc_stats for that
 		test_101g_brw_size_test 8 || error "8MB RPC test failed"
 	fi
 

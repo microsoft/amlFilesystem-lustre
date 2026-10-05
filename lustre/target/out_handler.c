@@ -1066,8 +1066,10 @@ int tgt_update_bufs_get(struct ptlrpc_request *req,
 			GOTO(out, rc = -ENOMEM);
 
 		tub->tub_lens[i] = oub[i].oub_size;
-		desc->bd_frag_ops->add_iov_frag(desc, tub->tub_bufs[i],
-						tub->tub_lens[i]);
+		rc = desc->bd_frag_ops->add_iov_frag(desc, tub->tub_bufs[i],
+						     tub->tub_lens[i]);
+		if (rc)
+			GOTO(out, rc);
 	}
 
 	req->rq_bulk_write = 1;

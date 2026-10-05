@@ -1872,9 +1872,13 @@ static int osp_it_fetch(const struct lu_env *env, struct osp_it *it)
 	if (desc == NULL)
 		GOTO(out, rc = -ENOMEM);
 
-	for (i = 0; i < npages; i++)
-		desc->bd_frag_ops->add_kiov_frag(desc, folio_page(folios[i], 0),
-						 0, PAGE_SIZE);
+	for (i = 0; i < npages; i++) {
+		rc = desc->bd_frag_ops->add_kiov_frag(desc,
+						      folio_page(folios[i], 0),
+						      0, PAGE_SIZE);
+		if (rc)
+			GOTO(out, rc);
+	}
 
 	ptlrpc_request_set_replen(req);
 	rc = ptlrpc_queue_wait(req);

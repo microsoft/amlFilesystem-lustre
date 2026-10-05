@@ -371,9 +371,13 @@ int qsd_fetch_index(const struct lu_env *env, struct obd_export *exp,
 		GOTO(out, rc = -ENOMEM);
 
 	/* req now owns desc and will free it when it gets freed */
-	for (i = 0; i < npages; i++)
-		desc->bd_frag_ops->add_kiov_frag(desc, folio_page(folios[i], 0),
-						 0, PAGE_SIZE);
+	for (i = 0; i < npages; i++) {
+		rc = desc->bd_frag_ops->add_kiov_frag(desc,
+						      folio_page(folios[i], 0),
+						      0, PAGE_SIZE);
+		if (rc)
+			GOTO(out, rc);
+	}
 
 	/* pack index information in request */
 	req_ii = req_capsule_client_get(&req->rq_pill, &RMF_IDX_INFO);

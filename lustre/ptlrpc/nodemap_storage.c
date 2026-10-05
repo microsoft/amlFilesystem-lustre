@@ -3048,9 +3048,13 @@ int nodemap_get_config_req(struct obd_device *mgs_obd,
 		GOTO(out, rc = -ENOMEM);
 
 	for (i = 0; i < page_count && bytes > 0; i++) {
-		frag_ops->add_kiov_frag(desc,
+		rc = frag_ops->add_kiov_frag(desc,
 					folio_page(rdpg.rp_folios[i], 0), 0,
 					min_t(int, bytes, PAGE_SIZE));
+		if (rc) {
+			ptlrpc_free_bulk(desc);
+			GOTO(out, rc);
+		}
 		bytes -= PAGE_SIZE;
 	}
 

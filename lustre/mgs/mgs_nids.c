@@ -950,9 +950,13 @@ int mgs_get_ir_logs(struct ptlrpc_request *req)
 		GOTO(out, rc = -ENOMEM);
 
 	for (i = 0; i < page_count && bytes > 0; i++) {
-		desc->bd_frag_ops->add_kiov_frag(desc, folio_page(folios[i], 0),
-						 0,
+		rc = desc->bd_frag_ops->add_kiov_frag(desc,
+						 folio_page(folios[i], 0), 0,
 						 min_t(int, bytes, PAGE_SIZE));
+		if (rc) {
+			ptlrpc_free_bulk(desc);
+			GOTO(out, rc);
+		}
 		bytes -= PAGE_SIZE;
 	}
 

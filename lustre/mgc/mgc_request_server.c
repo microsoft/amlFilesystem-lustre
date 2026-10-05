@@ -270,8 +270,12 @@ static int mgc_target_register(struct obd_export *exp,
 			ptlrpc_req_put(req);
 			RETURN(-ENOMEM);
 		}
-		desc->bd_frag_ops->add_iov_frag(desc, mti->mti_nidlist,
-						nidlist_size);
+		rc = desc->bd_frag_ops->add_iov_frag(desc, mti->mti_nidlist,
+						     nidlist_size);
+		if (rc) {
+			ptlrpc_req_put(req);
+			RETURN(rc);
+		}
 	} else if (nidlist && large_nids) {
 		mtn->mtn_nids = mti->mti_nid_count;
 		memcpy(mtn->mtn_inline_list, mti->mti_nidlist, nidlist_size);
@@ -406,8 +410,12 @@ static int mgc_nid_notify(struct obd_export *exp,
 			ptlrpc_req_put(req);
 			RETURN(-ENOMEM);
 		}
-		desc->bd_frag_ops->add_iov_frag(desc, mti->mti_nidlist,
-						nidlist_size);
+		rc = desc->bd_frag_ops->add_iov_frag(desc, mti->mti_nidlist,
+						     nidlist_size);
+		if (rc) {
+			ptlrpc_req_put(req);
+			RETURN(rc);
+		}
 	} else {
 		memcpy(mtn->mtn_inline_list, mti->mti_nidlist, nidlist_size);
 	}
@@ -558,9 +566,13 @@ again:
 	if (!desc)
 		GOTO(out, rc = -ENOMEM);
 
-	for (i = 0; i < nrpages; i++)
-		desc->bd_frag_ops->add_kiov_frag(desc, folio_page(folios[i], 0),
-						 0, PAGE_SIZE);
+	for (i = 0; i < nrpages; i++) {
+		rc = desc->bd_frag_ops->add_kiov_frag(desc,
+						      folio_page(folios[i], 0),
+						      0, PAGE_SIZE);
+		if (rc)
+			GOTO(out, rc);
+	}
 
 	ptlrpc_request_set_replen(req);
 	rc = ptlrpc_queue_wait(req);

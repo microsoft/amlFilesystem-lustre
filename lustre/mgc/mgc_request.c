@@ -1712,9 +1712,13 @@ again:
 	if (desc == NULL)
 		GOTO(out, rc = -ENOMEM);
 
-	for (i = 0; i < nrpages; i++)
-		desc->bd_frag_ops->add_kiov_frag(desc, folio_page(folios[i], 0),
-						 0, PAGE_SIZE);
+	for (i = 0; i < nrpages; i++) {
+		rc = desc->bd_frag_ops->add_kiov_frag(desc,
+						      folio_page(folios[i], 0),
+						      0, PAGE_SIZE);
+		if (rc)
+			GOTO(out, rc);
+	}
 
 	ptlrpc_request_set_replen(req);
 	rc = ptlrpc_queue_wait(req);

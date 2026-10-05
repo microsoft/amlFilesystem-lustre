@@ -416,8 +416,10 @@ int osp_prep_update_req(const struct lu_env *env, struct obd_import *imp,
 
 	/* NB req now owns desc and will free it when it gets freed */
 	list_for_each_entry(ours, &our->our_req_list, ours_list) {
-		desc->bd_frag_ops->add_iov_frag(desc, ours->ours_req,
-						ours->ours_req_size);
+		rc = desc->bd_frag_ops->add_iov_frag(desc, ours->ours_req,
+						     ours->ours_req_size);
+		if (rc < 0)
+			GOTO(out_req, rc);
 		total += ours->ours_req_size;
 	}
 	CDEBUG(D_OTHER, "total %d in %u\n", total, our->our_update_nr);

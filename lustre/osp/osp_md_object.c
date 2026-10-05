@@ -1333,7 +1333,9 @@ static ssize_t osp_md_read(const struct lu_env *env, struct dt_object *dt,
 	if (desc == NULL)
 		GOTO(out, rc = -ENOMEM);
 
-	desc->bd_frag_ops->add_iov_frag(desc, ptr, rbuf->lb_len);
+	rc = desc->bd_frag_ops->add_iov_frag(desc, ptr, rbuf->lb_len);
+	if (rc < 0)
+		GOTO(out, rc);
 
 	osp_set_req_replay(osp, req);
 	req->rq_bulk_read = 1;

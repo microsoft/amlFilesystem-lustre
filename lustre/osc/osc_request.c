@@ -1860,8 +1860,8 @@ static inline void osc_release_bounce_pages(struct brw_ext **pga, u32 brw_count,
 #endif /* HAVE_LUSTRE_CRYPTO */
 }
 
-static inline void osc_desc_add_brw(struct ptlrpc_bulk_desc *desc,
-				    struct brw_ext *pg)
+static inline int osc_desc_add_brw(struct ptlrpc_bulk_desc *desc,
+				   struct brw_ext *pg)
 {
 	const struct ptlrpc_bulk_frag_ops *ops = desc->bd_frag_ops;
 	int off = brw_offset(pg);
@@ -1870,14 +1870,18 @@ static inline void osc_desc_add_brw(struct ptlrpc_bulk_desc *desc,
 
 	for (n = 0; n < brw_npgs(pg); n++) {
 		int len = min_t(int, count, PAGE_SIZE - off);
+		int rc;
 
 		/* when brw_npgs(pg) > 1 bp_folio could be a large folio
 		 * or bp_bounce could be an array of 0 order folio
 		 */
-		ops->add_kiov_frag(desc, brw_folio_page(pg, n), off, len);
+		rc = ops->add_kiov_frag(desc, brw_folio_page(pg, n), off, len);
+		if (rc)
+			return rc;
 		count -= len;
 		off = 0;
 	}
+	return 0;
 }
 
 static inline int osc_brw_encrypt(const struct inode *inode, bool directio,
@@ -2361,7 +2365,9 @@ no_bulk:
 				at += len;
 			}
 		} else if (short_io_size == 0) {
-			osc_desc_add_brw(desc, pg);
+			rc = osc_desc_add_brw(desc, pg);
+			if (rc)
+				GOTO(out, rc);
 		}
 		requested_nob += brw_bytes(pg);
 

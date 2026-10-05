@@ -421,8 +421,10 @@ static int mgs_target_reg(struct tgt_session_info *tsi)
 		if (!desc)
 			GOTO(out_mti_free, rc = err_serious(-ENOMEM));
 
-		desc->bd_frag_ops->add_iov_frag(desc, mti->mti_nidlist,
-						nidlist_size);
+		rc = desc->bd_frag_ops->add_iov_frag(desc, mti->mti_nidlist,
+						     nidlist_size);
+		if (rc)
+			GOTO(out_free, rc = err_serious(rc));
 		tsi->tsi_pill->rc_req->rq_bulk_write = 1;
 		rc = sptlrpc_svc_prep_bulk(tsi->tsi_pill->rc_req, desc);
 		if (rc != 0)

@@ -223,6 +223,7 @@ int mdt_batch(struct tgt_session_info *tsi)
 			  buh->buh_reply_size, -EPROTO);
 		RETURN(err_serious(-EPROTO));
 	}
+
 	/* The reply can never exceed BUT_MAXREPSIZE, which
 	 * req_capsule_server_grow() enforces as each sub reply is packed, so
 	 * clamp an over-large size rather than reject an honest large batch.

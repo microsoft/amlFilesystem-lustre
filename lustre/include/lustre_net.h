@@ -1386,14 +1386,20 @@ struct ptlrpc_bulk_frag_ops {
 	 * Add a page \a page to the bulk descriptor \a desc
 	 * Data to transfer in the page starts at offset \a pageoffset and
 	 * amount of data to transfer from the page is \a len
+	 *
+	 * \retval 0		on success
+	 * \retval -EOVERFLOW	the fragment does not fit the descriptor
 	 */
-	void (*add_kiov_frag)(struct ptlrpc_bulk_desc *desc,
-			      struct page *page, int pageoffset, int len);
+	int (*add_kiov_frag)(struct ptlrpc_bulk_desc *desc,
+			     struct page *page, int pageoffset, int len);
 
 	/*
 	 * Add a \a fragment to the bulk descriptor \a desc.
 	 * Data to transfer in the fragment is pointed to by \a frag
 	 * The size of the fragment is \a len
+	 *
+	 * \retval 0		on success
+	 * \retval -EOVERFLOW	the fragment does not fit the descriptor
 	 */
 	int (*add_iov_frag)(struct ptlrpc_bulk_desc *desc, void *frag, int len);
 
@@ -2121,9 +2127,9 @@ struct ptlrpc_bulk_desc *ptlrpc_prep_bulk_imp(struct ptlrpc_request *req,
 				       unsigned int portal,
 				       const struct ptlrpc_bulk_frag_ops *ops);
 
-void __ptlrpc_prep_bulk_page(struct ptlrpc_bulk_desc *desc,
-			     struct page *page, int pageoffset, int len,
-			     int pin);
+int __ptlrpc_prep_bulk_page(struct ptlrpc_bulk_desc *desc,
+			    struct page *page, int pageoffset, int len,
+			    int pin);
 
 void ptlrpc_free_bulk(struct ptlrpc_bulk_desc *bulk);
 

@@ -28,18 +28,18 @@
 
 #include "ptlrpc_internal.h"
 
-static void ptlrpc_prep_bulk_page_pin(struct ptlrpc_bulk_desc *desc,
-				      struct page *page, int pageoffset,
-				      int len)
+static int ptlrpc_prep_bulk_page_pin(struct ptlrpc_bulk_desc *desc,
+				     struct page *page, int pageoffset,
+				     int len)
 {
-	__ptlrpc_prep_bulk_page(desc, page, pageoffset, len, 1);
+	return __ptlrpc_prep_bulk_page(desc, page, pageoffset, len, 1);
 }
 
-static void ptlrpc_prep_bulk_page_nopin(struct ptlrpc_bulk_desc *desc,
-					struct page *page, int pageoffset,
-					int len)
+static int ptlrpc_prep_bulk_page_nopin(struct ptlrpc_bulk_desc *desc,
+				       struct page *page, int pageoffset,
+				       int len)
 {
-	__ptlrpc_prep_bulk_page(desc, page, pageoffset, len, 0);
+	return __ptlrpc_prep_bulk_page(desc, page, pageoffset, len, 0);
 }
 
 static void ptlrpc_release_bulk_page_pin(struct ptlrpc_bulk_desc *desc)
@@ -50,6 +50,14 @@ static void ptlrpc_release_bulk_page_pin(struct ptlrpc_bulk_desc *desc)
 		put_page(desc->bd_vec[i].bv_page);
 }
 
+/**
+ * ptlrpc_prep_bulk_frag_pages() - Add a buffer to a bulk descriptor
+ * @desc: bulk descriptor
+ * @frag: buffer to add
+ * @len: buffer length
+ *
+ * Return: 0 on success or a negative errno on failure.
+ */
 static int ptlrpc_prep_bulk_frag_pages(struct ptlrpc_bulk_desc *desc,
 				       void *frag, int len)
 {
@@ -60,18 +68,21 @@ static int ptlrpc_prep_bulk_frag_pages(struct ptlrpc_bulk_desc *desc,
 		int page_len = min_t(unsigned int, PAGE_SIZE - offset,
 				     len);
 		struct page *p;
+		int rc;
 
 		if (!is_vmalloc_addr(frag))
 			p = virt_to_page((unsigned long)frag);
 		else
 			p = vmalloc_to_page(frag);
-		ptlrpc_prep_bulk_page_nopin(desc, p, offset, page_len);
+		rc = ptlrpc_prep_bulk_page_nopin(desc, p, offset, page_len);
+		if (rc)
+			RETURN(rc);
 		offset = 0;
 		len -= page_len;
 		frag += page_len;
 	}
 
-	RETURN(desc->bd_nob);
+	RETURN(0);
 }
 
 const struct ptlrpc_bulk_frag_ops ptlrpc_bulk_kiov_pin_ops = {
@@ -162,10 +173,16 @@ struct ptlrpc_bulk_desc *ptlrpc_new_bulk(unsigned int nfrags,
 
 	LASSERT(ops->add_kiov_frag != NULL);
 
-	if (max_brw > PTLRPC_BULK_OPS_COUNT)
+	if (max_brw == 0 || max_brw > PTLRPC_BULK_OPS_COUNT)
 		RETURN(NULL);
 
-	if (nfrags > LNET_MAX_IOV * max_brw)
+	/*
+	 * A descriptor can never hold more than PTLRPC_BULK_OPS_LIMIT MDs of
+	 * LNET_MAX_IOV fragments each, so anything above that is unusable and
+	 * only sizes the bd_vec allocation. nfrags is client supplied on the
+	 * server side, so this has to be rejected rather than clamped.
+	 */
+	if (nfrags > LNET_MAX_IOV * PTLRPC_BULK_OPS_LIMIT)
 		RETURN(NULL);
 
 	/*
@@ -196,7 +213,6 @@ struct ptlrpc_bulk_desc *ptlrpc_new_bulk(unsigned int nfrags,
 	desc->bd_iop_len = 0;
 	desc->bd_md_offset = 0;
 	desc->bd_frag_ops = ops;
-	LASSERT(max_brw > 0);
 	desc->bd_md_max_brw = min(max_brw, PTLRPC_BULK_OPS_COUNT);
 	/*
 	 * PTLRPC_BULK_OPS_COUNT is the compile-time transfer limit for this
@@ -259,11 +275,19 @@ EXPORT_SYMBOL(ptlrpc_prep_bulk_imp);
 #define IOP_MASK	(~(PTLRPC_BULK_INTEROP_PAGE_SIZE - 1))
 #define IOP_LEN(len)	((len + PTLRPC_BULK_INTEROP_PAGE_SIZE - 1) & IOP_MASK)
 
-static void __ptlrpc_add_bulk_chunk(struct ptlrpc_bulk_desc *desc,
-			     struct page *page, int pageoffset, int len,
-			     int pin)
+static int __ptlrpc_add_bulk_chunk(struct ptlrpc_bulk_desc *desc,
+				   struct page *page, int pageoffset, int len,
+				   int pin)
 {
 	struct bio_vec *kiov;
+
+	/*
+	 * Check before storing: bd_vec has room for bd_max_iov entries only,
+	 * and fragment splitting can produce more kiovs than the fragment
+	 * count the descriptor was created with.
+	 */
+	if (desc->bd_iov_count >= desc->bd_max_iov)
+		return -EOVERFLOW;
 
 	kiov = &desc->bd_vec[desc->bd_iov_count];
 
@@ -278,14 +302,26 @@ static void __ptlrpc_add_bulk_chunk(struct ptlrpc_bulk_desc *desc,
 	kiov->bv_len = len;
 
 	desc->bd_iov_count++;
-	LASSERT(desc->bd_iov_count <= desc->bd_max_iov);
+
+	return 0;
 }
 
-/* add one page to desc->bd_vec bio_vec array and advance */
-void __ptlrpc_prep_bulk_page(struct ptlrpc_bulk_desc *desc,
-			     struct page *page, int pageoffset, int len,
-			     int pin)
+/*
+ * add one page to desc->bd_vec bio_vec array and advance
+ *
+ * On failure the descriptor keeps everything added so far and stays safe to
+ * free, but the caller must fail the RPC.
+ *
+ * \retval 0		on success
+ * \retval -EOVERFLOW	bd_vec is full, or the page would need more MDs
+ *			than PTLRPC_BULK_OPS_LIMIT
+ */
+int __ptlrpc_prep_bulk_page(struct ptlrpc_bulk_desc *desc,
+			    struct page *page, int pageoffset, int len,
+			    int pin)
 {
+	int rc;
+
 	LASSERT(page != NULL);
 	LASSERT(pageoffset >= 0);
 	LASSERT(len > 0);
@@ -308,6 +344,12 @@ restart:
 	 */
 	if (desc->bd_md_count == 0 ||
 	    (desc->bd_iop_len + PTLRPC_BULK_INTEROP_PAGE_SIZE) > LNET_MTU) {
+		/* check before storing, bd_mds_off has PTLRPC_BULK_OPS_LIMIT
+		 * entries and the bulk cannot be sent with more MDs than that
+		 */
+		if (desc->bd_md_count >= PTLRPC_BULK_OPS_LIMIT)
+			return -EOVERFLOW;
+
 		desc->bd_mds_off[desc->bd_md_count] = desc->bd_iov_count;
 		desc->bd_md_count++;
 		/* Interop: a pre-2.17 peer charges MD0 for the unused head of
@@ -327,14 +369,17 @@ restart:
 		unsigned int ch = LNET_MTU - desc->bd_iop_len;
 		unsigned int sz = ch & ~(PTLRPC_BULK_INTEROP_PAGE_SIZE - 1);
 
-		__ptlrpc_add_bulk_chunk(desc, page, pageoffset, sz, pin);
+		rc = __ptlrpc_add_bulk_chunk(desc, page, pageoffset, sz, pin);
+		if (rc)
+			return rc;
 
 		/* create a new, different kiov chunk mapped to the same page */
 		pageoffset += sz;
 		len -= sz;
 		goto restart;
 	}
-	__ptlrpc_add_bulk_chunk(desc, page, pageoffset, len, pin);
+
+	return __ptlrpc_add_bulk_chunk(desc, page, pageoffset, len, pin);
 }
 EXPORT_SYMBOL(__ptlrpc_prep_bulk_page);
 

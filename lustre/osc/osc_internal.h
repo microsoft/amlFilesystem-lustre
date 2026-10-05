@@ -16,6 +16,9 @@
 
 #define OAP_MAGIC 8675309
 
+#include <linux/log2.h>
+#include <linux/math64.h>
+
 #include <lustre_osc.h>
 
 extern atomic_t osc_pool_req_count;
@@ -213,9 +216,13 @@ static inline unsigned int osc_max_write_chunks(const struct client_obd *cli)
 	return PTLRPC_MAX_BRW_SIZE >> cli->cl_chunkbits;
 }
 
-static inline int osc_max_brw_imp(struct client_obd *cli)
+static inline unsigned int osc_max_brw_imp(struct client_obd *cli)
 {
-	return cli->cl_import->imp_connect_data.ocd_brw_size >> LNET_MTU_BITS;
+	unsigned int max_brw;
+
+	max_brw = READ_ONCE(cli->cl_import->imp_connect_data.ocd_brw_size);
+	max_brw = DIV_ROUND_UP_ULL(max_brw, LNET_MTU);
+	return max_brw ? roundup_pow_of_two(max_brw) : 0;
 }
 
 /* a cached folio is written whole, so it must fit in one RPC, and one that

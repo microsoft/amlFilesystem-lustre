@@ -1320,10 +1320,15 @@ int tgt_send_buffer(struct tgt_session_info *tsi, struct lu_rdbuf *rdbuf)
 	if (desc == NULL)
 		RETURN(-ENOMEM);
 
-	for (i = 0; i < rdbuf->rb_nbufs; i++)
-		desc->bd_frag_ops->add_iov_frag(desc,
+	for (i = 0; i < rdbuf->rb_nbufs; i++) {
+		rc = desc->bd_frag_ops->add_iov_frag(desc,
 					rdbuf->rb_bufs[i].lb_buf,
 					rdbuf->rb_bufs[i].lb_len);
+		if (rc < 0) {
+			ptlrpc_free_bulk(desc);
+			RETURN(rc);
+		}
+	}
 
 	rc = target_bulk_io(exp, desc);
 	ptlrpc_free_bulk(desc);
@@ -1353,9 +1358,13 @@ int tgt_sendpage(struct tgt_session_info *tsi, struct lu_rdpg *rdpg, int nob)
 	for (i = 0, tmpcount = nob; i < rdpg->rp_npages && tmpcount > 0;
 	     i++, tmpcount -= tmpsize) {
 		tmpsize = min_t(int, tmpcount, PAGE_SIZE);
-		desc->bd_frag_ops->add_kiov_frag(desc,
+		rc = desc->bd_frag_ops->add_kiov_frag(desc,
 					 folio_page(rdpg->rp_folios[i], 0), 0,
 						 tmpsize);
+		if (rc) {
+			ptlrpc_free_bulk(desc);
+			RETURN(rc);
+		}
 	}
 
 	LASSERT(desc->bd_nob == nob);
@@ -2631,10 +2640,12 @@ int tgt_brw_read(struct tgt_session_info *tsi)
 			       "lnb %d, at offset %llu, hole %d\n", i,
 			       local_nb[i].lnb_file_offset,
 			       local_nb[i].lnb_hole);
-			desc->bd_frag_ops->add_kiov_frag
+			rc = desc->bd_frag_ops->add_kiov_frag
 			  (desc, lnb_folio_page(&local_nb[i]),
 			   local_nb[i].lnb_page_offset & ~PAGE_MASK,
 			   page_rc);
+			if (rc)
+				GOTO(out_commitrw, rc);
 		}
 
 		if (page_rc != local_nb[i].lnb_len) { /* short read */
@@ -3069,11 +3080,14 @@ static int __tgt_brw_write(struct tgt_session_info *tsi)
 		/* pre-2.17 clients may need MD0 shrunk, see bd_md_offset */
 		desc->bd_md_offset = ioobj_page_interop_offset(ioo);
 		/* NB Having prepped, we must commit... */
-		for (i = 0; i < npages; i++)
-			desc->bd_frag_ops->add_kiov_frag(desc,
+		for (i = 0; i < npages; i++) {
+			rc = desc->bd_frag_ops->add_kiov_frag(desc,
 					lnb_folio_page(&local_nb[i]),
 					local_nb[i].lnb_page_offset & ~PAGE_MASK,
 					local_nb[i].lnb_len);
+			if (rc)
+				GOTO(skip_transfer, rc);
+		}
 
 		rc = sptlrpc_svc_prep_bulk(req, desc);
 		if (rc != 0)

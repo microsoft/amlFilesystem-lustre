@@ -220,12 +220,13 @@ static int batch_prep_update_req(struct batch_update_head *head,
 		GOTO(out_req, rc = -ENOMEM);
 
 	list_for_each_entry(buf, &head->buh_buf_list, bub_item) {
-		desc->bd_frag_ops->add_iov_frag(desc, buf->bub_req,
-						buf->bub_size);
+		rc = desc->bd_frag_ops->add_iov_frag(desc, buf->bub_req,
+						     buf->bub_size);
+		if (rc < 0)
+			GOTO(out_req, rc);
 		total += buf->bub_size;
 	}
 	CDEBUG(D_OTHER, "Total %d in %u\n", total, head->buh_update_count);
-
 	req_capsule_set_size(&req->rq_pill, &RMF_BUT_REPLY,
 			     RCL_SERVER, repsize);
 
