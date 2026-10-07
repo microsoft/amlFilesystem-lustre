@@ -8386,6 +8386,42 @@ test_116() {
 }
 run_test 116 "DNE: Set default LMV layout from a remote client"
 
+test_119() {
+	local pid
+	local i
+
+	test_mkdir $DIR/$tdir
+	mkdir $DIR/$tdir/foo $DIR/$tdir/foo/bar $DIR/$tdir/foo/baz ||
+		error "(0) mkdir failed"
+
+	# the cwd keeps foo/bar and foo hashed in $DIR after their locks go
+	cd $DIR/$tdir/foo/bar || error "(1) cd foo/bar failed"
+	mv $DIR2/$tdir/foo/bar $DIR2/$tdir || error "(2) mv foo/bar failed"
+	mv $DIR2/$tdir/foo $DIR2/$tdir/bar || error "(3) mv foo failed"
+
+	# ".." is not revalidated, so ../baz is reached through the stale foo
+	# dentry, while looking up foo under bar finds the same directory
+	stack_trap "rm -f $TMP/$tfile.log"
+	mrename ../baz foo > $TMP/$tfile.log 2>&1 &
+	pid=$!
+	# a hung rename holds bar's i_rwsem, so nothing may run in bar
+	cd - > /dev/null
+	for ((i = 0; i < 30; i++)); do
+		kill -0 $pid 2> /dev/null || break
+		sleep 1
+	done
+	kill -0 $pid 2> /dev/null &&
+		error "(4) rename hung, foo has two dentries in $DIR"
+	wait $pid && error "(5) rename of foo/baz onto foo succeeded"
+	cat $TMP/$tfile.log
+
+	cancel_lru_locks mdc
+	[[ -d $DIR/$tdir/bar/foo/baz ]] || error "(6) no bar/foo/baz in $DIR"
+	[[ ! -e $DIR/$tdir/foo ]] || error "(7) stale foo found in $DIR"
+	mv $DIR/$tdir/bar/foo $DIR/$tdir || error "(8) mv bar/foo failed"
+}
+run_test 119 "rename through a stale directory dentry does not hang"
+
 test_121() {
 	rm -f $DIR/$tfile
 	$LFS setstripe -E 64K -E 128K -E -1 $DIR/$tfile ||
