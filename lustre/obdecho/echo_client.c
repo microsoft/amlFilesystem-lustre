@@ -2384,25 +2384,6 @@ echo_client_iocontrol(unsigned int cmd, struct obd_export *exp, int len,
 		}
 		GOTO(out, rc);
 
-	case OBD_IOC_GETATTR:
-		rc = echo_get_object(&eco, ed, oa);
-		if (rc == 0) {
-			rc = obd_getattr(env, ec->ec_exp, oa);
-			echo_put_object(eco);
-		}
-		GOTO(out, rc);
-
-	case OBD_IOC_SETATTR:
-		if (!capable(CAP_SYS_ADMIN))
-			GOTO(out, rc = -EPERM);
-
-		rc = echo_get_object(&eco, ed, oa);
-		if (rc == 0) {
-			rc = obd_setattr(env, ec->ec_exp, oa);
-			echo_put_object(eco);
-		}
-		GOTO(out, rc);
-
 	case OBD_IOC_BRW_WRITE:
 		if (!capable(CAP_SYS_ADMIN))
 			GOTO(out, rc = -EPERM);

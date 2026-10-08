@@ -4575,15 +4575,6 @@ static int osc_iocontrol(unsigned int cmd, struct obd_export *exp, int len,
 	case OBD_IOC_FID2PATH:
 		rc = osc_ioc_fid2path(exp, karg);
 		break;
-	case OBD_IOC_GETATTR:
-		if (unlikely(karg == NULL)) {
-			OBD_IOC_ERROR(obd->obd_name, cmd, "karg=NULL",
-				      rc = -EINVAL);
-			break;
-		}
-		data = karg;
-		rc = obd_getattr(NULL, exp, &data->ioc_obdo1);
-		break;
 #ifdef IOC_OSC_SET_ACTIVE
 	case_OBD_IOC_DEPRECATED_FT(IOC_OSC_SET_ACTIVE, obd->obd_name, 2, 17);
 #endif

@@ -130,8 +130,8 @@ static inline __u32 obd_ioctl_packlen(struct obd_ioctl_data *data)
 #define IOC_OSC_SET_ACTIVE	_IOWR('h', 21, void *) /* deprecated 2.16 */
 #endif
 
-#define OBD_IOC_SETATTR		_IOW('f', 107, OBD_IOC_DATA_TYPE)
-#define OBD_IOC_GETATTR		_IOWR('f', 108, OBD_IOC_DATA_TYPE)
+/* OBD_IOC_SETATTR ('f', 107) removed in 2.18 */
+/* OBD_IOC_GETATTR ('f', 108) removed in 2.18 */
 #define OBD_IOC_READ		_IOWR('f', 109, OBD_IOC_DATA_TYPE)
 #define OBD_IOC_WRITE		_IOWR('f', 110, OBD_IOC_DATA_TYPE)
 
