@@ -498,6 +498,28 @@ test_0() {
 }
 run_test 0 "Export empty config, import the config, compare"
 
+test_0a() {
+	local expected="$TMP/sanity-lnet-$testnum-expected.yaml"
+	local actual="$TMP/sanity-lnet-$testnum-actual.yaml"
+	local stdout="$TMP/sanity-lnet-$testnum-stdout.yaml"
+
+	reinit_dlc || return $?
+	do_lnetctl peer add --prim_nid 7.7.7.7@tcp ||
+		error "Failed to add peer"
+
+	$LNETCTL export --backup > "$expected" ||
+		error "Redirected export failed"
+	grep -q '^peer:' "$expected" ||
+		error "Redirected export missing peer section"
+
+	$LNETCTL export --backup "$actual" > "$stdout" ||
+		error "Named-file export failed"
+	[[ ! -s "$stdout" ]] ||
+		error "Named-file export wrote to stdout"
+	compare_yaml_files || error "Export destinations differ"
+}
+run_test 0a "Export peer configuration to the requested file"
+
 compare_peer_add() {
 	local prim_nid="${1:+--prim_nid $1}"
 	local nid="${2:+--nid $2}"

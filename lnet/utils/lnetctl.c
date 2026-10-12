@@ -3313,7 +3313,8 @@ old_api:
 	return rc;
 }
 
-static int yaml_lnet_peer_display(yaml_parser_t *reply, bool list_only)
+static int yaml_lnet_peer_display(yaml_parser_t *reply, bool list_only,
+				  FILE *fp)
 {
 	yaml_emitter_t debug;
 	int rc;
@@ -3323,7 +3324,7 @@ static int yaml_lnet_peer_display(yaml_parser_t *reply, bool list_only)
 		goto out_err;
 
 	yaml_emitter_set_indent(&debug, 6);
-	yaml_emitter_set_output_file(&debug, stdout);
+	yaml_emitter_set_output_file(&debug, fp);
 
 	if (list_only) {
 		bool done = false;
@@ -3786,7 +3787,7 @@ emitter_error:
 		yaml_emitter_log_error(&output, stderr);
 		rc = -EINVAL;
 	} else {
-		rc = yaml_lnet_peer_display(&reply, list_only);
+		rc = yaml_lnet_peer_display(&reply, list_only, fp);
 		if (rc == 0) {
 			msg = yaml_parser_get_reader_error(&reply);
 			/* If we didn't find any peers just be silent */
