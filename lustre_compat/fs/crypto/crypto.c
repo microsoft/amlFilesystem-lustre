@@ -25,7 +25,6 @@
  */
 
 #include <linux/pagemap.h>
-#include <linux/mempool.h>
 #include <linux/module.h>
 #include <linux/scatterlist.h>
 #include <linux/ratelimit.h>
@@ -41,67 +40,13 @@
 MODULE_IMPORT_NS(CRYPTO_INTERNAL);
 #endif
 
-static unsigned int num_prealloc_crypto_pages = 32;
-
-module_param(num_prealloc_crypto_pages, uint, 0444);
-MODULE_PARM_DESC(num_prealloc_crypto_pages,
-		"Number of crypto pages to preallocate");
-
 static char *client_encryption_engine = "aes-ni";
 module_param(client_encryption_engine, charp, 0444);
 MODULE_PARM_DESC(client_encryption_engine, "Client encryption engine");
 
 enum llcrypt_crypto_engine_type llcrypt_crypto_engine = LLCRYPT_ENGINE_AES_NI;
 
-static mempool_t *llcrypt_bounce_pool = NULL;
-
-static DEFINE_MUTEX(llcrypt_init_mutex);
-
 struct kmem_cache *llcrypt_info_cachep;
-
-/*
- * A simple mempool-backed page allocator that allocates folios
- * of the order specified by pool_data.
- */
-static void *llpool_alloc_folios(gfp_t gfp_mask, void *pool_data)
-{
-	struct folio *folio = folio_alloc(gfp_mask, (long)pool_data);
-
-	if (IS_ERR_OR_NULL(folio))
-		return NULL;
-	return folio;
-}
-
-static void llpool_free_folios(void *element, void *pool_data)
-{
-	folio_put(element);
-}
-
-static inline mempool_t *llmempool_create_folio_pool(int min_nr, long order)
-{
-	return mempool_create(min_nr, llpool_alloc_folios, llpool_free_folios,
-			      (void *)order);
-}
-
-struct folio *llcrypt_alloc_bounce(gfp_t gfp_flags)
-{
-	return mempool_alloc(llcrypt_bounce_pool, gfp_flags);
-}
-
-/**
- * llcrypt_free_bounce_folio() - free a ciphertext bounce folio
- *
- * Free a bounce folio that was allocated by llcrypt_alloc_bounce().
- */
-void llcrypt_free_bounce_folio(struct folio *bounce_folio)
-{
-	if (!bounce_folio)
-		return;
-	folio_change_private(bounce_folio, NULL);
-	folio_clear_private(bounce_folio);
-	mempool_free(bounce_folio, llcrypt_bounce_pool);
-}
-EXPORT_SYMBOL(llcrypt_free_bounce_folio);
 
 void llcrypt_generate_iv(union llcrypt_iv *iv, u64 lblk_num,
 			 const struct llcrypt_info *ci)
@@ -340,43 +285,6 @@ const struct dentry_operations llcrypt_d_ops = {
 	.d_revalidate = llcrypt_d_revalidate,
 };
 
-static void llcrypt_destroy(void)
-{
-	mempool_destroy(llcrypt_bounce_pool);
-	llcrypt_bounce_pool = NULL;
-}
-
-/**
- * llcrypt_initialize() - allocate major buffers for fs encryption.
- * @cop_flags:  llcrypt operations flags
- *
- * We only call this when we start accessing encrypted files, since it
- * results in memory getting allocated that wouldn't otherwise be used.
- *
- * Return: Zero on success, non-zero otherwise.
- */
-int llcrypt_initialize(unsigned int cop_flags)
-{
-	int res = 0;
-
-	/* No need to allocate a bounce page pool if this FS won't use it. */
-	if (cop_flags & LL_CFLG_OWN_PAGES)
-		return 0;
-
-	mutex_lock(&llcrypt_init_mutex);
-	if (llcrypt_bounce_pool)
-		goto already_initialized;
-
-	llcrypt_bounce_pool =
-		llmempool_create_folio_pool(num_prealloc_crypto_pages, 0);
-	if (!llcrypt_bounce_pool)
-		res = -ENOMEM;
-
-already_initialized:
-	mutex_unlock(&llcrypt_init_mutex);
-	return res;
-}
-
 void llcrypt_msg(const struct inode *inode, int mask,
 		 const char *fmt, ...)
 {
@@ -445,7 +353,6 @@ void llcrypt_exit(void)
 {
 	llcrypt_exit_keyring();
 
-	llcrypt_destroy();
 	/*
 	 * Make sure all delayed rcu free inodes are flushed before we
 	 * destroy cache.

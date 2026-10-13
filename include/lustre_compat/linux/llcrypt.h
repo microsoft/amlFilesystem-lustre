@@ -66,15 +66,9 @@ struct llcrypt_name {
 
 #ifdef CONFIG_LL_ENCRYPTION
 /*
- * llcrypt superblock flags
- */
-#define LL_CFLG_OWN_PAGES (1U << 1)
-
-/*
  * crypto operations for filesystems
  */
 struct llcrypt_operations {
-	unsigned int flags;
 	const char *key_prefix;
 	int (*get_context)(struct inode *, void *, size_t);
 	int (*set_context)(struct inode *, const void *, size_t, void *);
@@ -161,8 +155,6 @@ static inline struct folio *llcrypt_pagecache_page(struct folio *bounce_folio,
 		return (void *)folio_page(bounce_folio, pgno)->private;
 	return folio_get_private(bounce_folio);
 }
-
-extern void llcrypt_free_bounce_folio(struct folio *bounce_folio);
 
 /* policy.c */
 extern int llcrypt_ioctl_set_policy(struct file *, const void __user *);
@@ -325,10 +317,6 @@ static inline struct folio *llcrypt_pagecache_page(struct folio *folio, s32 pg)
 {
 	WARN_ON_ONCE(1);
 	return ERR_PTR(-EINVAL);
-}
-
-static inline void llcrypt_free_bounce_folio(struct folio *bounce_page)
-{
 }
 
 /* policy.c */
@@ -654,20 +642,6 @@ static inline int llcrypt_prepare_symlink(struct inode *dir,
 	if (disk_link->len > max_len)
 		return -ENAMETOOLONG;
 	return 0;
-}
-
-/* If *foliop is a bounce folio, free it and set *foliop to the cache folio */
-static inline void llcrypt_finalize_bounce_page(struct folio **foliop,
-						s32 *pgno)
-{
-	struct folio *folio = *foliop;
-	s32 no = *pgno > 0 ? *pgno : 0;
-
-	if (llcrypt_is_bounce_page(folio, no)) {
-		*foliop = llcrypt_pagecache_page(folio, no);
-		*pgno = -no;
-		llcrypt_free_bounce_folio(folio);
-	}
 }
 
 #endif	/* _LINUX_LLCRYPT_H */

@@ -483,10 +483,6 @@ int llcrypt_get_encryption_info(struct inode *inode)
 	if (!lsi)
 		return -ENOKEY;
 
-	res = llcrypt_initialize(lsi->lsi_cop->flags);
-	if (res)
-		return res;
-
 	res = lsi->lsi_cop->get_context(inode, &ctx, sizeof(ctx));
 	if (res < 0) {
 		if (!llcrypt_dummy_context_enabled(inode) ||

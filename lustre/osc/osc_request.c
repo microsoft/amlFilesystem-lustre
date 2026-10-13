@@ -1627,12 +1627,6 @@ static struct folio *osc_encrypt_pagecache_blocks(const struct inode *inode,
 	if (WARN_ON_ONCE(len <= 0 || !IS_ALIGNED(len | offs, blocksize)))
 		return ERR_PTR(-EINVAL);
 
-	/* Set PagePrivate2 for disambiguation in
-	 * osc_finalize_bounce_page().
-	 * It means cipher folio was not allocated by llcrypt.
-	 */
-	folio_set_private_2(dst);
-
 	for (i = offs; i < offs + len; i += blocksize, lblk_num++) {
 		err = llcrypt_encrypt_block(inode, src, srcpg, dst, dstpg,
 					    blocksize, i, lblk_num, gfp_flags);
@@ -1657,19 +1651,9 @@ static inline void osc_finalize_bounce_page(struct folio **foliop, s32 *pgno)
 	struct folio *folio = *foliop;
 
 	folio_clear_checked(folio);
-	/* PagePrivate2 was set in osc_encrypt_pagecache_blocks
-	 * to indicate the cipher folio was allocated by ourselves.
-	 * So we must not free it via llcrypt.
-	 */
-	if (unlikely(!folio || !folio_test_private_2(folio))) {
-		llcrypt_finalize_bounce_page(foliop, pgno);
-		return;
-	}
-
 	if (llcrypt_is_bounce_page(folio, *pgno)) {
 		*foliop = llcrypt_pagecache_page(folio, *pgno);
 		*pgno = 0 - *pgno;
-		folio_clear_private_2(folio);
 		(void)folio_change_private(folio, NULL);
 		folio_clear_private(folio);
 	}
@@ -1736,10 +1720,6 @@ static struct folio *osc_encrypt_pagecache_blocks(const struct inode *inode,
 		if (err)
 			return ERR_PTR(err);
 	}
-	/* Set PagePrivate2 to tell osc_brw_encrypt() that the cipher folio
-	 * is the one from the OSC pool.
-	 */
-	folio_set_private_2(dst);
 	folio_set_private(dst);
 	(void)folio_change_private(dst, src);
 	return dst;
@@ -1760,7 +1740,6 @@ static inline void osc_finalize_bounce_page(struct folio **foliop, s32 *pgno)
 	folio_clear_checked(folio);
 	*foliop = folio_get_private(folio);
 	*pgno = 0 - *pgno;
-	folio_clear_private_2(folio);
 	(void)folio_change_private(folio, NULL);
 	folio_clear_private(folio);
 }
@@ -1776,10 +1755,6 @@ static struct folio *osc_encrypt_pagecache_blocks(const struct inode *inode,
 						  gfp_t gfp_flags)
 {
 	return ERR_PTR(-EOPNOTSUPP);
-}
-
-static inline void osc_finalize_bounce_page(struct folio **foliop, s32 *pgno)
-{
 }
 #endif
 
@@ -1915,11 +1890,6 @@ static inline int osc_brw_encrypt(const struct inode *inode, bool directio,
 			rc = folio ? PTR_ERR(folio) : -ENOMEM;
 			break;
 		}
-		/* folio is dst_folio with private_2 flag or allocated by
-		 * llcrypt_* or fscrypt_*
-		 */
-		if (folio == dst_folio)
-			LASSERT(folio_test_private_2(folio));
 		if (brw_npgs(brwpg) > 1)
 			bounce[fpgno] = folio;
 		else
@@ -1934,16 +1904,8 @@ static inline int osc_brw_encrypt(const struct inode *inode, bool directio,
 			folio = bounce[pgno];
 
 			/* pool folios stay in @pa for the retry */
-			if (folio_test_private_2(folio)) {
-				folio_clear_private_2(folio);
-				(void)folio_change_private(folio, NULL);
-				folio_clear_private(folio);
-			} else {
-				s32 dummy = 0;
-
-				osc_finalize_bounce_page(&folio, &dummy);
-				bounce[pgno] = NULL;
-			}
+			(void)folio_change_private(folio, NULL);
+			folio_clear_private(folio);
 		}
 	} else {
 		/* Set checked flag on bounce folio(s) for disambiguation
