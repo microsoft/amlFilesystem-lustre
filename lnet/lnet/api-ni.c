@@ -10424,11 +10424,17 @@ static int lnet_fault_show_start(struct netlink_callback *cb)
 	rlist->lgfrl_opc = opc;
 	cb->args[0] = (long)rlist;
 
-	rc = -ENOENT;
+	rc = LNetNIInit(LNET_PID_ANY);
+	if (rc < 0) {
+		NL_SET_ERR_MSG(extack, "LNet stack down");
+		GOTO(report_error, rc);
+	}
+
 	if (opc == LNET_CTL_DROP_LIST)
 		rc = lnet_drop_rule_collect(rlist);
-	else if (opc == LNET_CTL_DELAY_LIST)
+	else
 		rc = lnet_delay_rule_collect(rlist);
+	LNetNIFini();
 report_error:
 	if (rc < 0)
 		lnet_fault_show_done(cb);
@@ -10771,6 +10777,17 @@ static int lnet_fault_cmd(struct sk_buff *skb, struct genl_info *info)
 		}
 	}
 
+	/* Keep LNet up with a reference. Do not hold ln_api_mutex here.
+	 * lnet_delay_rule_del() can send queued messages, and a send can
+	 * need ln_api_mutex.
+	 */
+	rc = LNetNIInit(LNET_PID_ANY);
+	if (rc < 0) {
+		GENL_SET_ERR_MSG(info, "LNet stack down");
+		GOTO(report_error, rc);
+	}
+	rc = 0;
+
 	if (info->nlhdr->nlmsg_flags & NLM_F_CREATE) {
 		if (opc == LNET_CTL_DROP_ADD)
 			rc = lnet_drop_rule_add(&fattr);
@@ -10792,6 +10809,7 @@ static int lnet_fault_cmd(struct sk_buff *skb, struct genl_info *info)
 		else
 			rc = 0;
 	}
+	LNetNIFini();
 report_error:
 	RETURN(rc);
 }

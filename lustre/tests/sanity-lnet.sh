@@ -9165,6 +9165,28 @@ test_630() {
 }
 run_test 630 "peer show -v 4 of many peers in many skbs (LU-20587)"
 
+test_637() {
+	local rule="-r 2 -s 1.1.1.1@tcp -d 1.1.1.2@tcp"
+	local cmd
+
+	cleanup_lnet || error "Failed to unload modules before test execution"
+	load_lnet || error "Failed to load modules"
+
+	# LNet is loaded but not configured. Each fault command must fail
+	# without touching the uninitialized rule lists.
+	for cmd in "drop add $rule" "drop del --all" "drop reset" \
+		   "drop show" "delay add -l 1 $rule" "delay del --all" \
+		   "delay reset" "delay show"; do
+		$LNETCTL fault $cmd &&
+			error "'lnetctl fault $cmd' succeeded without LNet"
+	done
+
+	# LNet must still configure and unload cleanly
+	$LNETCTL lnet configure || error "lnet configure failed"
+	$LNETCTL lnet unconfigure || error "lnet unconfigure failed"
+}
+run_test 637 "netlink fault commands fail before LNet is configured"
+
 complete_test $SECONDS
 cleanup_testsuite
 exit_status
