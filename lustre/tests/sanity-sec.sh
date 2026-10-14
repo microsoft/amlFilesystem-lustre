@@ -6189,6 +6189,90 @@ test_48d() {
 }
 run_test 48d "encrypted file: truncate into page read ahead"
 
+test_48e() {
+	local testfile=$DIR/$tdir/$tfile
+	local bigfile=$DIR/$tdir/$tfile.big
+	local mirrorfile=$DIR/$tdir/$tfile.mirror
+	local tmpfile=$TMP/$tfile
+	local pagesz=$(getconf PAGESIZE)
+	local pos=$((4 * 1024 * 1024 * 1024))
+	local sz=$((64 * 1024 + 1))
+	local inst
+
+	$LCTL get_param mdc.*.import | grep -q client_encryption ||
+		skip "client encryption not supported"
+
+	mount.lustre --help |& grep -q "test_dummy_encryption:" ||
+		skip "need dummy encryption support"
+
+	stack_trap "cleanup_for_enc_tests $tmpfile" EXIT
+	setup_for_enc_tests
+
+	$LFS setstripe -E 64K -c1 -E -1 -c1 $testfile ||
+		error "setstripe $testfile failed"
+
+	# extend to an unaligned size in the second component, not
+	# instantiated yet, so ll_io_zero_page() needs a layout change
+	$TRUNCATE $testfile $sz || error "truncate $testfile to $sz failed"
+	(( $(stat -c %s $testfile) == sz )) ||
+		error "size of $testfile is $(stat -c %s $testfile), not $sz"
+
+	# truncate in the middle of the page at 4 GiB, while the second mount
+	# holds a lock on it, so that the lock taken by ll_io_zero_page()
+	# through the first mount cannot be extended over it
+	if is_mounted $MOUNT2; then
+		umount_client $MOUNT2 || error "umount $MOUNT2 failed"
+		stack_trap "mount_client $MOUNT2 $MOUNT_OPTS" EXIT
+	fi
+	mount_client $MOUNT2 ${MOUNT_OPTS},test_dummy_encryption ||
+		error "mount $MOUNT2 with test_dummy_encryption failed"
+	stack_trap "umount_client $MOUNT2" EXIT
+	inst=$($LFS getname -i $MOUNT2) || error "getname $MOUNT2 failed"
+	wait_import_state "(FULL|IDLE)" \
+		osc.$FSNAME-OST0000-osc-$inst.ost_server_uuid
+
+	$LFS setstripe -c1 -i0 $bigfile || error "setstripe $bigfile failed"
+	dd if=/dev/urandom of=$tmpfile bs=$pagesz count=1 status=none
+	dd if=$tmpfile of=$bigfile bs=$pagesz seek=$((pos / pagesz)) \
+		conv=fsync status=none || error "write to $bigfile failed"
+	cancel_lru_locks osc
+	$LFS ladvise -a lockahead -m READ -s $pos -e $((pos + pagesz - 1)) \
+		$DIR2/$tdir/$(basename $bigfile) ||
+		error "lockahead on $DIR2/$tdir/$(basename $bigfile) failed"
+	sz=$((pos + 100))
+	$TRUNCATE $bigfile $sz || error "truncate $bigfile to $sz failed"
+	(( $(stat -c %s $bigfile) == sz )) ||
+		error "size of $bigfile is $(stat -c %s $bigfile) != $sz"
+	cancel_lru_locks osc
+	cmp -n 100 $tmpfile <(dd if=$bigfile bs=$pagesz \
+		skip=$((pos / pagesz)) status=none) ||
+		error "file $bigfile is corrupted after truncate to $sz"
+
+	if (( OSTCOUNT < 2 )); then
+		echo "mirrored file needs >= 2 OSTs, skip it"
+		return 0
+	fi
+
+	$LFS mirror create -N -i0 -N -i1 $mirrorfile ||
+		error "could not create mirror"
+	dd if=/dev/urandom of=$tmpfile bs=$pagesz count=4 status=none
+	cp $tmpfile $mirrorfile || error "could not write to $mirrorfile"
+	$LFS mirror resync $mirrorfile || error "could not resync mirror"
+
+	# file in sync, so ll_io_zero_page() needs a layout change to mark
+	# the other mirror stale before it writes the page
+	sz=$((2 * pagesz + 7))
+	$TRUNCATE $tmpfile $sz
+	$TRUNCATE $mirrorfile $sz ||
+		error "truncate $mirrorfile to $sz failed"
+	(( $(stat -c %s $mirrorfile) == sz )) ||
+		error "size of $mirrorfile is $(stat -c %s $mirrorfile) != $sz"
+	cancel_lru_locks osc ; cancel_lru_locks mdc
+	cmp -bl $tmpfile $mirrorfile ||
+		error "file $mirrorfile is corrupted after truncate to $sz"
+}
+run_test 48e "encrypted file: truncate needing a layout change"
+
 trace_cmd() {
 	local cmd="$@"
 

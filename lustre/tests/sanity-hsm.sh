@@ -3503,6 +3503,48 @@ test_58() {
 
 	echo "truncate to 0"
 	truncate_released_file /etc/passwd 0
+
+	$LCTL get_param mdc.*.import | grep -q client_encryption &&
+		mount.lustre --help |& grep -q "test_dummy_encryption:" || {
+		echo "no client encryption support, skip encrypted file"
+		return 0
+	}
+
+	# truncating an encrypted file to a size not page aligned restores
+	# it from ll_io_zero_page(), and it must be marked dirty after that
+	local pagesz=$(getconf PAGESIZE)
+	local f=$DIR/$tdir.enc/$tfile
+	local ref=$TMP/$tfile.ref
+	local fid
+
+	echo "truncate encrypted file down to $((2 * pagesz + 100))"
+	kill_copytools
+	wait_copytools || error "copytools failed to stop"
+	umount_client $MOUNT || error "umount $MOUNT failed"
+	stack_trap "umount_client $MOUNT; mount_client $MOUNT $MOUNT_OPTS" EXIT
+	mount_client $MOUNT ${MOUNT_OPTS},test_dummy_encryption ||
+		error "mount $MOUNT with test_dummy_encryption failed"
+	copytool setup -f client -m $MOUNT -h $(hsm_root)
+
+	mkdir_on_mdt0 $DIR/$tdir.enc || error "mkdir $DIR/$tdir.enc failed"
+	stack_trap "rm -rf $DIR/$tdir.enc $ref" EXIT
+	dd if=/dev/urandom of=$ref bs=$pagesz count=4 status=none
+	cp $ref $f || error "cp $ref $f failed"
+	fid=$(path2fid $f) || error "cannot get fid on $f"
+
+	$LFS hsm_archive --archive $HSM_ARCHIVE_NUMBER $f ||
+		error "could not archive file"
+	wait_request_state $fid ARCHIVE SUCCEED
+	$LFS hsm_release $f || error "could not release file"
+
+	$TRUNCATE $f $((2 * pagesz + 100)) || error "truncate $f failed"
+	check_hsm_flags $f "0x0000000b"
+	[[ "$(get_request_state $fid RESTORE)" == "SUCCEED" ]] ||
+		error "truncate of $f did not trigger restore"
+
+	$TRUNCATE $ref $((2 * pagesz + 100))
+	cancel_lru_locks osc
+	cmp $ref $f || error "file data wrong after truncate"
 }
 run_test 58 "Truncate a released file will trigger restore"
 

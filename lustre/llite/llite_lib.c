@@ -2589,6 +2589,7 @@ static int ll_md_setattr(struct dentry *dentry, struct md_op_data *op_data)
 /**
  * ll_io_zero_page() - Zero portion of page that is part of @inode.
  * @inode: inode in operation
+ * @file: file being truncated, or NULL
  * @index: page index
  * @offset: offset in page to start zero from
  * @len: len to zero
@@ -2606,8 +2607,8 @@ static int ll_md_setattr(struct dentry *dentry, struct md_op_data *op_data)
  * * %0 on success
  * * %negative errno on failure
  */
-static int ll_io_zero_page(struct inode *inode, pgoff_t index, pgoff_t offset,
-			   unsigned int len)
+static int ll_io_zero_page(struct inode *inode, struct file *file,
+			   pgoff_t index, pgoff_t offset, unsigned int len)
 {
 	struct ll_inode_info *lli = ll_i2info(inode);
 	struct cl_object *clob = lli->lli_clob;
@@ -2616,11 +2617,12 @@ static int ll_io_zero_page(struct inode *inode, pgoff_t index, pgoff_t offset,
 	struct cl_io *io = NULL;
 	struct cl_page *clpage = NULL;
 	struct folio *folio = NULL;
-	unsigned int from = index << PAGE_SHIFT;
+	loff_t from = (loff_t)index << PAGE_SHIFT;
 	struct cl_lock *lock = NULL;
 	struct cl_lock_descr *descr = NULL;
 	struct cl_2queue *queue = NULL;
 	struct cl_sync_io *anchor = NULL;
+	struct ll_ioc_io_scope ios = { 0 };
 	bool holdinglock = false;
 	bool page_locked = false;
 	int rc;
@@ -2631,11 +2633,31 @@ static int ll_io_zero_page(struct inode *inode, pgoff_t index, pgoff_t offset,
 	if (IS_ERR(env))
 		RETURN(PTR_ERR(env));
 
+	if (file)
+		ll_io_scope_snapshot(file, &ios);
+restart:
 	io = vvp_env_new_io(env);
 	io->ci_obj = clob;
+	if (file)
+		ll_io_scope_init(io, file, &ios);
 	rc = cl_io_rw_init(env, io, CIT_WRITE, from, PAGE_SIZE);
-	if (rc)
+	if (rc) {
+		/* rc > 0 means the layout must change before writing, e.g.
+		 * the page is in a component not instantiated yet, and
+		 * -ENODATA that the file must be restored from HSM.
+		 * cl_io_fini() sends the layout intent or the restore
+		 * request, and asks for restart.
+		 */
+		bool restore_needed = io->ci_restore_needed;
+
+		cl_io_fini(env, io);
+		if (restore_needed && !io->ci_restore_needed)
+			set_bit(LLIF_DATA_MODIFIED, &lli->lli_flags);
+		if (io->ci_need_restart)
+			goto restart;
+		rc = io->ci_result;
 		GOTO(putenv, rc);
+	}
 
 	lock = vvp_env_new_lock(env);
 	descr = &lock->cll_descr;
@@ -2980,6 +3002,8 @@ int ll_setattr_raw(struct dentry *dentry, struct iattr *attr,
 						attr->ia_size & (PAGE_SIZE - 1);
 
 					rc = ll_io_zero_page(inode,
+						    attr->ia_valid & ATTR_FILE ?
+						    attr->ia_file : NULL,
 						    attr->ia_size >> PAGE_SHIFT,
 						    offset, PAGE_SIZE - offset);
 					if (rc)
