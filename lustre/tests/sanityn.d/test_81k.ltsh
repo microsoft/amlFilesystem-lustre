@@ -1,0 +1,81 @@
+# ---
+# summary: rename into a subdirectory does not deadlock with rmdir and stat
+# jira: LU-20985
+# keywords: [mdt, ldlm, rename, pdo]
+# duration: 10
+# description: >
+#   Rename of p/x to p/c/y, where the FID of c is lower than the FID of
+#   p, locks c first.  An rmdir of p/c takes the PDO lock of p and waits
+#   for c.  A stat of p queues a PR lock on p behind the rmdir lock.  A
+#   rename that then waits for its CW lock on p while it holds c queues
+#   behind that PR lock, and the three MDT threads wait for each other
+#   forever.  The rename must not wait for p while it holds c.
+# requires:
+#   mds1_version: 2.17.62.63
+#   reason: rename does not wait for its second directory lock
+# modifies: [fail_loc]
+# observes: []
+# ...
+
+test_81k() {
+	local p=$DIR/$tdir/p
+
+	# create c before p, so FID(c) < FID(p), then move c under p
+	test_mkdir -i 0 -c 1 $DIR/$tdir || error "mkdir $tdir failed"
+	$LFS mkdir -i 0 -c 1 $DIR/$tdir/c || error "mkdir c failed"
+	$LFS mkdir -i 0 -c 1 $p || error "mkdir p failed"
+	mv $DIR/$tdir/c $p/ || error "mv c p/ failed"
+	# z keeps c non-empty, so the rmdir fails after taking its locks
+	touch $p/x $p/c/z || error "touch x z failed"
+	echo "p: $($LFS path2fid $p) c: $($LFS path2fid $p/c)"
+	# look up p and c on the second mount by a path walk, which caches
+	# LOOKUP locks only.  The rename UPDATE lock on c does not cancel
+	# them, so the rmdir needs no new lookup of c that would wait for
+	# the rename before the rmdir RPC is sent.
+	stat $DIR2/$tdir/p/c/z > /dev/null || error "stat z failed"
+
+	# the rename locks its first directory, then pauses for 5s
+	#define OBD_FAIL_MDS_RENAME	0x153
+	do_facet mds1 $LCTL set_param fail_loc=0x80000153
+	stack_trap "do_facet mds1 $LCTL set_param fail_loc=0"
+	mrename $p/x $p/c/y &
+	local rename_pid=$!
+	wait_update_facet mds1 "$LCTL get_param -n fail_loc" \
+		"$((0xc0000153))" 5 || error "rename did not reach fail_loc"
+
+	# rmdir locks p, then waits for c held by the rename
+	rmdir $DIR2/$tdir/p/c 2> /dev/null &
+	local rmdir_pid=$!
+
+	# stat queues a PR lock on p behind the rmdir PDO lock
+	sleep 1
+	stat $DIR2/$tdir/p > /dev/null &
+	local stat_pid=$!
+	# a stat granted before the rmdir locked p returns at once
+	sleep 1
+	kill -0 $stat_pid 2> /dev/null || error "stat p was not blocked"
+
+	# everything is done about 5s after the start when nothing deadlocks
+	local pids="$rename_pid $rmdir_pid $stat_pid"
+	local end=$((SECONDS + 60))
+	local alive=true
+	local pid
+
+	while $alive && ((SECONDS < end)); do
+		sleep 1
+		alive=false
+		for pid in $pids; do
+			kill -0 $pid 2> /dev/null && alive=true
+		done
+	done
+	# the MDT threads wait for local locks, nothing can break the cycle
+	if $alive; then
+		ps -o pid,stat,wchan:30,cmd -p ${pids// /,}
+		error "rename, rmdir and stat deadlocked"
+	fi
+
+	wait $rename_pid || error "rename x to c/y failed"
+	wait $stat_pid || error "stat p failed"
+	wait $rmdir_pid && error "rmdir of non-empty c succeeded"
+	[[ -e $p/c/y ]] || error "c/y missing after rename"
+}

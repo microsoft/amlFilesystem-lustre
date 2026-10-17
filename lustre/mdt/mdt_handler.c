@@ -4520,6 +4520,7 @@ static int mdt_remote_object_lock_try(struct mdt_thread_info *mti,
 				      bool cache)
 {
 	struct ldlm_enqueue_info *einfo = &mti->mti_remote_einfo;
+	struct ldlm_lock *lock;
 	int rc;
 
 	LASSERT(mdt_object_remote(obj));
@@ -4555,9 +4556,12 @@ static int mdt_remote_object_lock_try(struct mdt_thread_info *mti,
 	/* other components like LFSCK can use lockless access
 	 * and populate cache, so we better invalidate it
 	 */
-	if (policy->l_inodebits.bits &
+	lock = __ldlm_handle2lock(lh, 0);
+	LASSERT(lock);
+	if (lock->l_policy_data.l_inodebits.bits &
 	    (MDS_INODELOCK_UPDATE | MDS_INODELOCK_XATTR))
 		mo_invalidate(mti->mti_env, mdt_object_child(obj));
+	ldlm_lock_put(lock);
 
 	return 0;
 }
@@ -4569,7 +4573,7 @@ static int mdt_remote_object_lock_try(struct mdt_thread_info *mti,
  */
 int mdt_object_pdo_lock(struct mdt_thread_info *info, struct mdt_object *obj,
 			struct mdt_lock_handle *lh, const struct lu_name *name,
-			enum ldlm_mode mode, bool pdo_lock)
+			enum ldlm_mode mode, bool pdo_lock, bool try)
 {
 	struct ldlm_namespace *ns = info->mti_mdt->mdt_namespace;
 	union ldlm_policy_data *policy = &info->mti_policy;
@@ -4594,8 +4598,13 @@ int mdt_object_pdo_lock(struct mdt_thread_info *info, struct mdt_object *obj,
 	if (!S_ISDIR(lu_object_attr(&obj->mot_obj)))
 		return -ENOTDIR;
 
-	policy->l_inodebits.bits = MDS_INODELOCK_UPDATE;
-	policy->l_inodebits.try_bits = MDS_INODELOCK_NONE;
+	if (try) {
+		policy->l_inodebits.try_bits = MDS_INODELOCK_UPDATE;
+		policy->l_inodebits.bits = MDS_INODELOCK_NONE;
+	} else {
+		policy->l_inodebits.bits = MDS_INODELOCK_UPDATE;
+		policy->l_inodebits.try_bits = MDS_INODELOCK_NONE;
+	}
 	policy->l_inodebits.li_gid = 0;
 	policy->l_inodebits.li_initiator_id = mdt_node_id(info->mti_mdt);
 	fid_build_reg_res_name(mdt_object_fid(obj), res_id);
@@ -4624,6 +4633,13 @@ int mdt_object_pdo_lock(struct mdt_thread_info *info, struct mdt_object *obj,
 		res_id->name[LUSTRE_RES_ID_HSH_OFF] = lh->mlh_pdo_hash;
 	}
 
+	if (try) {
+		policy->l_inodebits.try_bits = MDS_INODELOCK_UPDATE;
+		policy->l_inodebits.bits = MDS_INODELOCK_NONE;
+	} else {
+		policy->l_inodebits.bits = MDS_INODELOCK_UPDATE;
+		policy->l_inodebits.try_bits = MDS_INODELOCK_NONE;
+	}
 	if (mdt_object_remote(obj))
 		rc = mdt_remote_object_lock_try(info, obj, &lh->mlh_rreg_lh,
 			lh->mlh_rreg_mode, policy, res_id, false);
@@ -4847,7 +4863,7 @@ int mdt_parent_lock(struct mdt_thread_info *info, struct mdt_object *obj,
 		rc = mdt_object_lock_internal(info, obj, mdt_object_fid(obj),
 					      lh, &ibits, 0, false);
 	} else {
-		rc = mdt_object_pdo_lock(info, obj, lh, lname, mode, true);
+		rc = mdt_object_pdo_lock(info, obj, lh, lname, mode, true, false);
 	}
 	RETURN(rc);
 }

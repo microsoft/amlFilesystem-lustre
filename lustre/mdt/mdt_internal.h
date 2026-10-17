@@ -184,6 +184,7 @@ enum mdt_rename_type {
 	RENAME_SAMEDIR_SIZE = 0,
 	RENAME_CROSSDIR_SRC_SIZE,
 	RENAME_CROSSDIR_TGT_SIZE,
+	RENAME_LOCK_RETRIES,
 	RENAME_LAST
 };
 
@@ -895,7 +896,7 @@ int mdt_object_lock_internal(struct mdt_thread_info *info,
 			     bool cache);
 int mdt_object_pdo_lock(struct mdt_thread_info *info, struct mdt_object *obj,
 			struct mdt_lock_handle *lh, const struct lu_name *name,
-			enum ldlm_mode mode, bool pdo_lock);
+			enum ldlm_mode mode, bool pdo_lock, bool try);
 int mdt_object_lookup_lock(struct mdt_thread_info *info,
 			   struct mdt_object *pobj, struct mdt_object *obj,
 			   struct mdt_lock_handle *lh, enum ldlm_mode mode);
@@ -1343,6 +1344,9 @@ static inline int mdt_fid_lock(const struct lu_env *env,
 				    ldlm_completion_ast,
 				    glimpse ? mdt_dom_glimpse_ast : NULL,
 				    NULL, 0, LVB_T_NONE, client_cookie, lh);
+	if (rc == ELDLM_LOCK_ABORTED && policy->l_inodebits.bits == 0 &&
+	    policy->l_inodebits.try_bits)
+		return -EWOULDBLOCK;
 	return rc == ELDLM_OK ? 0 : -EIO;
 }
 
@@ -1421,7 +1425,8 @@ void mdt_rename_counter_tally(struct mdt_thread_info *info,
 			      struct mdt_device *mdt,
 			      struct ptlrpc_request *req,
 			      struct mdt_object *src, struct mdt_object *tgt,
-			      enum mdt_stat_idx msi, bool remote, s64 count);
+			      enum mdt_stat_idx msi, bool remote, s64 count,
+			      int lock_retries);
 
 static inline struct obd_device *mdt2obd_dev(const struct mdt_device *mdt)
 {

@@ -1,0 +1,89 @@
+# ---
+# summary: rename from striped dir onto itself does not deadlock with setattr
+# keywords: [mdt, ldlm, rename, setattr, dne]
+# duration: 20
+# description: >
+#   A cross-directory rename of a subdirectory from a remote slave stripe
+#   of a striped directory onto that striped directory itself (when
+#   FID(old) > FID(new)) must check mdo_is_subdir(msrcdir, new_fid) before
+#   locking the target directory.  Otherwise the rename holds the slave
+#   stripe PDO lock and waits for the master lock while a concurrent
+#   setattr holds the master lock and waits for the slave stripe lock.
+# requires:
+#   mdtcount: 2
+# modifies: [fail_loc]
+# observes: []
+# ...
+
+test_81l() {
+	local mdts=$(mdts_nodes)
+	local rename_pid
+	local chmod_pid
+	local pids
+	local end
+	local alive=true
+	local pid
+
+	stack_trap "do_nodes $mdts \"$LCTL set_param fail_loc=0 fail_val=0\""
+
+	# Create $tdir on MDT1, striped dir 'a' with master on MDT1 and slave
+	# stripe on MDT0 (-H all_char puts name "a" (97 % 2 == 1) on stripe 1,
+	# MDT0), and subdir 'a/a' on MDT1 so FID(a/a) > FID(a).
+	test_mkdir -i 1 -c 1 $DIR1/$tdir || error "mkdir $tdir failed"
+	$LFS mkdir -i 1 -c 2 -H all_char $DIR1/$tdir/a ||
+		error "mkdir striped dir a failed"
+	$LFS mkdir -i 1 -c 1 $DIR1/$tdir/a/a ||
+		error "mkdir subdir a/a failed"
+	echo "a: $($LFS path2fid $DIR1/$tdir/a)" \
+		"a/a: $($LFS path2fid $DIR1/$tdir/a/a)"
+
+	# Park rename on MDT1 before locking parents (OBD_FAIL_MDS_RENAME3)
+	# so DIR2 can rename 'a' to 'b' while DIR1's RPC is already in flight
+	# with msrcdir = slave stripe of 'a' (MDT0) and tgt = $tdir/b (MDT1).
+	#define OBD_FAIL_MDS_RENAME3 0x155
+	do_facet mds2 $LCTL set_param fail_loc=0x80000155 ||
+		error "set fail_loc 0x155 failed"
+
+	mrename $DIR1/$tdir/a/a $DIR1/$tdir/b 2> /dev/null &
+	rename_pid=$!
+	wait_update_facet mds2 "$LCTL get_param -n fail_loc" \
+		"$((0xc0000155))" 10 || error "rename did not reach RENAME3"
+
+	# Rename 'a' -> 'b' on DIR2 so that $tdir/b now resolves to the
+	# striped directory whose slave stripe is msrcdir.
+	mv $DIR2/$tdir/a $DIR2/$tdir/b || error "mv a to b failed"
+	stat $DIR2/$tdir/b > /dev/null || error "stat b failed"
+
+	# Park rename after looking up mnew='b' (holding msrcdir PDO lock)
+	# and before locking children (OBD_FAIL_MDS_RENAME_TARGET_DELAY).
+	#define OBD_FAIL_MDS_RENAME_TARGET_DELAY 0x2405
+	do_facet mds2 $LCTL set_param fail_val=5 fail_loc=0x80002405 ||
+		error "set fail_loc 0x2405 failed"
+	wait_update_facet mds2 "$LCTL get_param -n fail_loc" \
+		"$((0xc0002405))" 15 ||
+		error "rename did not reach RENAME_TARGET_DELAY"
+
+	# Concurrent setattr on striped dir 'b' acquires master PW lock on
+	# MDT1 and blocks waiting for slave stripe PW lock on MDT0 held by
+	# the parked rename.
+	chmod 755 $DIR2/$tdir/b &
+	chmod_pid=$!
+
+	pids="$rename_pid $chmod_pid"
+	end=$((SECONDS + 30))
+	while $alive && ((SECONDS < end)); do
+		sleep 1
+		alive=false
+		for pid in $pids; do
+			kill -0 $pid 2> /dev/null && alive=true
+		done
+	done
+
+	if $alive; then
+		ps -o pid,stat,wchan:30,cmd -p ${pids// /,}
+		error "rename and setattr deadlocked"
+	fi
+
+	wait $rename_pid && error "rename of subdir onto ancestor succeeded"
+	wait $chmod_pid || error "chmod b failed"
+}

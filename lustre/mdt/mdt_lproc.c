@@ -92,6 +92,27 @@ static void display_rename_stats(struct seq_file *seq, char *name,
 	}
 }
 
+static void display_lock_retry_stats(struct seq_file *seq, char *name,
+				     struct obd_histogram *rs_hist)
+{
+	unsigned long tot, t, cum = 0;
+	int i;
+
+	tot = lprocfs_oh_sum(rs_hist);
+	if (tot > 0)
+		seq_puts(seq, "- lock_retries:\n");
+
+	for (i = 0; i < OBD_HIST_MAX && cum < tot; i++) {
+		t = rs_hist->oh_buckets[i];
+		cum += t;
+		if (cum == 0)
+			continue;
+		seq_printf(seq,
+			   "%9d: { sample: %3lu, pct: %3u, cum_pct: %3u }\n",
+			   i, t, pct(t, tot), pct(cum, tot));
+	}
+}
+
 static int mdt_rename_stats_seq_show(struct seq_file *seq, void *v)
 {
 	struct mdt_device *mdt = seq->private;
@@ -108,6 +129,8 @@ static int mdt_rename_stats_seq_show(struct seq_file *seq, void *v)
 			     &rename_stats->rs_hist[RENAME_CROSSDIR_SRC_SIZE]);
 	display_rename_stats(seq, "crossdir_tgt",
 			     &rename_stats->rs_hist[RENAME_CROSSDIR_TGT_SIZE]);
+	display_lock_retry_stats(seq, "lock_retries",
+				 &rename_stats->rs_hist[RENAME_LOCK_RETRIES]);
 
 	return 0;
 }
@@ -146,13 +169,14 @@ void mdt_rename_counter_tally(struct mdt_thread_info *info,
 			      struct ptlrpc_request *req,
 			      struct mdt_object *src, struct mdt_object *tgt,
 			      enum mdt_stat_idx msi, bool remote,
-			      s64 ktime_delta)
+			      s64 ktime_delta, int retries)
 {
 	struct md_attr *ma = &info->mti_attr;
 	struct rename_stats *rstats = &mdt->mdt_rename_stats;
 	int rc;
 
 	mdt_counter_incr(req, LPROC_MDT_RENAME, ktime_delta);
+	lprocfs_oh_tally(&rstats->rs_hist[RENAME_LOCK_RETRIES], retries);
 
 	ma->ma_need = MA_INODE;
 	ma->ma_valid = 0;

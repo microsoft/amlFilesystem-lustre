@@ -3084,22 +3084,47 @@ unlock_rename:
 	return rc;
 }
 
-/*
- * determine lock order of sobj and tobj
+static int mdt_dir_is_stripe(struct mdt_thread_info *info,
+			     struct mdt_object *obj)
+{
+	struct md_attr *ma = &info->mti_attr;
+	struct lmv_mds_md_v1 *lmv;
+	int rc;
+
+	ma->ma_valid = 0;
+	rc = mdt_stripe_get(info, obj, ma, XATTR_NAME_LMV);
+	if (rc)
+		return rc;
+
+	if (!(ma->ma_valid & MA_LMV))
+		return 0;
+
+	lmv = &ma->ma_lmv->lmv_md_v1;
+	return le32_to_cpu(lmv->lmv_magic) == LMV_MAGIC_STRIPE;
+}
+
+/**
+ * mdt_rename_determine_lock_order() - determine lock order of sobj and tobj
+ * @info: struct mdt_thread_info
+ * @sobj: source parent directory
+ * @tobj: target parent directory
+ * @got_bfl: true if the BFL rename lock is already held
+ * @trylock: set if the second directory lock must not wait
  *
- * there are three situations we need to lock tobj before sobj:
- * 1. sobj is child of tobj
- * 2. sobj and tobj are stripes of a directory, and stripe index of sobj is
- *    larger than that of tobj
- * 3. apart from the first two situations, tobj.fid < sobj.fid
+ * The root is locked first.  Sibling stripes of a striped directory are
+ * locked in stripe index order, as mdt_stripes_lock() does.  Names in the
+ * same directory are locked in hash order by the caller (LU-15285).  Other
+ * directories are locked in FID order, which may lock a child before its
+ * parent and deadlock with an unlink that locks the parent first, so
+ * @trylock is set for them (LU-20985).
  *
- * \retval	1 lock tobj before sobj
- * \retval	0 lock sobj before tobj
- * \retval	-ev negative errno upon error
+ * Return %1 to lock tobj before sobj, %0 to lock sobj before tobj, or
+ * %negative on error.
  */
 static int mdt_rename_determine_lock_order(struct mdt_thread_info *info,
 					   struct mdt_object *sobj,
-					   struct mdt_object *tobj)
+					   struct mdt_object *tobj,
+					   bool got_bfl, bool *trylock)
 {
 	struct md_attr *ma = &info->mti_attr;
 	struct mdt_reint_record *rr = &info->mti_rr;
@@ -3110,6 +3135,8 @@ static int mdt_rename_determine_lock_order(struct mdt_thread_info *info,
 	__u32 tindex;
 	int rc;
 
+	*trylock = false;
+
 	/* sobj and tobj are the same */
 	if (sobj == tobj)
 		return 0;
@@ -3118,15 +3145,6 @@ static int mdt_rename_determine_lock_order(struct mdt_thread_info *info,
 		return 0;
 
 	if (fid_is_root(mdt_object_fid(tobj)))
-		return 1;
-
-	/* check whether sobj is child of tobj */
-	rc = mdo_is_subdir(info->mti_env, mdt_object_child(sobj),
-			   mdt_object_fid(tobj));
-	if (rc < 0)
-		return rc;
-
-	if (rc == 1)
 		return 1;
 
 	/* check whether sobj and tobj are children of the same parent */
@@ -3146,6 +3164,7 @@ static int mdt_rename_determine_lock_order(struct mdt_thread_info *info,
 		goto order_by_fid;
 
 	/* check whether sobj and tobj are sibling stripes */
+	ma->ma_valid = 0;
 	rc = mdt_stripe_get(info, sobj, ma, XATTR_NAME_LMV);
 	if (rc)
 		return rc;
@@ -3154,7 +3173,7 @@ static int mdt_rename_determine_lock_order(struct mdt_thread_info *info,
 		goto order_by_fid;
 
 	lmv = &ma->ma_lmv->lmv_md_v1;
-	if (!(le32_to_cpu(lmv->lmv_magic) & LMV_MAGIC_STRIPE))
+	if (le32_to_cpu(lmv->lmv_magic) != LMV_MAGIC_STRIPE)
 		goto order_by_fid;
 	sindex = le32_to_cpu(lmv->lmv_master_mdt_index);
 
@@ -3167,7 +3186,7 @@ static int mdt_rename_determine_lock_order(struct mdt_thread_info *info,
 		return -ENODATA;
 
 	lmv = &ma->ma_lmv->lmv_md_v1;
-	if (!(le32_to_cpu(lmv->lmv_magic) & LMV_MAGIC_STRIPE))
+	if (le32_to_cpu(lmv->lmv_magic) != LMV_MAGIC_STRIPE)
 		return -EINVAL;
 	tindex = le32_to_cpu(lmv->lmv_master_mdt_index);
 
@@ -3178,7 +3197,47 @@ static int mdt_rename_determine_lock_order(struct mdt_thread_info *info,
 	return sindex < tindex ? 0 : 1;
 
 order_by_fid:
-	/* To avoid AB/BA deadlock given two phase locking */
+	if (got_bfl) {
+		const struct lu_fid *sfid = mdt_object_fid(sobj);
+		const struct lu_fid *tfid = mdt_object_fid(tobj);
+
+		/*
+		 * We've got BFL, so likely our try-lock approach failed.
+		 * Lock directories in ancestor/descendant order to avoid a
+		 * deadlock against non-rename operations like unlink.  If a
+		 * directory is a slave stripe of a striped directory, check
+		 * against its master FID (spfid/tpfid) so any stripe is
+		 * ordered before descendants of sibling stripes, matching
+		 * mdt_stripes_lock() -> parent -> child.
+		 */
+		rc = mdt_dir_is_stripe(info, sobj);
+		if (rc < 0)
+			return rc;
+		if (rc == 1)
+			sfid = spfid;
+
+		rc = mdt_dir_is_stripe(info, tobj);
+		if (rc < 0)
+			return rc;
+		if (rc == 1)
+			tfid = tpfid;
+
+		rc = mdo_is_subdir(info->mti_env, mdt_object_child(sobj), tfid);
+		if (rc < 0)
+			return rc;
+		if (rc == 1)
+			return 1;
+
+		rc = mdo_is_subdir(info->mti_env, mdt_object_child(tobj), sfid);
+		if (rc < 0)
+			return rc;
+		if (rc == 1)
+			return 0;
+	} else {
+		/* no BFL, follow try-lock approach */
+		*trylock = true;
+	}
+
 	if (lu_fid_cmp(rr->rr_fid1, rr->rr_fid2) > 0)
 		return 1;
 	return 0;
@@ -3193,22 +3252,38 @@ static int mdt_lock_two_dirs(struct mdt_thread_info *info,
 			     const struct lu_name *firstname,
 			     struct mdt_object *mseconddir,
 			     struct mdt_lock_handle *lh_seconddirp,
-			     const struct lu_name *secondname)
+			     const struct lu_name *secondname, bool try)
 {
 	int rc;
 
-	rc = mdt_parent_lock(info, mfirstdir, lh_firstdirp, firstname, LCK_PW);
+	/*
+	 * there are two options to avoid a deadlock here:
+	 * (1) lock dirs in ancestor-then-descendant order, but then we need
+	 *     to traverse the tree up to the root holding a filesystem-wide
+	 *     exclusive lock to block concurrent changes to the tree.
+	 * (2) lock one object, then try to lock another object and repeat
+	 *     if failed.
+	 * here we use (2) and change locking order to cancel client locks
+	 * in the next attempt.  When the order is known to be safe (@try is
+	 * false), wait for the second lock: a try lock can fail every time
+	 * while other threads keep taking it, e.g. setattr on a striped
+	 * directory locking all of its stripes.
+	 */
+	rc = mdt_object_pdo_lock(info, mfirstdir, lh_firstdirp, firstname,
+				 LCK_PW, true, false);
 	if (rc)
 		return rc;
 
 	CFS_FAIL_TIMEOUT(OBD_FAIL_MDS_RENAME, 5);
 
+	try = try && !req_is_replay(mdt_info_req(info));
+
 	if (mfirstdir != mseconddir) {
-		rc = mdt_parent_lock(info, mseconddir, lh_seconddirp,
-				     secondname, LCK_PW);
+		rc = mdt_object_pdo_lock(info, mseconddir, lh_seconddirp,
+					 secondname, LCK_PW, true, try);
 	} else if (lh_firstdirp->mlh_pdo_hash != lh_seconddirp->mlh_pdo_hash) {
 		rc = mdt_object_pdo_lock(info, mseconddir, lh_seconddirp,
-					 secondname, LCK_PW, false);
+					 secondname, LCK_PW, false, try);
 		CFS_FAIL_TIMEOUT(OBD_FAIL_MDS_PDO_LOCK2, 10);
 	}
 
@@ -3264,6 +3339,8 @@ static int mdt_reint_rename(struct mdt_thread_info *info,
 	bool preempt_done = false;
 	bool got_bfl = false;
 	bool old_is_dir;
+	bool trylock;
+	int retries = 0;
 	int rc;
 
 	ENTRY;
@@ -3374,7 +3451,8 @@ lock_bfl:
 		}
 	}
 
-	rc = mdt_rename_determine_lock_order(info, msrcdir, mtgtdir);
+	rc = mdt_rename_determine_lock_order(info, msrcdir, mtgtdir, got_bfl,
+					     &trylock);
 	if (rc < 0)
 		GOTO(out_unlock_rename, rc);
 	reverse = rc;
@@ -3398,14 +3476,35 @@ lock_bfl:
 	if (unlikely(CFS_FAIL_PRECHECK(OBD_FAIL_MDS_PDO_LOCK)))
 		reverse = 0;
 
+repeat:
 	if (reverse)
 		rc = mdt_lock_two_dirs(info, mtgtdir, lh_tgtdirp,
 				       &rr->rr_tgt_name, msrcdir, lh_srcdirp,
-				       &rr->rr_name);
+				       &rr->rr_name, trylock);
 	else
 		rc = mdt_lock_two_dirs(info, msrcdir, lh_srcdirp, &rr->rr_name,
-				       mtgtdir, lh_tgtdirp, &rr->rr_tgt_name);
+				       mtgtdir, lh_tgtdirp, &rr->rr_tgt_name,
+				       trylock);
 
+	if (rc == -EWOULDBLOCK) {
+		/* reverse the order to invalidate locks granted to clients */
+		reverse = !reverse;
+		if (++retries < 4)
+			goto repeat;
+
+		/*
+		 * too many retries, we have go fallback to BFL model.
+		 *
+		 * XXX: every attempt takes time (lock cancelation, awating)
+		 * probably it's still makes sense to add ERESTART support
+		 * on the client side to avoid RPC timeout.
+		 */
+		mdt_object_put(info->mti_env, mtgtdir);
+		mdt_object_put(info->mti_env, msrcdir);
+		need_bfl = true;
+		preempt_done = true;
+		goto lock_bfl;
+	}
 	if (rc != 0)
 		GOTO(out_unlock_rename, rc);
 
@@ -3524,9 +3623,26 @@ lock_bfl:
 		if (S_ISDIR(lu_object_attr(&mnew->mot_obj)) &&
 		    !S_ISDIR(lu_object_attr(&mold->mot_obj)))
 			GOTO(out_put_new, rc = -EISDIR);
+		if (!S_ISDIR(lu_object_attr(&mnew->mot_obj)) &&
+		    S_ISDIR(lu_object_attr(&mold->mot_obj)))
+			GOTO(out_put_new, rc = -ENOTDIR);
 
 		CFS_FAIL_TIMEOUT(OBD_FAIL_MDS_RENAME_TARGET_DELAY,
 				 cfs_fail_val ? cfs_fail_val : 20);
+
+		/* Check if @msrcdir is subdir of @mnew, before locking child
+		 * to avoid reverse locking.  @mnew is a directory only if
+		 * @mold is also a directory, checked above.
+		 */
+		if (mtgtdir != msrcdir && old_is_dir) {
+			rc = mdo_is_subdir(info->mti_env,
+					   mdt_object_child(msrcdir), new_fid);
+			if (rc) {
+				if (rc == 1)
+					rc = -EINVAL;
+				GOTO(out_put_new, rc);
+			}
+		}
 
 		lh_oldp = &info->mti_lh[MDT_LH_OLD];
 		lh_newp = &info->mti_lh[MDT_LH_NEW];
@@ -3557,20 +3673,6 @@ lock_bfl:
 
 		/* save version after locking */
 		mdt_version_get_save(info, mold, 2);
-
-		/* Check if @msrcdir is subdir of @mnew, before locking child
-		 * to avoid reverse locking.  @mnew is a directory only if
-		 * @mold is also a directory, checked above.
-		 */
-		if (mtgtdir != msrcdir && old_is_dir) {
-			rc = mdo_is_subdir(info->mti_env,
-					   mdt_object_child(msrcdir), new_fid);
-			if (rc) {
-				if (rc == 1)
-					rc = -EINVAL;
-				GOTO(out_unlock_new, rc);
-			}
-		}
 
 		/* We used to acquire MDS_INODELOCK_FULL here but we
 		 * can't do this now because a running HSM restore on
@@ -3690,7 +3792,8 @@ lock_bfl:
 		mdt_rename_counter_tally(info, info->mti_mdt, req,
 					 msrcdir, mtgtdir, msi,
 					 remote || mdt_object_remote(mold),
-					 ktime_us_delta(ktime_get(), kstart));
+					 ktime_us_delta(ktime_get(), kstart),
+					 retries);
 	}
 
 	EXIT;

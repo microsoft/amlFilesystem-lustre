@@ -972,6 +972,10 @@ static int osp_md_object_lock(const struct lu_env *env,
 
 	ptlrpc_req_put(req);
 
+	if (rc == ELDLM_LOCK_ABORTED && policy->l_inodebits.bits == 0 &&
+	    policy->l_inodebits.try_bits)
+		RETURN(-EWOULDBLOCK);
+
 	RETURN(rc == ELDLM_OK ? 0 : -EIO);
 }
 
