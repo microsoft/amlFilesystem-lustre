@@ -3217,6 +3217,7 @@ static inline const char *pcc_type2string(enum lu_pcc_type type)
 #define PCC_CMDNAME_ADD			"add"
 #define PCC_CMDNAME_DEL			"del"
 #define PCC_CMDNAME_CLEAR		"clear"
+#define PCC_CMDNAME_WAIT		"wait"
 #define PCC_CMDNAME_RWID		"rwid"
 #define PCC_CMDNAME_ROID		"roid"
 #define PCC_CMDNAME_AUTO_ATTACH		"auto_attach"
@@ -3299,6 +3300,8 @@ enum lu_pcc_detach_flags {
 	PCC_DETACH_FL_CACHE_REMOVED	= 0x08,
 	/* Indicate the file is being attached */
 	PCC_DETACH_FL_ATTACHING		= 0x10,
+	/* Wait for an in-progress attach to finish, then detach */
+	PCC_DETACH_FL_ATTACHING_WAIT	= 0x20,
 };
 
 struct lu_pcc_detach_fid {
@@ -3333,6 +3336,8 @@ enum lu_pcc_cleanup_flags {
 	PCC_CLEANUP_FL_NONE		= 0x0,
 	/* Remove the PCC backend but retain the data on the cache */
 	PCC_CLEANUP_FL_KEEP_DATA	= 0x1,
+	/* Wait for in-progress attaches when removing the PCC backend */
+	PCC_CLEANUP_FL_WAIT		= 0x2,
 };
 
 enum lu_project_type {
