@@ -7469,6 +7469,7 @@ out:
 int jt_pcc_del(int argc, char **argv)
 {
 	static struct option long_opts[] = {
+	{ .val = 'a',	.name = "abort",	.has_arg = no_argument },
 	{ .val = 'k',	.name = "keep-data",	.has_arg = no_argument },
 	{ .val = 'v',	.name = "verbose",	.has_arg = no_argument },
 	{ .val = 'w',	.name = "wait",		.has_arg = no_argument },
@@ -7481,8 +7482,11 @@ int jt_pcc_del(int argc, char **argv)
 	int rc;
 	int c;
 
-	while ((c = getopt_long(argc, argv, "kvw", long_opts, NULL)) != -1) {
+	while ((c = getopt_long(argc, argv, "akvw", long_opts, NULL)) != -1) {
 		switch (c) {
+		case 'a':
+			flags |= PCC_CLEANUP_FL_ABORT;
+			break;
 		case 'k':
 			flags |= PCC_CLEANUP_FL_KEEP_DATA;
 			break;
@@ -7530,6 +7534,7 @@ int jt_pcc_del(int argc, char **argv)
 int jt_pcc_clear(int argc, char **argv)
 {
 	static struct option long_opts[] = {
+	{ .val = 'a',	.name = "abort",	.has_arg = no_argument },
 	{ .val = 'k',	.name = "keep-data",	.has_arg = no_argument },
 	{ .val = 'v',	.name = "verbose",	.has_arg = no_argument },
 	{ .val = 'w',	.name = "wait",		.has_arg = no_argument },
@@ -7541,8 +7546,11 @@ int jt_pcc_clear(int argc, char **argv)
 	int rc;
 	int c;
 
-	while ((c = getopt_long(argc, argv, "kvw", long_opts, NULL)) != -1) {
+	while ((c = getopt_long(argc, argv, "akvw", long_opts, NULL)) != -1) {
 		switch (c) {
+		case 'a':
+			flags |= PCC_CLEANUP_FL_ABORT;
+			break;
 		case 'k':
 			flags |= PCC_CLEANUP_FL_KEEP_DATA;
 			break;

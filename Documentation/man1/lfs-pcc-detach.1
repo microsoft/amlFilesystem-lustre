@@ -3,10 +3,12 @@
 lfs-pcc-detach, lfs-pcc-detach_fid \- Detach given files from PCC
 .SH SYNOPSIS
 .SY "lfs pcc detach"
+.RB [ --abort | -a ]
 .RB [ --keep | -k ]
 .RB [ --wait | -w ]
 .IR FILE \ [...]
 .SY "lfs pcc detach_fid"
+.RB [ --abort | -a ]
 .RB [ --keep | -k ]
 .RB [ --wait | -w ]
 .RB { --mnt | -m
@@ -20,6 +22,16 @@ or
 .I FID
 from the persistent client cache.
 .SH OPTIONS
+.TP
+.BR -a ", " --abort
+If the file is being attached, abort the attach, which removes the
+partial PCC copy.  With
+.BR --wait ,
+wait for the aborted attach to finish.
+An attach that has already finished its data copy may still complete;
+with
+.B --wait
+the file is then detached.
 .TP
 .BR -k ", " --keep
 By default, the detach command will detach

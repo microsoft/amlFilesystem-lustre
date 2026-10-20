@@ -366,12 +366,14 @@ command_t pcc_cmdlist[] = {
 		"usage: lfs pcc status FILE [...]\n" },
 	{ .pc_name = "detach", .pc_func = lfs_pcc_detach,
 	  .pc_help = "Detach given files from the Persistent Client Cache.\n"
-		"usage: lfs pcc detach [--keep|-k] [--wait|-w] FILE [...]\n"
+		"usage: lfs pcc detach [--abort|-a] [--keep|-k] [--wait|-w] FILE [...]\n"
+		"\t-a: abort an in-progress attach\n"
 		"\t-k: keep the PCC copy in the cache\n"
 		"\t-w: wait for an in-progress attach, then detach\n" },
 	{ .pc_name = "detach_fid", .pc_func = lfs_pcc_detach_fid,
 	  .pc_help = "Detach given files from PCC by FID(s).\n"
-		"usage: lfs pcc detach_fid [--keep|-k] [--wait|-w] {--mnt|-m MOUNTPATH} FID...\n"
+		"usage: lfs pcc detach_fid [--abort|-a] [--keep|-k] [--wait|-w] {--mnt|-m MOUNTPATH} FID...\n"
+		"\t-a: abort an in-progress attach\n"
 		"\t-k: keep the PCC copy in the cache\n"
 		"\t-w: wait for an in-progress attach, then detach\n" },
 	{ .pc_name = "delete", .pc_func = lfs_pcc_delete,
@@ -18924,11 +18926,12 @@ static int lfs_pcc_attach_fid(int argc, char **argv)
 static int lfs_pcc_detach(int argc, char **argv)
 {
 	struct option long_opts[] = {
+	{ .val = 'a',	.name = "abort",	.has_arg = no_argument },
 	{ .val = 'h',	.name = "help",	.has_arg = no_argument },
 	{ .val = 'k',	.name = "keep",	.has_arg = no_argument },
 	{ .val = 'w',	.name = "wait",	.has_arg = no_argument },
 	{ .name = NULL } };
-	char short_opts[] = "hkw";
+	char short_opts[] = "ahkw";
 	int c;
 	int rc = 0;
 	const char *path;
@@ -18939,6 +18942,9 @@ static int lfs_pcc_detach(int argc, char **argv)
 	while ((c = getopt_long(argc, argv, short_opts,
 				long_opts, NULL)) != -1) {
 		switch (c) {
+		case 'a':
+			detach_flags |= PCC_DETACH_FL_ATTACH_ABORT;
+			break;
 		case 'k':
 			detach_flags &= ~PCC_DETACH_FL_UNCACHE;
 			break;
@@ -18985,12 +18991,13 @@ static int lfs_pcc_detach(int argc, char **argv)
 static int lfs_pcc_detach_fid(int argc, char **argv)
 {
 	struct option long_opts[] = {
+	{ .val = 'a',	.name = "abort",	.has_arg = no_argument },
 	{ .val = 'h',	.name = "help",	.has_arg = no_argument },
 	{ .val = 'k',	.name = "keep",	.has_arg = no_argument },
 	{ .val = 'm',	.name = "mnt",	.has_arg = required_argument },
 	{ .val = 'w',	.name = "wait",	.has_arg = no_argument },
 	{ .name = NULL } };
-	char short_opts[] = "hkm:w";
+	char short_opts[] = "ahkm:w";
 	const char *mntpath = NULL;
 	const char *fidstr;
 	__u32 detach_flags = PCC_DETACH_FL_UNCACHE;
@@ -19002,14 +19009,17 @@ static int lfs_pcc_detach_fid(int argc, char **argv)
 	while ((c = getopt_long(argc, argv, short_opts,
 				long_opts, NULL)) != -1) {
 		switch (c) {
+		case 'a':
+			detach_flags |= PCC_DETACH_FL_ATTACH_ABORT;
+			break;
 		case 'k':
 			detach_flags &= ~PCC_DETACH_FL_UNCACHE;
 			break;
-		case 'w':
-			detach_flags |= PCC_DETACH_FL_ATTACHING_WAIT;
-			break;
 		case 'm':
 			mntpath = optarg;
+			break;
+		case 'w':
+			detach_flags |= PCC_DETACH_FL_ATTACHING_WAIT;
 			break;
 		case '?':
 			return CMD_HELP;
@@ -19106,7 +19116,9 @@ static int lfs_pcc_state(int argc, char **argv)
 		printf(", type: %s", pcc_type2string(state.pccs_type));
 		if (state.pccs_type == LU_PCC_NONE &&
 		    state.pccs_open_count == 0) {
-			if (state.pccs_flags & PCC_STATE_FL_ATTACHING)
+			if (state.pccs_flags & PCC_STATE_FL_ATTACH_ABORTING)
+				printf(", flags: attaching,aborting");
+			else if (state.pccs_flags & PCC_STATE_FL_ATTACHING)
 				printf(", flags: attaching");
 			printf("\n");
 			continue;

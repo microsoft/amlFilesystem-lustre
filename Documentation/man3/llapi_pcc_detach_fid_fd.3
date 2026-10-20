@@ -46,6 +46,7 @@ data structure, which contains the following values:
 	PCC_DETACH_FL_CACHE_REMOVED	= 0x08,
 	PCC_DETACH_FL_ATTACHING		= 0x10,
 	PCC_DETACH_FL_ATTACHING_WAIT	= 0x20,
+	PCC_DETACH_FL_ATTACH_ABORT	= 0x40,
 .fi
 .TP
 PCC_DETACH_FL_NONE
@@ -69,6 +70,9 @@ indicates that the file is being attached, so it was not detached.
 .TP
 PCC_DETACH_FL_ATTACHING_WAIT
 waits for an in-progress attach of the file to finish, then detaches it.
+.TP
+PCC_DETACH_FL_ATTACH_ABORT
+aborts an in-progress attach of the file, which removes the partial PCC copy.
 .SH RETURN VALUES
 .BR llapi_pcc_detach_fid_fd() ,
 .BR llapi_pcc_detach_fid() ,

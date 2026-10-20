@@ -3346,6 +3346,8 @@ enum lu_pcc_detach_flags {
 	PCC_DETACH_FL_ATTACHING		= 0x10,
 	/* Wait for an in-progress attach to finish, then detach */
 	PCC_DETACH_FL_ATTACHING_WAIT	= 0x20,
+	/* Abort an in-progress attach */
+	PCC_DETACH_FL_ATTACH_ABORT	= 0x40,
 };
 
 struct lu_pcc_detach_fid {
@@ -3366,6 +3368,8 @@ enum lu_pcc_state_flags {
 	PCC_STATE_FL_ATTACHING		= 0x02,
 	/* The PCC copy is unlinked */
 	PCC_STATE_FL_UNLINKED		= 0x04,
+	/* The in-progress attach is being aborted */
+	PCC_STATE_FL_ATTACH_ABORTING	= 0x10,
 };
 
 struct lu_pcc_state {
@@ -3382,6 +3386,8 @@ enum lu_pcc_cleanup_flags {
 	PCC_CLEANUP_FL_KEEP_DATA	= 0x1,
 	/* Wait for in-progress attaches when removing the PCC backend */
 	PCC_CLEANUP_FL_WAIT		= 0x2,
+	/* Abort in-progress attaches when removing the PCC backend */
+	PCC_CLEANUP_FL_ABORT		= 0x4,
 };
 
 enum lu_project_type {

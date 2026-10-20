@@ -675,8 +675,11 @@ static int llapi_pcc_scan_detach(const char *pname, const char *fname,
 			     "Detach and remove the PCC cached file: %s\n",
 			     fidname);
 	} else if (detach.pccd_flags & PCC_DETACH_FL_ATTACHING) {
+		/* an aborted attach removes its PCC copy itself */
 		llapi_printf(LLAPI_MSG_DEBUG,
-			     "'%s' is being attached, skip it\n", fidname);
+			     "'%s' is being attached, %s\n", fidname,
+			     hsc->hsc_flags & PCC_DETACH_FL_ATTACH_ABORT ?
+			     "abort it" : "skip it");
 	} else {
 		snprintf(fullname, sizeof(fullname), "%s/%s", pname, fidname);
 		llapi_printf(LLAPI_MSG_DEBUG,
@@ -717,15 +720,18 @@ static int llapi_pcc_del_internal(const char *mntpath, const char *pccpath,
 	/*
 	 * With PCC_CLEANUP_FL_WAIT the kernel waits for the attaches using
 	 * the PCC backend, and the scan waits for any attach to finish
-	 * before detaching the file.
+	 * before detaching the file.  With PCC_CLEANUP_FL_ABORT the kernel
+	 * cannot wait, since the scan aborts the attaches.
 	 */
-	if (flags & PCC_CLEANUP_FL_WAIT) {
+	if (flags & PCC_CLEANUP_FL_WAIT && !(flags & PCC_CLEANUP_FL_ABORT))
 		snprintf(cmd, sizeof(cmd), "%s %s %s", PCC_CMDNAME_DEL,
 			 pccpath, PCC_CMDNAME_WAIT);
-		hsc.hsc_flags = PCC_DETACH_FL_ATTACHING_WAIT;
-	} else {
+	else
 		snprintf(cmd, sizeof(cmd), "%s %s", PCC_CMDNAME_DEL, pccpath);
-	}
+	if (flags & PCC_CLEANUP_FL_WAIT)
+		hsc.hsc_flags |= PCC_DETACH_FL_ATTACHING_WAIT;
+	if (flags & PCC_CLEANUP_FL_ABORT)
+		hsc.hsc_flags |= PCC_DETACH_FL_ATTACH_ABORT;
 	rc = llapi_pccdev_set(mntpath, cmd);
 	if (rc < 0) {
 		llapi_error(LLAPI_MSG_ERROR, rc,

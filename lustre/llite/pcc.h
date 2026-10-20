@@ -202,6 +202,10 @@ struct pcc_super {
 	unsigned int		 pccs_attach_thread_max;
 	/* Wait for PCC_STATE_FL_ATTACHING to be cleared on an inode */
 	wait_queue_head_t	 pccs_attach_waitq;
+	/* Protect pccs_dio_copies */
+	spinlock_t		 pccs_dio_lock;
+	/* DIO copy helpers running, struct pcc_dio_copy */
+	struct list_head	 pccs_dio_copies;
 };
 
 struct pcc_inode {

@@ -1,4 +1,4 @@
-.TH LFS-PCC-STATE 1 2025-01-24 "Lustre" "Lustre User Utilities"
+.TH LFS-PCC-STATE 1 2026-11-20 "Lustre" "Lustre User Utilities"
 .SH NAME
 lfs-pcc-state \- display current PCC state of file
 .SH SYNOPSIS
@@ -25,7 +25,10 @@ is the number of processes that have the local cache file open, and
 .B flags
 shows additional file states, including
 .B attaching
-for files that are not fully copied into cache,
+for files that are not fully copied into cache, and
+.B aborting
+for files whose attach is being aborted by
+.BR "lfs pcc detach --abort" .
 .SH EXAMPLES
 Show the PCC cache state of
 .BR file :

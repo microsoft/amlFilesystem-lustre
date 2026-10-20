@@ -8,12 +8,14 @@ lctl-pcc \- commands used to interact with PCC features
 .RB [ --param | -p
 .IR PARAM ]
 .SY "lctl pcc del"
+.RB [ --abort | -a ]
 .RB [ --keep-data | -k ]
 .RB [ --verbose | -v ]
 .RB [ --wait | -w ]
 .I MNTPATH
 .I PCCPATH
 .SY "lctl pcc clear"
+.RB [ --abort | -a ]
 .RB [ --keep-data | -k ]
 .RB [ --verbose | -v ]
 .RB [ --wait | -w ]
@@ -80,8 +82,14 @@ List all PCC backends on a Lustre client referenced by the mount point of
 .IR mntpath .
 .SH OPTIONS
 .TP
-.BR -p ", " --param
-Specifies the configuration parameters for a PCC backend.
+.BR -a ", " --abort
+Abort the attach of the files being attached to the PCC backend, and
+remove their partial PCC copies.  With
+.BR --wait ,
+wait for each aborted attach to finish.  An attach that has not created
+its PCC copy yet when the PCC backend is scanned is not aborted, and is
+not waited for with
+.BR --wait .
 .TP
 .BR -k ", " --keep-data
 By default, when remove a PCC backend from a client,
@@ -92,6 +100,9 @@ just removes the PCC backend from the Lustre client,
 and retains the data on the cache. In this way,
 the PCC-RW backend falls back as a traditional HSM storage solution
 since the copytool is still running at this client.
+.TP
+.BR -p ", " --param
+Specifies the configuration parameters for a PCC backend.
 .TP
 .BR -v ", " --verbose
 Print the PCC copies as they are detached and removed.

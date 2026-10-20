@@ -116,6 +116,8 @@ int pcc_super_init(struct pcc_super *super)
 	cap_lower(cred->cap_effective, CAP_SYS_RESOURCE);
 	init_rwsem(&super->pccs_rw_sem);
 	init_waitqueue_head(&super->pccs_attach_waitq);
+	spin_lock_init(&super->pccs_dio_lock);
+	INIT_LIST_HEAD(&super->pccs_dio_copies);
 	INIT_LIST_HEAD(&super->pccs_datasets);
 	super->pccs_generation = 1;
 	super->pccs_async_threshold = PCC_DEFAULT_ASYNC_THRESHOLD;
@@ -2055,7 +2057,8 @@ out_unlock:
 static inline void pcc_readonly_attach_fini(struct inode *inode)
 {
 	pcc_inode_lock(inode);
-	ll_i2info(inode)->lli_pcc_state &= ~PCC_STATE_FL_ATTACHING;
+	ll_i2info(inode)->lli_pcc_state &= ~(PCC_STATE_FL_ATTACHING |
+					     PCC_STATE_FL_ATTACH_ABORTING);
 	pcc_inode_unlock(inode);
 	/* wake "lfs pcc detach --wait", see pcc_ioctl_detach() */
 	wake_up_all(&ll_i2pccs(inode)->pccs_attach_waitq);
@@ -4727,6 +4730,12 @@ static int pcc_filp_write(struct file *filp, const void *buf, ssize_t count,
 	return 0;
 }
 
+static bool pcc_attach_aborting(struct inode *inode)
+{
+	return READ_ONCE(ll_i2info(inode)->lli_pcc_state) &
+	       PCC_STATE_FL_ATTACH_ABORTING;
+}
+
 static ssize_t pcc_copy_data_buffered(struct file *src, struct file *dst)
 {
 	size_t buf_len = PCC_COPY_BUFFER_BYTES;
@@ -4758,6 +4767,9 @@ static ssize_t pcc_copy_data_buffered(struct file *src, struct file *dst)
 	while (1) {
 		if (signal_pending(current))
 			GOTO(out_free, rc = -EINTR);
+
+		if (pcc_attach_aborting(inode))
+			GOTO(out_free, rc = -ECANCELED);
 
 		pos = offset;
 		if (IS_ENCRYPTED(inode))
@@ -4797,6 +4809,10 @@ out_free:
  * helper arguments are kept here as well.
  */
 struct pcc_dio_copy {
+	/* on pccs_dio_copies while pcc_copy_data_dio() runs */
+	struct list_head pdc_linkage;
+	/* only valid while on pccs_dio_copies */
+	struct inode	*pdc_inode;
 	spinlock_t	 pdc_lock;
 	atomic_t	 pdc_refcount;
 	/* the helper pid, once it has started */
@@ -4867,6 +4883,20 @@ static void pcc_dio_copy_kill(struct pcc_dio_copy *pdc)
 	if (pdc->pdc_pid)
 		kill_pid(pdc->pdc_pid, SIGKILL, 1);
 	spin_unlock(&pdc->pdc_lock);
+}
+
+/* Kill the DIO copy helper of @inode, if any, to abort its attach */
+static void pcc_dio_copy_abort(struct inode *inode)
+{
+	struct pcc_super *super = ll_i2pccs(inode);
+	struct pcc_dio_copy *pdc;
+
+	spin_lock(&super->pccs_dio_lock);
+	list_for_each_entry(pdc, &super->pccs_dio_copies, pdc_linkage) {
+		if (pdc->pdc_inode == inode)
+			pcc_dio_copy_kill(pdc);
+	}
+	spin_unlock(&super->pccs_dio_lock);
 }
 
 /*
@@ -4974,15 +5004,35 @@ static ssize_t pcc_copy_data_dio(struct inode *inode, struct file *dst,
 	atomic_inc(&pdc->pdc_refcount);
 
 	/*
+	 * pcc_ioctl_detach() sets PCC_STATE_FL_ATTACH_ABORTING before it
+	 * calls pcc_dio_copy_abort(), and pdc is added under pccs_dio_lock
+	 * before the flag is checked here, so either the abort finds pdc
+	 * or the flag is seen here.
+	 */
+	pdc->pdc_inode = inode;
+	spin_lock(&super->pccs_dio_lock);
+	list_add(&pdc->pdc_linkage, &super->pccs_dio_copies);
+	spin_unlock(&super->pccs_dio_lock);
+	if (pcc_attach_aborting(inode))
+		pcc_dio_copy_kill(pdc);
+
+	/*
 	 * The copy of a large file can take minutes, so allow the attach
 	 * to be killed, as the buffered copy can be.  The helper keeps
 	 * running if the wait is interrupted, so kill it then.
 	 */
 	rc = call_usermodehelper_exec(info, UMH_WAIT_PROC | UMH_KILLABLE);
-	if (rc == -ERESTARTSYS) {
+	if (rc == -ERESTARTSYS)
 		pcc_dio_copy_kill(pdc);
+
+	spin_lock(&super->pccs_dio_lock);
+	list_del(&pdc->pdc_linkage);
+	spin_unlock(&super->pccs_dio_lock);
+
+	if (pcc_attach_aborting(inode))
+		GOTO(out_put, rc = -ECANCELED);
+	if (rc == -ERESTARTSYS)
 		GOTO(out_put, rc = -EINTR);
-	}
 	if (rc == -ENOENT)
 		GOTO(out_put, rc);
 	if (rc != 0) {
@@ -5065,7 +5115,7 @@ static ssize_t pcc_copy_data(struct file *src, struct file *dst,
 	 * fails, e.g. if the PCC backend does not support O_DIRECT.  The
 	 * buffered copy overwrites any partial data from the helper.
 	 */
-	if (rc < 0 && rc != -EINTR) {
+	if (rc < 0 && rc != -EINTR && rc != -ECANCELED) {
 		CDEBUG(D_CACHE, "%s: DIO copy failed, use buffered copy for "DFID": rc = %zd\n",
 		       ll_i2sbi(inode)->ll_fsname, PFID(ll_inode2fid(inode)),
 		       rc);
@@ -5203,6 +5253,13 @@ int pcc_readwrite_attach(struct file *file, struct inode *inode,
 	CFS_FAIL_TIMEOUT(OBD_FAIL_LLITE_PCC_ATTACH_PAUSE, cfs_fail_val);
 
 	pcc_inode_lock(inode);
+	/*
+	 * Check for an abort again after the data copy, under the lock that
+	 * pcc_ioctl_detach() sets the flag with.  The attach cannot be
+	 * aborted after this point, since it then releases the file.
+	 */
+	if (pcc_attach_aborting(inode))
+		GOTO(out_unlock, rc = -ECANCELED);
 	pcci = ll_i2pcci(inode);
 	LASSERT(!pcci);
 	OBD_SLAB_ALLOC_PTR_GFP(pcci, pcc_inode_slab, GFP_NOFS);
@@ -5286,7 +5343,8 @@ out_put:
 		pcc_inode_put(pcci);
 	}
 out_unlock:
-	lli->lli_pcc_state &= ~PCC_STATE_FL_ATTACHING;
+	lli->lli_pcc_state &= ~(PCC_STATE_FL_ATTACHING |
+				PCC_STATE_FL_ATTACH_ABORTING);
 	pcc_inode_unlock(inode);
 	/* wake "lfs pcc detach --wait", see pcc_ioctl_detach() */
 	wake_up_all(&ll_i2pccs(inode)->pccs_attach_waitq);
@@ -5440,6 +5498,9 @@ static int pcc_readonly_attach(struct file *file,
 
 	pcc_inode_lock(inode);
 	old_cred = override_creds(super->pccs_cred);
+	/* check for an abort again after the data copy, under this lock */
+	if (pcc_attach_aborting(inode))
+		GOTO(out_put_unlock, rc = -ECANCELED);
 	if (gen != ll_layout_version_get(lli)) {
 		CDEBUG(D_CACHE, "L.Gen mismatch %u:%u\n",
 		       gen, ll_layout_version_get(lli));
@@ -5690,6 +5751,12 @@ repeat:
 again:
 	pcci = ll_i2pcci(inode);
 	if (lli->lli_pcc_state & PCC_STATE_FL_ATTACHING) {
+		/* the attach removes its partial PCC copy when aborted */
+		if (*flags & PCC_DETACH_FL_ATTACH_ABORT &&
+		    !(lli->lli_pcc_state & PCC_STATE_FL_ATTACH_ABORTING)) {
+			lli->lli_pcc_state |= PCC_STATE_FL_ATTACH_ABORTING;
+			pcc_dio_copy_abort(inode);
+		}
 		if (*flags & PCC_DETACH_FL_ATTACHING_WAIT) {
 			pcc_inode_unlock(inode);
 			rc = wait_event_killable(super->pccs_attach_waitq,
