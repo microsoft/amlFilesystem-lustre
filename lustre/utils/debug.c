@@ -482,13 +482,14 @@ print:
 
 int jt_dbg_debug_kernel(int argc, char **argv)
 {
-	struct stat	st;
-	char		filename[PATH_MAX];
-	int		raw = 0;
-	int		save_errno;
-	int		fdin;
-	int		fdout;
-	int		rc;
+	struct stat st;
+	char filename[PATH_MAX];
+	int raw = 0;
+	int save_errno;
+	int fdin;
+	int fdout;
+	int rc;
+	char *resolved_path = NULL;
 
 	if (argc > 3) {
 		fprintf(stderr, "usage: %s [file] [raw]\n", argv[0]);
@@ -506,11 +507,20 @@ int jt_dbg_debug_kernel(int argc, char **argv)
 	 * then dump directly to any supplied filename, otherwise this is
 	 * just a temp file and we dump to the real file at convert time. */
 	if (argc > 1 && raw) {
-		if (strlen(argv[1]) >= sizeof(filename)) {
-			fprintf(stderr, "File name too long: %s\n", argv[1]);
+		rc = cfs_abs_path(argv[1], &resolved_path);
+		if (rc != 0) {
+			fprintf(stderr, "cannot resolve path '%s': %s\n",
+				argv[1], strerror(-rc));
 			return 1;
 		}
-		strncpy(filename, argv[1], sizeof(filename));
+		if (strlen(resolved_path) >= sizeof(filename)) {
+			fprintf(stderr, "File name too long: %s\n",
+				resolved_path);
+			free(resolved_path);
+			return 1;
+		}
+		strncpy(filename, resolved_path, sizeof(filename));
+		free(resolved_path);
 	} else {
 		if (snprintf(filename, sizeof(filename), "%s%lu.%u",
 			     LIBCFS_DEBUG_FILE_PATH_DEFAULT, time(NULL),
