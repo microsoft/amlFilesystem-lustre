@@ -158,8 +158,13 @@ static int vvp_prep_size(const struct lu_env *env, struct cl_object *obj,
 			 * of the buffer (C).
 			 */
 			vvp_object_size_unlock(obj);
-			result = cl_glimpse_lock(env, io, inode, obj, 0);
-			if (result == 0 && exceed != NULL) {
+			result = cl_glimpse_lock(env, io, inode, obj, 0,
+						 attr);
+			if (result < 0)
+				return result;
+			/* 1 only says attr was filled; callers stop on != 0 */
+			result = 0;
+			if (exceed != NULL) {
 				/* If objective page index exceed end-of-file
 				 * page index, return directly. Do not expect
 				 * kernel will check such case correctly.
@@ -168,7 +173,7 @@ static int vvp_prep_size(const struct lu_env *env, struct cl_object *obj,
 				 * layer.
 				 */
 				loff_t size = io->ci_parity_io ?
-					io->ci_parity_eof : i_size_read(inode);
+					io->ci_parity_eof : attr->cat_size;
 				unsigned long cur_index = start >> PAGE_SHIFT;
 
 				if ((size == 0 && cur_index != 0) ||
@@ -813,14 +818,16 @@ static int vvp_io_setattr_start(const struct lu_env *env,
 		mutex_lock(&lli->lli_setattr_mutex);
 		inode_dio_wait(inode);
 	} else if (cl_io_is_fallocate(io)) {
+		struct cl_attr attr = { 0 };
 		loff_t size;
 
 		trunc_sem_down_write(&lli->lli_trunc_sem);
 		mutex_lock(&lli->lli_setattr_mutex);
 		inode_dio_wait(inode);
 
-		ll_merge_attr(env, inode);
-		size = i_size_read(inode);
+		/* extend to the size the objects report, not the kms */
+		ll_merge_attr(env, inode, &attr);
+		size = attr.cat_size;
 		if (io->u.ci_setattr.sa_falloc_end > size &&
 		    !(mode & FALLOC_FL_KEEP_SIZE)) {
 			size = io->u.ci_setattr.sa_falloc_end;
@@ -855,7 +862,7 @@ static void vvp_io_setattr_end(const struct lu_env *env,
 
 		/* Update size and blocks for LSOM */
 		if (!io->ci_ignore_layout)
-			ll_merge_attr(env, inode);
+			ll_merge_attr(env, inode, vvp_env_new_attr(env));
 	} else if (cl_io_is_fallocate(io)) {
 		int mode = io->u.ci_setattr.sa_falloc_mode;
 
@@ -1363,12 +1370,17 @@ static int vvp_io_write_start(const struct lu_env *env,
 		RETURN(0);
 
 	if (cl_io_is_append(io)) {
+		struct cl_attr attr = { 0 };
+
 		/*
 		 * PARALLEL IO This has to be changed for parallel IO doing
 		 * out-of-order writes.
 		 */
-		ll_merge_attr(env, inode);
-		io->u.ci_wr.wr.crw_pos = i_size_read(inode);
+		/* append where the objects say the file ends, not at the
+		 * kms in i_size
+		 */
+		ll_merge_attr(env, inode, &attr);
+		io->u.ci_wr.wr.crw_pos = attr.cat_size;
 
 		if (io->u.ci_wr.wr_append_lockpos <
 		    io->u.ci_wr.wr.crw_pos + io->u.ci_wr.wr.crw_bytes) {
@@ -2178,21 +2190,20 @@ static int vvp_io_lseek_lock(const struct lu_env *env,
 }
 
 /* EOF for an lseek: the parity EOF, the strict SOM size from the MDS if an
- * EC stripe could not be locked, see ll_lseek(), or i_size
+ * EC stripe could not be locked, see ll_lseek(), or the merged size
  */
-static loff_t vvp_io_lseek_eof(struct cl_io *io, struct inode *inode)
+static loff_t vvp_io_lseek_eof(struct cl_io *io, struct inode *inode,
+			       loff_t size)
 {
 	if (io->ci_parity_io)
 		return io->ci_parity_eof;
 	if (io->u.ci_lseek.ls_som_eof) {
-		loff_t size = READ_ONCE(ll_i2info(inode)->lli_som_size);
-
+		size = READ_ONCE(ll_i2info(inode)->lli_som_size);
 		/* as ll_merge_attr() rounds i_size up without the key */
 		if (IS_ENCRYPTED(inode) && !ll_has_encryption_key(inode))
 			size = round_up(size, LUSTRE_ENCRYPTION_UNIT_SIZE);
-		return size;
 	}
-	return i_size_read(inode);
+	return size;
 }
 
 static int vvp_io_lseek_start(const struct lu_env *env,
@@ -2201,28 +2212,32 @@ static int vvp_io_lseek_start(const struct lu_env *env,
 	struct cl_io *io = ios->cis_io;
 	struct inode *inode = vvp_object_inode(io->ci_obj);
 	struct cl_lseek_io *lsio = &io->u.ci_lseek;
+	struct cl_attr attr = { 0 };
 	loff_t eof;
 
 	inode_lock(inode);
 	inode_dio_wait(inode);
 
 	/*
-	 * Merge attrs under DLM locks. Data lseek uses i_size (refreshed
-	 * from stripe LVBs). Designated parity lseek uses ci_parity_eof
-	 * from lov_io_mirror_init() after glimpse of data size.  A stripe
-	 * that could not be locked has no LVB, so then use the strict SOM
-	 * size from the MDS, which a read within KMS can shrink i_size below.
+	 * Merge attrs under DLM locks. Data lseek uses the size the objects
+	 * report, not the kms in i_size. Designated parity lseek uses
+	 * ci_parity_eof from lov_io_mirror_init() after glimpse of data size.
+	 * A stripe that could not be locked has no LVB, so then use the
+	 * strict SOM size from the MDS.
 	 */
 	if (!io->ci_ec_unavail) {
-		ll_merge_attr(env, inode);
-	} else if (READ_ONCE(ll_i2info(inode)->lli_attr_valid) &
-		   OBD_MD_FLSIZE) {
-		/* pairs with smp_wmb() in ll_update_inode() */
-		smp_rmb();
-		lsio->ls_som_eof = true;
+		ll_merge_attr(env, inode, &attr);
+	} else {
+		attr.cat_size = i_size_read(inode);
+		if (READ_ONCE(ll_i2info(inode)->lli_attr_valid) &
+		    OBD_MD_FLSIZE) {
+			/* pairs with smp_wmb() in ll_update_inode() */
+			smp_rmb();
+			lsio->ls_som_eof = true;
+		}
 	}
 	/* the same EOF for vvp_io_lseek_end() */
-	eof = vvp_io_lseek_eof(io, inode);
+	eof = vvp_io_lseek_eof(io, inode, attr.cat_size);
 	lsio->ls_eof = eof;
 	if (lsio->ls_start >= eof) {
 		lsio->ls_result = -ENXIO;

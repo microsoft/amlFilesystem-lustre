@@ -3642,9 +3642,14 @@ int ll_update_inode(struct inode *inode, struct lustre_md *md)
 
 	LASSERT(fid_seq(&lli->lli_fid) != 0);
 
+	/* saved before FLSIZE is published: stat must not trust i_size */
 	if (body->mbo_valid & OBD_MD_FLSIZE) {
 		WRITE_ONCE(lli->lli_som_size, body->mbo_size);
-		/* pairs with smp_rmb() in vvp_io_lseek_start() */
+		if (body->mbo_valid & OBD_MD_FLBLOCKS)
+			WRITE_ONCE(lli->lli_som_blocks, body->mbo_blocks);
+		/* pairs with smp_rmb() in vvp_io_lseek_start() and
+		 * ll_getattr_dentry()
+		 */
 		smp_wmb();
 	}
 
