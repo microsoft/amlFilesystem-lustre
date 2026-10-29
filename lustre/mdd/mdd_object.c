@@ -2182,7 +2182,9 @@ static int mdd_split_ea(struct mdd_object *obj,
 	if (target_pccro)
 		comp_rem->lcm_flags = cpu_to_le16(
 			le16_to_cpu(comp_rem->lcm_flags) & ~LCM_FL_PCC_RDONLY);
-	if (!comp_rem->lcm_mirror_count)
+	/* the fail_loc leaves an FLR file with a single mirror for tests */
+	if (!comp_rem->lcm_mirror_count &&
+	    !CFS_FAIL_CHECK(CFS_FAIL_NAMED(FLR_SPLIT_KEEP_STATE)))
 		comp_rem->lcm_flags = cpu_to_le16(
 			le16_to_cpu(comp_rem->lcm_flags) & ~LCM_FL_FLR_MASK);
 

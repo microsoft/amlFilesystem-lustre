@@ -10265,6 +10265,17 @@ static int lod_declare_update_write_pending(const struct lu_env *env,
 
 			rc = lod_prepare_resync(env, lo, &extent,
 						mlc->mlc_resync_end);
+			/* nothing is stale, e.g. in a single mirror: the
+			 * resync only makes the file RDONLY at RESYNC_DONE
+			 */
+			if (rc == -EALREADY) {
+				for (i = 0; i < lo->ldo_mirror_count; i++) {
+					if (lo->ldo_mirrors[i].lme_stale)
+						break;
+				}
+				if (i == lo->ldo_mirror_count)
+					rc = 0;
+			}
 			if (rc)
 				GOTO(out, rc);
 		} else {
@@ -11596,6 +11607,9 @@ static int lod_declare_layout_change(const struct lu_env *env,
 
 	switch (lo->ldo_flr_state) {
 	case LCM_FL_NONE:
+		/* e.g. a resync, which has no intent */
+		if (mlc->mlc_opc != MD_LAYOUT_WRITE)
+			GOTO(out, rc = -EOPNOTSUPP);
 		rc = lod_declare_update_plain(env, lo, mlc->mlc_intent,
 					      &mlc->mlc_buf, th);
 		break;

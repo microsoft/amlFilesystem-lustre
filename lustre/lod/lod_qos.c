@@ -4226,6 +4226,8 @@ int lod_qos_parse_config(const struct lu_env *env, struct lod_object *lo,
 		lod_free_foreign_lov(lo);
 	else
 		lod_free_comp_entries(lo);
+	/* the FLR state of a mirrored default does not apply to @buf */
+	lo->ldo_flr_state = LCM_FL_NONE;
 
 	kp_cnt = lod_qos_ec_geom(buf, kp, ARRAY_SIZE(kp));
 	rc = lod_verify_striping(env, d, lo, buf, false);

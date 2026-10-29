@@ -650,7 +650,8 @@ static int lov_init_composite(const struct lu_env *env, struct lov_device *dev,
 	if (flr_state == LCM_FL_NONE)
 		comp->lo_preferred_mirror = 0;
 
-	if (equi(flr_state == LCM_FL_NONE, comp->lo_mirror_count > 1))
+	/* an FLR file may have a single mirror, e.g. for strict SOM */
+	if (flr_state == LCM_FL_NONE && comp->lo_mirror_count > 1)
 		RETURN(-EINVAL);
 
 	OBD_ALLOC_PTR_ARRAY(comp->lo_mirrors, comp->lo_mirror_count);

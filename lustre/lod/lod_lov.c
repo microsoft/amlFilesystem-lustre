@@ -1043,7 +1043,8 @@ static int lod_generate_lovea_flags(const struct lu_env *env,
 	lcm->lcm_magic = cpu_to_le32(LOV_MAGIC_COMP_V1);
 	lcm->lcm_entry_count = cpu_to_le16(comp_cnt);
 	lcm->lcm_mirror_count = cpu_to_le16(mirror_cnt - 1);
-	if (as_template || mirror_cnt <= 1)
+	/* an FLR file may have a single mirror, e.g. for strict SOM */
+	if (as_template || (mirror_cnt <= 1 && is_dir))
 		lcm->lcm_flags = cpu_to_le16(LCM_FL_NONE);
 	else
 		lcm->lcm_flags = cpu_to_le16(lo->ldo_flr_state);
@@ -1818,11 +1819,9 @@ int lod_parse_striping(const struct lu_env *env, struct lod_object *lo,
 		lo->ldo_layout_gen = le32_to_cpu(comp_v1->lcm_layout_gen);
 		lo->ldo_is_composite = 1;
 		mirror_cnt = le16_to_cpu(comp_v1->lcm_mirror_count) + 1;
-		if (mirror_cnt > 1)
-			lo->ldo_flr_state = le16_to_cpu(comp_v1->lcm_flags) &
-							LCM_FL_FLR_MASK;
-		else
-			lo->ldo_flr_state = LCM_FL_NONE;
+		/* an FLR file may have a single mirror, e.g. for strict SOM */
+		lo->ldo_flr_state = le16_to_cpu(comp_v1->lcm_flags) &
+				    LCM_FL_FLR_MASK;
 	} else if (magic == LOV_MAGIC_FOREIGN) {
 		size_t length;
 

@@ -3578,6 +3578,61 @@ test_49a() {
 }
 run_test 49a "FIEMAP upon FLR file"
 
+test_49b() {
+	(( MDS1_VERSION >= $(version_code 2.17.90) )) ||
+		skip "need MDS >= 2.17.90 for FLR_SPLIT_KEEP_STATE fail_loc"
+
+	local tf=$DIR/$tdir/$tfile
+	local sum
+
+	mkdir_on_mdt0 $DIR/$tdir || error "mkdir $tdir failed"
+	$LFS mirror create -N2 -c1 $tf || error "create mirrored $tf failed"
+	dd if=/dev/urandom of=$tf bs=1M count=2 conv=fsync ||
+		error "write $tf failed"
+	$LFS mirror resync $tf || error "resync $tf failed"
+	sum=$(md5sum < $tf)
+
+	# leave an FLR file with a single mirror
+	do_facet mds1 $LCTL set_param fail_loc=FLR_SPLIT_KEEP_STATE
+	$LFS mirror split -d --mirror-id 2 $tf || error "split $tf failed"
+	do_facet mds1 $LCTL set_param fail_loc=0
+	verify_mirror_count $tf 1
+	verify_flr_state $tf "ro"
+
+	# clients refused such a layout with -EINVAL
+	cancel_lru_locks mdc
+	cancel_lru_locks osc
+	[[ "$(md5sum < $tf)" == "$sum" ]] || error "read $tf failed"
+	dd if=/dev/zero of=$tf bs=4k count=1 seek=512 conv=notrunc ||
+		error "write $tf failed"
+	verify_flr_state $tf "wp"
+	(( $(stat -c %s $tf) == 2 * 1048576 + 4096 )) || error "size of $tf"
+
+	# with nothing stale, a resync only makes the file RDONLY again
+	mirror_io resync $tf || error "resync $tf failed"
+	verify_flr_state $tf "ro"
+
+	# and the file can be mirrored again
+	sum=$(md5sum < $tf)
+	$LFS mirror extend -N $tf || error "extend $tf failed"
+	verify_mirror_count $tf 2
+	cancel_lru_locks osc
+	[[ "$($LFS mirror read -N 2 $tf | md5sum)" == "$sum" ]] ||
+		error "read mirror 2 of $tf failed"
+
+	# a single mirror given under a mirrored default is not FLR
+	$LFS setstripe -N2 $DIR/$tdir || error "setstripe -N2 $tdir failed"
+	tf=$DIR/$tdir/$tfile.pfl
+	$LFS setstripe -E 1M -c1 -E eof -c2 $tf || error "setstripe $tf failed"
+	verify_flr_state $tf "0"
+	$LFS setstripe --component-del -I 2 $tf ||
+		error "component-del $tf failed"
+	tf=$DIR/$tdir/$tfile.mirror
+	$LFS mirror create -N1 -c1 $tf || error "create $tf failed"
+	verify_flr_state $tf "0"
+}
+run_test 49b "FLR file with a single mirror"
+
 test_50A() {	# EX-2179
 	mkdir -p $DIR/$tdir
 
