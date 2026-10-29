@@ -1673,6 +1673,10 @@ struct lu_tgt_desc {
 	__u32		   ltd_gen;
 	struct list_head   ltd_kill;
 	struct task_struct *ltd_recovery_task;
+	/* LOD: retry the update log of an MDT reactivated by config */
+	struct delayed_work ltd_activate_work;
+	struct lu_device   *ltd_activate_dev;
+	unsigned long	   ltd_activate_delay;
 	struct mutex	   ltd_fid_mutex;
 	struct lu_tgt_qos  ltd_qos; /* qos info per target */
 	struct obd_statfs  ltd_statfs;
@@ -1682,7 +1686,8 @@ struct lu_tgt_desc {
 			   ltd_activate:1,/* should LOV target be connected */
 			   ltd_reap:1,  /* should this target be deleted */
 			   ltd_got_update_log:1, /* Already got update log */
-			   ltd_discon:1; /* LOD target disconnected from OST */
+			   ltd_discon:1, /* LOD target disconnected from OST */
+			   ltd_llog_pending:1; /* MDT update log not set up */
 };
 
 static inline __u64 tgt_statfs_bavail(struct lu_tgt_desc *tgt)

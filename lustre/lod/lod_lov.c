@@ -23,6 +23,25 @@
 
 #include "lod_internal.h"
 
+/*
+ * statfs and config also change ld_active_tgt_count, under lod_lock, so
+ * leave it to this rather than ltd_add_tgt() and ltd_del_tgt()
+ */
+static void lod_tgt_set_active(struct lod_device *lod,
+			       struct lu_tgt_descs *ltd,
+			       struct lu_tgt_desc *tgt, bool active)
+{
+	spin_lock(&lod->lod_lock);
+	if (tgt->ltd_active != active) {
+		tgt->ltd_active = active;
+		if (active)
+			ltd->ltd_lov_desc.ld_active_tgt_count++;
+		else
+			ltd->ltd_lov_desc.ld_active_tgt_count--;
+	}
+	spin_unlock(&lod->lod_lock);
+}
+
 /**
  * lod_getref() - Increase reference count on the target table
  * @ltd: target table (lod_ost_descs or lod_mdt_descs)
@@ -95,6 +114,7 @@ void lod_putref(struct lod_device *lod, struct lod_tgt_descs *ltd)
 				continue;
 
 			list_add(&tgt_desc->ltd_kill, &kill);
+			lod_tgt_set_active(lod, ltd, tgt_desc, false);
 			lu_tgt_pool_remove(&ltd->ltd_tgt_pool,
 					   tgt_desc->ltd_index);
 			if (!ltd->ltd_is_mdt)
@@ -110,6 +130,7 @@ void lod_putref(struct lod_device *lod, struct lod_tgt_descs *ltd)
 			int rc;
 
 			list_del(&tgt_desc->ltd_kill);
+			cancel_delayed_work_sync(&tgt_desc->ltd_activate_work);
 			rc = obd_disconnect(tgt_desc->ltd_exp);
 			if (rc)
 				CERROR("%s: failed to disconnect %s: rc = %d\n",
@@ -254,13 +275,15 @@ int lod_add_device(const struct lu_env *env, struct lod_device *lod,
 	tgt_desc->ltd_uuid   = obd->u.cli.cl_target_uuid;
 	tgt_desc->ltd_gen    = gen;
 	tgt_desc->ltd_index  = index;
-	tgt_desc->ltd_active = active;
+	INIT_DELAYED_WORK(&tgt_desc->ltd_activate_work, lod_mdt_activate_work);
+	tgt_desc->ltd_activate_dev = &lod->lod_dt_dev.dd_lu_dev;
 
 	down_write(&ltd->ltd_rw_sem);
 	mutex_lock(&ltd->ltd_mutex);
 	rc = ltd_add_tgt(ltd, tgt_desc);
 	if (rc)
 		GOTO(out_mutex, rc);
+	lod_tgt_set_active(lod, ltd, tgt_desc, active);
 
 	rc = lu_qos_add_tgt(&ltd->ltd_qos, tgt_desc);
 	if (rc)
@@ -313,6 +336,7 @@ out_ltd:
 		lod_ost_offline_count_bind(env, lod, tgt_desc, false);
 	lu_tgt_pool_remove(&ltd->ltd_tgt_pool, index);
 out_del_tgt:
+	lod_tgt_set_active(lod, ltd, tgt_desc, false);
 	ltd_del_tgt(ltd, tgt_desc);
 out_mutex:
 	mutex_unlock(&ltd->ltd_mutex);

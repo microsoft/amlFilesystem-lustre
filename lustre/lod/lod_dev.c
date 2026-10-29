@@ -76,6 +76,7 @@
 #include <uapi/linux/lustre/lustre_param.h>
 #include <uapi/linux/lustre/lustre_ioctl.h>
 #include <lustre_update.h>
+#include <lustre_ha.h>
 #include <lustre_log.h>
 #include <lustre_lmv.h>
 #include <llog_swab.h>
@@ -949,9 +950,199 @@ static void lod_fini_distribute_txn(const struct lu_env *env,
 	lut->lut_tdtd = NULL;
 }
 
+/* errors of the update log setup while the OSP of the MDT reconnects */
+static bool lod_activate_retry(int rc)
+{
+	return rc == -ESHUTDOWN || rc == -ENOTCONN || rc == -ETIMEDOUT ||
+	       rc == -EAGAIN || rc == -EIO || rc == -ENOMEM;
+}
+
+/**
+ * lod_mdt_activate() - Set up the update log of an MDT and make it active
+ * @env: execution environment
+ * @lod: LOD device
+ * @mdt: MDT reactivated by config
+ *
+ * Context: process context, may sleep on RPCs to @mdt.
+ * Return:
+ * * %0 - the update log is set up, and the MDT active unless being removed
+ * * negative errno - the update log could not be set up
+ */
+static int lod_mdt_activate(const struct lu_env *env, struct lod_device *lod,
+			    struct lu_tgt_desc *mdt)
+{
+	struct lu_tgt_descs *ltd = &lod->lod_mdt_descs;
+	struct obd_device *obd = mdt->ltd_tgt->dd_lu_dev.ld_obd;
+	struct llog_ctxt *ctxt;
+	int rc;
+
+	ctxt = llog_get_context(obd, LLOG_UPDATELOG_ORIG_CTXT);
+	if (!ctxt) {
+		rc = llog_setup(env, obd, &obd->obd_olg,
+				LLOG_UPDATELOG_ORIG_CTXT, NULL,
+				&llog_common_cat_ops);
+		if (rc < 0)
+			return rc;
+	} else {
+		llog_ctxt_put(ctxt);
+	}
+	/* the recovery thread is still setting up the same update log */
+	if (READ_ONCE(mdt->ltd_recovery_task))
+		return -EAGAIN;
+	/* as if the OSP was evicted while it reconnects */
+	if (CFS_FAIL_CHECK_VALUE(CFS_FAIL_NAMED(MDS_LOD_ACTIVATE_LLOG),
+			lu_site2seq(lod2lu_dev(lod)->ld_site)->ss_node_id))
+		return -ESHUTDOWN;
+	rc = lod_sub_prep_llog(env, lod, mdt->ltd_tgt, mdt->ltd_index);
+	if (rc)
+		return rc;
+
+	spin_lock(&lod->lod_lock);
+	mdt->ltd_llog_pending = 0;
+	/* unless statfs or an earlier call made it active, or being removed */
+	if (!mdt->ltd_active && !mdt->ltd_reap) {
+		mdt->ltd_active = 1;
+		/* set by statfs while inactive */
+		mdt->ltd_discon = 0;
+		ltd->ltd_lov_desc.ld_active_tgt_count++;
+		set_bit(LQ_DIRTY, &ltd->ltd_qos.lq_flags);
+		/* rebuild the RR arrays, see lod_qos_calc_rr() */
+		smp_mb__before_atomic();
+		atomic_inc(&ltd->ltd_qos.lq_active_gen);
+		/* seen with lq_rr_gen, see lod_qos_calc_rr() */
+		smp_mb__after_atomic();
+		atomic_inc(&ltd->ltd_qos.lq_rr_gen);
+	}
+	spin_unlock(&lod->lod_lock);
+
+	return 0;
+}
+
+/**
+ * lod_mdt_activate_work() - Retry the activation of an MDT
+ * @work: ltd_activate_work of the MDT
+ *
+ * The OSP of an MDT reactivated by config may still be reconnecting, e.g.
+ * after an eviction, when the update log is first set up, so retry it
+ * until the OSP is connected, waiting longer each time.
+ *
+ * Context: system_long_wq worker.
+ */
+void lod_mdt_activate_work(struct work_struct *work)
+{
+	struct lu_tgt_desc *mdt = container_of(to_delayed_work(work),
+					       struct lu_tgt_desc,
+					       ltd_activate_work);
+	struct lod_device *lod = lu2lod_dev(mdt->ltd_activate_dev);
+	struct lu_env env;
+	int rc;
+
+	rc = lu_env_init(&env, LCT_LOCAL | LCT_MD_THREAD);
+	if (!rc) {
+		rc = lod_mdt_activate(&env, lod, mdt);
+		lu_env_fini(&env);
+	}
+	if (!rc) {
+		CDEBUG(D_CONFIG, "%s: %s active again\n",
+		       lod2obd(lod)->obd_name,
+		       mdt->ltd_tgt->dd_lu_dev.ld_obd->obd_name);
+	} else if (lod_activate_retry(rc)) {
+		if (mdt->ltd_activate_delay < cfs_time_seconds(32) &&
+		    mdt->ltd_activate_delay * 2 >= cfs_time_seconds(32))
+			CWARN("%s: %s update log not set up yet, retrying: rc = %d\n",
+			      lod2obd(lod)->obd_name,
+			      mdt->ltd_tgt->dd_lu_dev.ld_obd->obd_name, rc);
+		mdt->ltd_activate_delay = min(mdt->ltd_activate_delay * 2,
+					      cfs_time_seconds(32));
+		queue_delayed_work(system_long_wq, &mdt->ltd_activate_work,
+				   mdt->ltd_activate_delay);
+	} else {
+		CERROR("%s: cannot set up update log for %s, reactivate it to retry: rc = %d\n",
+		       lod2obd(lod)->obd_name,
+		       mdt->ltd_tgt->dd_lu_dev.ld_obd->obd_name, rc);
+	}
+}
+
+/**
+ * lod_mdt_set_active() - Activate or deactivate an MDT from the config log
+ * @env: execution environment
+ * @lod: LOD device
+ * @sub_tgt: MDT to change
+ * @active: whether the MDT is made active
+ *
+ * Return: %0 on success, or a negative error code
+ */
+static int lod_mdt_set_active(const struct lu_env *env, struct lod_device *lod,
+			      struct lod_tgt_desc *sub_tgt, bool active)
+{
+	struct lu_tgt_descs *ltd = &lod->lod_mdt_descs;
+	struct lov_desc *desc = &ltd->ltd_lov_desc;
+	int rc = 0;
+
+	/* a retry pending from an earlier activation */
+	cancel_delayed_work_sync(&sub_tgt->ltd_activate_work);
+	if (active && !lod->lod_initialized) {
+		/* lod_prepare() sets up the update log */
+		spin_lock(&lod->lod_lock);
+		sub_tgt->ltd_llog_pending = 0;
+		if (!sub_tgt->ltd_active) {
+			sub_tgt->ltd_active = 1;
+			sub_tgt->ltd_discon = 0;
+			desc->ld_active_tgt_count++;
+			set_bit(LQ_DIRTY, &ltd->ltd_qos.lq_flags);
+			/* rebuild the RR arrays */
+			smp_mb__before_atomic();
+			atomic_inc(&ltd->ltd_qos.lq_active_gen);
+			/* seen with lq_rr_gen */
+			smp_mb__after_atomic();
+			atomic_inc(&ltd->ltd_qos.lq_rr_gen);
+		}
+		spin_unlock(&lod->lod_lock);
+	} else if (active &&
+		   (!sub_tgt->ltd_active || sub_tgt->ltd_llog_pending)) {
+		/* statfs must not make it active before then */
+		spin_lock(&lod->lod_lock);
+		sub_tgt->ltd_llog_pending = 1;
+		spin_unlock(&lod->lod_lock);
+		rc = lod_mdt_activate(env, lod, sub_tgt);
+		if (lod_activate_retry(rc)) {
+			CDEBUG(D_CONFIG, "%s: %s not ready, retry: rc = %d\n",
+			       lod2obd(lod)->obd_name,
+			       sub_tgt->ltd_tgt->dd_lu_dev.ld_obd->obd_name,
+			       rc);
+			sub_tgt->ltd_activate_delay = cfs_time_seconds(1);
+			queue_delayed_work(system_long_wq,
+					   &sub_tgt->ltd_activate_work,
+					   sub_tgt->ltd_activate_delay);
+			rc = 0;
+		}
+	} else if (!active &&
+		   (sub_tgt->ltd_active || sub_tgt->ltd_llog_pending)) {
+		/* stop new updates before the llog goes, and keep statfs from
+		 * making it active without one
+		 */
+		spin_lock(&lod->lod_lock);
+		sub_tgt->ltd_llog_pending = 1;
+		if (sub_tgt->ltd_active) {
+			sub_tgt->ltd_active = 0;
+			/* not used by RR/QoS */
+			sub_tgt->ltd_discon = 1;
+			desc->ld_active_tgt_count--;
+			set_bit(LQ_DIRTY, &ltd->ltd_qos.lq_flags);
+			/* rebuild the RR arrays */
+			smp_mb__before_atomic();
+			atomic_inc(&ltd->ltd_qos.lq_rr_gen);
+		}
+		spin_unlock(&lod->lod_lock);
+		lod_sub_fini_llog(env, sub_tgt->ltd_tgt, NULL);
+	}
+
+	return rc;
+}
+
 /**
  * lod_process_config() - Implementation of
- * 			  lu_device_operations::ldo_process_config() for LOD
+ *			  lu_device_operations::ldo_process_config() for LOD
  * @env: LU environment provided by the caller
  * @dev: lod device
  * @lcfg: configuration command to apply
@@ -1057,8 +1248,6 @@ static int lod_process_config(const struct lu_env *env,
 		if (strstr(param, "osp") && strstr(param, ".active=")) {
 			struct lod_tgt_desc *sub_tgt = NULL;
 			struct lu_tgt_desc *mdt;
-			struct lu_qos *qos;
-			bool was_active;
 			char *ptr;
 			char *tmp;
 
@@ -1089,42 +1278,9 @@ static int lod_process_config(const struct lu_env *env,
 			*ptr = '.';
 			tmp = strstr(param, "=");
 			tmp++;
-			was_active = sub_tgt->ltd_active;
-			if (*tmp == '1' && sub_tgt->ltd_active == 0) {
-				struct llog_ctxt *ctxt;
-
-				obd = sub_tgt->ltd_tgt->dd_lu_dev.ld_obd;
-				ctxt = llog_get_context(obd,
-						LLOG_UPDATELOG_ORIG_CTXT);
-				if (!ctxt) {
-					rc = llog_setup(env, obd, &obd->obd_olg,
-						       LLOG_UPDATELOG_ORIG_CTXT,
-						    NULL, &llog_common_cat_ops);
-					if (rc < 0)
-						GOTO(out, rc);
-				} else {
-					llog_ctxt_put(ctxt);
-				}
-				rc = lod_sub_prep_llog(env, lod,
-						       sub_tgt->ltd_tgt,
-						       sub_tgt->ltd_index);
-				sub_tgt->ltd_active = !rc;
-			} else if (*tmp == '0' && sub_tgt->ltd_active != 0) {
-				lod_sub_fini_llog(env, sub_tgt->ltd_tgt,
-						  NULL);
-				sub_tgt->ltd_active = 0;
-			}
-			if (sub_tgt->ltd_active == was_active)
-				GOTO(out, rc);
-			/* rebuild the RR array, see lod_qos_calc_rr() */
-			smp_mb__before_atomic();
-			qos = &lod->lod_mdt_descs.ltd_qos;
-			if (sub_tgt->ltd_active) {
-				atomic_inc(&qos->lq_active_gen);
-				/* seen with lq_rr_gen, see lod_qos_calc_rr() */
-				smp_mb__after_atomic();
-			}
-			atomic_inc(&qos->lq_rr_gen);
+			if (*tmp == '0' || *tmp == '1')
+				rc = lod_mdt_set_active(env, lod, sub_tgt,
+							*tmp == '1');
 			GOTO(out, rc);
 		}
 
@@ -1139,6 +1295,23 @@ static int lod_process_config(const struct lu_env *env,
 		GOTO(out, rc);
 	}
 	case LCFG_PRE_CLEANUP: {
+		struct lu_tgt_desc *mdt;
+
+		/* fail the RPCs of a running retry, and wait for it before
+		 * the OSP cleanup frees its update state
+		 */
+		lod_getref(&lod->lod_mdt_descs);
+		lod_foreach_mdt(lod, mdt) {
+			struct obd_import *imp;
+
+			if (mdt->ltd_llog_pending) {
+				imp = class_exp2cliimp(mdt->ltd_exp);
+				set_bit(IMPF_DEACTIVE, imp->imp_flags);
+				ptlrpc_deactivate_import(imp);
+			}
+			cancel_delayed_work_sync(&mdt->ltd_activate_work);
+		}
+		lod_putref(lod, &lod->lod_mdt_descs);
 		lod_sub_process_config(env, lod, &lod->lod_mdt_descs, lcfg);
 		lod_sub_process_config(env, lod, &lod->lod_ost_descs, lcfg);
 		CFS_FAIL_TIMEOUT(OBD_FAIL_TGT_RECOVERY_CONNECT, cfs_fail_val * 2);

@@ -3181,6 +3181,84 @@ test_27yb() {
 }
 run_test 27yb "create uses a reconnecting OST if it is needed (LU-20963)"
 
+test_27yc() {
+	(( MDS1_VERSION >= $(version_code 2.17.62) )) ||
+		skip "need MDS >= 2.17.62 to use a reactivated MDT"
+	# with 2 MDTs a striped mkdir would wait for MDT0001 instead
+	(( MDSCOUNT >= 3 )) || skip_env "needs >= 3 MDTs"
+	[[ $PARALLEL != "yes" ]] || skip "skip parallel run"
+	! remote_mds_nodsh || skip "remote MDS with nodsh"
+	# set_param -P does not reach lod_process_config() on the MDTs
+	[[ $PERM_CMD != *"set_param -P"* ]] || skip "needs conf_param"
+
+	local param="mdc.$FSNAME-MDT0001-mdc-*.active"
+	local mdts=$(mdts_nodes)
+	local maxage=$(do_facet mds1 \
+		$LCTL get_param -n lod.$FSNAME-MDT0000-mdtlov.mdt_qos_maxage)
+	local dir i n lod want
+
+	do_nodes $mdts $LCTL set_param lod.*.mdt_qos_maxage=1
+	stack_trap "do_nodes $mdts $LCTL set_param lod.*.mdt_qos_maxage=$maxage"
+	mkdir_on_mdt0 $DIR/$tdir || error "mkdir $DIR/$tdir failed"
+
+	# deactivate MDT0001 by config, and let the statfs updates see it
+	set_persistent_param_and_check client $param \
+		"$FSNAME-MDT0001.mdc.active" 0
+	stack_trap "set_persistent_param_and_check client $param \
+			$FSNAME-MDT0001.mdc.active 1; \
+		    wait_osp_active mds $FSNAME-MDT0001 1 1; \
+		    wait_dne_interconnect"
+	wait_osp_active mds $FSNAME-MDT0001 1 0
+	sleep 3
+
+	# without -i, so the MDT QoS/RR allocator picks the stripes, but
+	# not on MDT0001, whose own LOD was not deactivated
+	for dir in off on; do
+		if [[ $dir == on ]]; then
+			# the update log setup of the MDT0000 LOD fails as
+			# for an evicted OSP, so it must retry it
+			do_facet mds1 $LCTL set_param \
+				fail_loc=MDS_LOD_ACTIVATE_LLOG,once fail_val=0 ||
+				error "set fail_loc"
+			set_persistent_param_and_check client $param \
+				"$FSNAME-MDT0001.mdc.active" 1
+			wait_osp_active mds $FSNAME-MDT0001 1 1
+			wait_dne_interconnect
+			# each LOD has set up the update log of MDT0001,
+			# retrying if its OSP was evicted while reconnecting
+			want=$((MDSCOUNT - 1))
+			for ((n = 1; n <= MDSCOUNT; n++)); do
+				(( n == 2 )) && continue
+				lod=lod.$(facet_svc mds$n)-mdtlov.mdt_activeobd
+				wait_update_facet mds$n \
+					"$LCTL get_param -n $lod" $want 40 ||
+					error "MDT0001 not active in $lod"
+			done
+		fi
+		for ((i = 0; i < 10; i++)); do
+			$LFS mkdir -c $MDSCOUNT $DIR/$tdir/$dir ||
+				error "mkdir $dir failed"
+			(( $($LFS getdirstripe -m $DIR/$tdir/$dir) != 1 )) &&
+				break
+			rmdir $DIR/$tdir/$dir || error "rmdir $dir failed"
+		done
+		(( i < 10 )) || skip "$dir always created on MDT0001"
+		$LFS getdirstripe $DIR/$tdir/$dir
+	done
+	(( $($LFS getdirstripe -c $DIR/$tdir/off) == MDSCOUNT - 1 )) ||
+		error "MDT0001 inactive: not $((MDSCOUNT - 1)) stripes"
+	(( $($LFS getdirstripe -c $DIR/$tdir/on) == MDSCOUNT )) ||
+		error "MDT0001 reactivated: not $MDSCOUNT stripes"
+	# MDT0000 chooses MDT0001 by index, which needs it active in LOD
+	# rather than only usable after a statfs
+	$LFS mkdir -i 0,1 -c 2 $DIR/$tdir/idx || error "mkdir -i 0,1 failed"
+	$LFS getdirstripe $DIR/$tdir/idx | grep -qP "^\s+1\t" || {
+		$LFS getdirstripe $DIR/$tdir/idx
+		error "no stripe on MDT0001"
+	}
+}
+run_test 27yc "use an MDT reactivated by config (LU-20963)"
+
 test_27z() {
 	[ $PARALLEL == "yes" ] && skip "skip parallel run"
 	remote_ost_nodsh && skip "remote OST with nodsh"

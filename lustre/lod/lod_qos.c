@@ -140,9 +140,9 @@ static int lod_statfs_and_check(const struct lu_env *env, struct lod_device *d,
 			tgt->ltd_discon = rc == -ENOTCONN;
 		spin_unlock(&d->lod_lock);
 	} else if (rc == 0 && !tgt->ltd_active) {
-		/* turned active? */
+		/* turned active? not an MDT until its update log is set up */
 		spin_lock(&d->lod_lock);
-		if (!tgt->ltd_active) {
+		if (!tgt->ltd_active && !tgt->ltd_llog_pending) {
 			LASSERTF(desc->ld_active_tgt_count < desc->ld_tgt_count,
 				 "active tgt count %d, tgt nr %d\n",
 				 desc->ld_active_tgt_count, desc->ld_tgt_count);

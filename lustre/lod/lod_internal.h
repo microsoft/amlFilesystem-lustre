@@ -687,6 +687,7 @@ static inline void lod_layout_get_pool(struct lod_layout_component *entries,
 extern struct kmem_cache *lod_object_kmem;
 int lod_fld_lookup(const struct lu_env *env, struct lod_device *lod,
 		   const struct lu_fid *fid, __u32 *tgt, int *flags);
+void lod_mdt_activate_work(struct work_struct *work);
 int lod_sub_init_llog(const struct lu_env *env, struct lod_device *lod,
 		      struct dt_device *dt);
 void lod_sub_fini_llog(const struct lu_env *env,
