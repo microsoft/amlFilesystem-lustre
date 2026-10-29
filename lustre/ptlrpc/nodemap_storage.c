@@ -2161,6 +2161,8 @@ out:
 	return rc;
 }
 
+static void nodemap_fileset_resize(struct nodemap_config *config);
+
 enum nm_config_passes {
 	NM_READ_CLUSTERS = 0,
 	NM_READ_ATTRIBUTES = 1,
@@ -2307,12 +2309,88 @@ out:
 		rc = nodemap_idx_insert(env, nodemap_idx, &nk, &nr);
 	}
 
-	if (rc == 0)
+	if (rc == 0) {
+		/* resize before the config is visible to other threads */
+		nodemap_fileset_resize(new_config);
 		nodemap_config_set_active(new_config);
-	else
+	} else {
 		nodemap_config_dealloc(new_config);
+	}
 
 	RETURN(rc);
+}
+
+/*
+ * Write one fileset.  A header with missing fragments would load as a
+ * shorter path, giving wider access, so remove the whole fileset on error.
+ */
+static int
+nodemap_idx_fileset_write(const struct lu_nodemap *nodemap,
+			  const struct lu_nodemap_fileset_info *fset_info,
+			  const struct lu_env *env, struct dt_object *idx)
+{
+	int rc;
+
+	rc = nodemap_idx_fileset_header_add(fset_info, env, idx);
+	if (rc == 0)
+		rc = nodemap_idx_fileset_fragments_add(fset_info, env, idx,
+						       NULL);
+	if (rc < 0)
+		nodemap_idx_fileset_fragments_clear(nodemap, env, idx,
+					fset_info->nfi_subid_header);
+
+	return rc;
+}
+
+/**
+ * nodemap_save_filesets() - Write the filesets of a nodemap to an index
+ * @env: execution environment
+ * @idx: index object to write to
+ * @nodemap: nodemap whose filesets are written
+ *
+ * Write the primary and alternate filesets with the same records as the MGS
+ * index, so a target's nodemap cache holds them too.  A primary fileset set
+ * through the params llog (!nmf_fileset_use_iam) is not in the MGS index and
+ * is not written.
+ *
+ * Return:
+ * * %0 on success
+ * * %negative errno of the last failed write
+ */
+static int nodemap_save_filesets(const struct lu_env *env,
+				 struct dt_object *idx,
+				 struct lu_nodemap *nodemap)
+{
+	struct lu_nodemap_fileset_info fset_info;
+	struct lu_fileset_alt *fset;
+	struct rb_node *node;
+	int rc = 0;
+	int rc2;
+
+	if (nodemap->nmf_fileset_use_iam && nodemap->nm_fileset_prim &&
+	    nodemap->nm_fileset_prim[0] != '\0') {
+		nodemap_idx_fileset_info_init(&fset_info, nodemap->nm_id,
+					      nodemap->nm_fileset_prim,
+					      nodemap->nm_fileset_prim_ro,
+					      NODEMAP_FILESET_PRIM_ID);
+		rc = nodemap_idx_fileset_write(nodemap, &fset_info, env, idx);
+	}
+
+	down_read(&nodemap->nm_fileset_alt_lock);
+	for (node = rb_first(&nodemap->nm_fileset_alt); node;
+	     node = rb_next(node)) {
+		fset = rb_entry(node, struct lu_fileset_alt, nfa_rb);
+		nodemap_idx_fileset_info_init(&fset_info, nodemap->nm_id,
+					      fset->nfa_path, fset->nfa_ro,
+					      fset->nfa_id);
+		rc2 = nodemap_idx_fileset_write(nodemap, &fset_info, env,
+						 idx);
+		if (rc2 < 0)
+			rc = rc2;
+	}
+	up_read(&nodemap->nm_fileset_alt_lock);
+
+	return rc;
 }
 
 /*
@@ -2378,19 +2456,26 @@ nodemap_save_config_cache(const struct lu_env *env,
 				rc = rc2;
 		}
 
-		nodemap_cluster_key_init(&nk, nodemap->nm_id,
-					 NODEMAP_CLUSTER_OFFSET);
-		nodemap_offset_rec_init(&nr, nodemap);
-		rc2 = nodemap_idx_insert(env, o, &nk, &nr);
-		if (rc2 < 0)
-			rc = rc2;
+		/* like the MGS index, only hold an offset or capabilities
+		 * record while one is set
+		 */
+		if (nodemap->nm_offset_start_uid) {
+			nodemap_cluster_key_init(&nk, nodemap->nm_id,
+						 NODEMAP_CLUSTER_OFFSET);
+			nodemap_offset_rec_init(&nr, nodemap);
+			rc2 = nodemap_idx_insert(env, o, &nk, &nr);
+			if (rc2 < 0)
+				rc = rc2;
+		}
 
-		nodemap_cluster_key_init(&nk, nodemap->nm_id,
-					 NODEMAP_CLUSTER_CAPS);
-		nodemap_capabilities_rec_init(&nr, nodemap);
-		rc2 = nodemap_idx_insert(env, o, &nk, &nr);
-		if (rc2 < 0)
-			rc = rc2;
+		if (!cap_isclear(nodemap->nm_capabilities)) {
+			nodemap_cluster_key_init(&nk, nodemap->nm_id,
+						 NODEMAP_CLUSTER_CAPS);
+			nodemap_capabilities_rec_init(&nr, nodemap);
+			rc2 = nodemap_idx_insert(env, o, &nk, &nr);
+			if (rc2 < 0)
+				rc = rc2;
+		}
 
 		down_read(&active_config->nmc_range_tree_lock);
 		list_for_each_entry_safe(range, range_temp, &nodemap->nm_ranges,
@@ -2468,6 +2553,10 @@ nodemap_save_config_cache(const struct lu_env *env,
 			if (rc2 < 0)
 				rc = rc2;
 		}
+
+		rc2 = nodemap_save_filesets(env, o, nodemap);
+		if (rc2 < 0)
+			rc = rc2;
 	}
 	nodemap_global_key_init(&nk);
 	nodemap_global_rec_init(&nr, active_config->nmc_nodemap_is_active);
@@ -2522,8 +2611,8 @@ static void nodemap_save_all_caches(void)
 
 		o = nodemap_save_config_cache(&env, dev, ncf->ncf_los);
 		if (IS_ERR(o))
-			CWARN("%s: error writing to nodemap config: rc = %d\n",
-			      obd->obd_name, rc);
+			CWARN("%s: error writing to nodemap config: rc = %ld\n",
+			      obd->obd_name, PTR_ERR(o));
 		else
 			ncf->ncf_obj = o;
 	}

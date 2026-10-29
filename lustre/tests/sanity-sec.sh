@@ -3327,6 +3327,99 @@ test_27ad() { #LU-20087
 }
 run_test 27ad "test nodemap offset applied to file UID/GID/PROJID"
 
+# print the stored config of nodemap $2 on facet $1, without runtime state
+nodemap_stored_config() {
+	local facet=$1
+	local nm=$2
+
+	do_facet $facet "$LCTL get_param nodemap.active nodemap.$nm.*" |
+		awk '/^nodemap\.[^.]*\.(exports|identity|sepol)=/ { skip = 1
+								  next }
+		     /^nodemap\./ { skip = 0 }
+		     !skip'
+}
+
+test_27ae() {
+	(( OST1_VERSION >= $(version_code 2.17.60.73) )) ||
+		skip "need OST >= 2.17.60.73 for filesets in nodemap cache"
+	is_multi_fileset_supported ||
+		skip "Need MGS >= 2.16.57 for multiple filesets"
+
+	local nm="c27ae"
+	local nm2="c27ae2"
+	# longer than one 28-byte fileset record
+	local prim_fset="/${tdir}_primary_fileset_with_several_fragments"
+	local alt_fset="/${tdir}_alt"
+	local mgs_config
+	local ost_config
+	local mgs_config2
+	local ost_config2
+
+	# set up a nodemap with filesets and other properties on the MGS
+	do_facet mgs $LCTL nodemap_add $nm || error "nodemap_add $nm failed"
+	stack_trap "do_facet mgs $LCTL nodemap_del $nm || true"
+	do_facet mgs $LCTL nodemap_add_range --name $nm \
+		--range 192.0.2.[1-9]@tcp || error "add_range $nm failed"
+	do_facet mgs $LCTL nodemap_modify --name $nm --property admin \
+		--value 1 || error "modify admin $nm failed"
+	do_facet mgs $LCTL nodemap_modify --name $nm --property squash_uid \
+		--value 1234 || error "modify squash_uid $nm failed"
+	do_facet mgs $LCTL nodemap_modify --name $nm --property rbac \
+		--value file_perms,quota_ops || error "modify rbac $nm failed"
+	do_facet mgs $LCTL nodemap_add_idmap --name $nm --idtype uid \
+		--idmap 500:600 || error "add_idmap $nm failed"
+	# a second nodemap with an offset and capabilities, which the
+	# first lacks, so both the present and absent records are checked
+	do_facet mgs $LCTL nodemap_add $nm2 || error "nodemap_add $nm2 failed"
+	stack_trap "do_facet mgs $LCTL nodemap_del $nm2 || true"
+	do_facet mgs $LCTL nodemap_add_range --name $nm2 \
+		--range 192.0.2.[10-19]@tcp || error "add_range $nm2 failed"
+	do_facet mgs $LCTL nodemap_add_offset --name $nm2 \
+		--offset 1000000 --limit 100000 || error "add_offset $nm2"
+	do_facet mgs $LCTL nodemap_set_cap --name $nm2 --type mask \
+		--caps cap_dac_read_search || error "set_cap $nm2 failed"
+	# the changes reach targets in order, so the sync of the filesets
+	# below waits for these too
+	do_facet mgs $LCTL nodemap_fileset_add --name $nm \
+		--fileset $prim_fset || error "add fileset $prim_fset failed"
+	do_facet mgs $LCTL nodemap_fileset_add --name $nm --alt --ro \
+		--fileset $alt_fset || error "add fileset $alt_fset failed"
+
+	# targets write their nodemap cache when they get the config from MGS
+	wait_nm_sync_fileset $nm $alt_fset $alt_fset "alternate" true
+	mgs_config=$(nodemap_stored_config mgs $nm)
+	echo "$mgs_config"
+	[[ $mgs_config =~ "$prim_fset" ]] || error "no $prim_fset on MGS"
+	ost_config=$(nodemap_stored_config ost1 $nm)
+	[[ $ost_config == "$mgs_config" ]] ||
+		error "ost1 config differs from MGS before restart"
+	mgs_config2=$(nodemap_stored_config mgs $nm2)
+	echo "$mgs_config2"
+	[[ $mgs_config2 =~ "1000000" ]] || error "no offset of $nm2 on MGS"
+	ost_config2=$(nodemap_stored_config ost1 $nm2)
+	[[ $ost_config2 == "$mgs_config2" ]] ||
+		error "ost1 $nm2 config differs from MGS before restart"
+
+	# restart only ost1, without MGS, so it loads its nodemap cache
+	stack_trap "stop ost1 -f || true; setupall || error 'setupall failed'"
+	stopall || error "stopall failed"
+	LOAD_MODULES_REMOTE=true unload_modules ||
+		error "unload_modules failed"
+	LOAD_MODULES_REMOTE=true load_modules || error "load_modules failed"
+	start ost1 $(ostdevname 1) $OST_MOUNT_OPTS ||
+		error "start ost1 without MGS failed"
+
+	ost_config=$(nodemap_stored_config ost1 $nm)
+	echo "$ost_config"
+	diff -u <(echo "$mgs_config") <(echo "$ost_config") ||
+		error "ost1 nodemap cache differs from MGS"
+	ost_config2=$(nodemap_stored_config ost1 $nm2)
+	echo "$ost_config2"
+	diff -u <(echo "$mgs_config2") <(echo "$ost_config2") ||
+		error "ost1 nodemap cache of $nm2 differs from MGS"
+}
+run_test 27ae "target nodemap cache holds filesets and properties"
+
 test_27b() { #LU-10703
 	local i
 	local fset
