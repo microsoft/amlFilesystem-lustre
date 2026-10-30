@@ -13025,14 +13025,13 @@ test_66d() {
 run_test 66d "EC recovery with two EC mirrors and 2 OST failures"
 
 test_67a() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe failed"
 
 	# Write initial data and resync parity
@@ -13062,7 +13061,7 @@ test_67a() {
 		error "victim OST$victim not in stripe map"
 
 	# Pick a safe stripe to write to (not the victim)
-	local write_idx=$(( (victim_idx + 1) % 4 ))
+	local write_idx=$(( (victim_idx + 1) % EC_DSTRIPE ))
 
 	ec_deactivate_ost $victim
 	cancel_lru_locks osc
@@ -13095,7 +13094,6 @@ test_67a() {
 run_test 67a "EC write to available stripes with one OST unreadable"
 
 test_68a() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
@@ -13130,7 +13128,7 @@ test_68a() {
 run_test 68a "EC 2+1 recovery cycling all safe data OSTs"
 
 test_68c() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
+	(( OSTCOUNT >= 5 )) || skip_env "needs >= 5 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
@@ -13165,7 +13163,8 @@ test_68c() {
 run_test 68c "EC 4+1 recovery cycling all safe data OSTs"
 
 test_68d() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
+	# >= 4 OSTs so the default EC layout of comp2 differs from 2+1
+	(( OSTCOUNT >= 4 )) || skip_env "needs >= 4 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
@@ -13173,14 +13172,17 @@ test_68d() {
 	stack_trap "rm -f $tf"
 
 	# PFL with different EC geometry per component
-	# comp1: 2+1 (3 OSTs), comp2: 4+2 (6 OSTs)
-	$LFS setstripe -E 4M -S 1M -c 2 --ec 2+1 \
-		-E eof -S 1M -c 4 --ec 4+2 $tf ||
+	# comp1: 2+1 (3 OSTs), comp2: default EC layout (EC_MINSTRIPE OSTs);
+	# the boundary is a multiple of both raid set widths
+	$LFS setstripe -E $((2 * EC_DSTRIPE))M -S 1M -c 2 --ec 2+1 \
+		-E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe mixed PFL failed"
 
 	# Write spanning both components
-	dd if=/dev/urandom of=$tf bs=1M count=12 ||
-		error "dd 12M failed"
+	local mb=$((4 * EC_DSTRIPE))
+
+	dd if=/dev/urandom of=$tf bs=1M count=$mb ||
+		error "dd ${mb}M failed"
 	$LFS mirror resync $tf || error "resync failed"
 
 	local sum=$(md5sum $tf | awk '{print $1}')
@@ -13200,17 +13202,16 @@ test_68d() {
 		echo "  mixed PFL OST$ost OK"
 	done
 }
-run_test 68d "EC recovery with mixed 2+1 and 4+2 PFL components"
+run_test 68d "EC recovery with mixed 2+1 and wider EC PFL components"
 
 test_69a() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe failed"
 
 	# Write with O_DIRECT
@@ -13239,14 +13240,15 @@ test_69a() {
 run_test 69a "EC recovery after O_DIRECT writes"
 
 test_69b() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
+	(( EC_CSTRIPE >= 2 )) ||
+		skip "needs 2 parity stripes for 2 OSTs down"
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe failed"
 
 	# DIO write with 2-OST failure tolerance
@@ -13276,14 +13278,13 @@ test_69b() {
 run_test 69b "EC recovery after O_DIRECT write with 2 OST failures"
 
 test_69c() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe failed"
 
 	# Initial buffered write + resync
@@ -13316,7 +13317,6 @@ test_69c() {
 run_test 69c "EC recovery after buffered write then O_DIRECT overwrite"
 
 test_69d() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
@@ -13324,8 +13324,8 @@ test_69d() {
 	stack_trap "rm -f $tf"
 
 	# PFL with DIO writes
-	$LFS setstripe -E 4M -S 1M -c 4 --ec 4+2 \
-		-E eof -S 1M -c 4 --ec 4+2 $tf ||
+	$LFS setstripe -E ${EC_DSTRIPE}M -S 1M -c $EC_DSTRIPE $EC_ARG \
+		-E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe PFL failed"
 
 	dd if=/dev/urandom of=$tf bs=1M count=12 \
@@ -13348,6 +13348,11 @@ test_69d() {
 	[[ "$sum" == "$got" ]] ||
 		error "DIO PFL 1-down: $sum != $got"
 	echo "** DIO PFL 1-OST down OK"
+
+	(( EC_CSTRIPE >= 2 )) || {
+		echo "** 1 parity stripe: skipping 2-down"
+		return 0
+	}
 
 	# 2-down
 	ec_deactivate_ost $v1
@@ -13477,7 +13482,6 @@ test_70a() {
 run_test 70a "EC recovery after overwrite and resync"
 
 test_71a() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
 
 	stack_trap "rm -f $DIR/$tfile.*"
@@ -13488,7 +13492,7 @@ test_71a() {
 	local i
 	for ((i = 0; i < 8; i++)); do
 		local f=$DIR/${tfile}.${i}
-		$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $f ||
+		$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $f ||
 			error "setstripe file $i failed"
 		local sz=$(( (i + 1) * 2 ))
 		dd if=/dev/urandom of=$f bs=1M count=$sz ||
@@ -13522,7 +13526,8 @@ test_71a() {
 run_test 71a "EC batch recovery: 8 files with 1 OST failure"
 
 test_71b() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
+	# the 4+2 file needs 6 OSTs for distinct data and parity
+	(( OSTCOUNT >= 6 )) || skip_env "needs >= 6 OSTs"
 	enable_ec
 
 	stack_trap "rm -f $DIR/$tfile.*"
@@ -13579,8 +13584,9 @@ test_71b() {
 run_test 71b "EC batch recovery: mixed geometries with 1 OST failure"
 
 test_71c() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
+	(( EC_CSTRIPE >= 2 )) ||
+		skip "needs 2 parity stripes for 2 OSTs down"
 
 	stack_trap "rm -f $DIR/$tfile.*"
 
@@ -13591,7 +13597,7 @@ test_71c() {
 	local i
 	for ((i = 0; i < 5; i++)); do
 		local f=$DIR/${tfile}.${i}
-		$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $f ||
+		$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $f ||
 			error "setstripe file $i failed"
 		dd if=/dev/urandom of=$f \
 			bs=1M count=${sizes[$i]} ||
@@ -13627,7 +13633,6 @@ test_71c() {
 run_test 71c "EC batch recovery: 5 varied files with 2 OST failures"
 
 test_71d() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
 
 	stack_trap "rm -f $DIR/$tfile.*"
@@ -13636,10 +13641,10 @@ test_71d() {
 	local f1=$DIR/${tfile}.plain
 	local f2=$DIR/${tfile}.pfl
 
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $f1 ||
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $f1 ||
 		error "setstripe plain failed"
-	$LFS setstripe -E 4M -S 1M -c 4 --ec 4+2 \
-		-E eof -S 1M -c 4 --ec 4+2 $f2 ||
+	$LFS setstripe -E ${EC_DSTRIPE}M -S 1M -c $EC_DSTRIPE $EC_ARG \
+		-E eof -S 1M -c $EC_DSTRIPE $EC_ARG $f2 ||
 		error "setstripe PFL failed"
 
 	dd if=/dev/urandom of=$f1 bs=1M count=8 ||
