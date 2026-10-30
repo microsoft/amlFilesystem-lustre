@@ -519,6 +519,7 @@ binary-$(SOURCE_PKG):
 	# Copy everything 
 	dh_installdirs -p $(SOURCE_PKG) usr/src/modules/lustre/debian
 	rsync -av --exclude='debian/$(SOURCE_PKG)/*' \
+	      --exclude='kconftest.dir' --exclude='kconftest.results' \
 	      --link-dest=$(PWD) \
 	      . debian/$(SOURCE_PKG)/usr/src/modules/lustre
 	# Remove FULLCLEAN setting
@@ -530,7 +531,9 @@ binary-$(SOURCE_PKG):
 	       debian/$(SOURCE_PKG)/usr/src/modules/lustre/debian/patches/* 
 	$(MAKE) -C debian/$(SOURCE_PKG)/usr/src/modules/lustre -f debian/rules clean
 	# Create the module-source tarball.
-	cd debian/$(SOURCE_PKG)/usr/src && tar --exclude-vcs -jcf lustre-$${SRC_GIT_HASH}.tar.bz2 modules
+	cd debian/$(SOURCE_PKG)/usr/src && tar --exclude-vcs --sort=name --owner=0 --group=0 \
+		--numeric-owner --mtime=@$${SOURCE_DATE_EPOCH:-0} \
+		-jcf lustre-$${SRC_GIT_HASH}.tar.bz2 modules
 	rm -rf debian/$(SOURCE_PKG)/usr/src/modules
 	dh_install -p$(SOURCE_PKG)
 	dh_installchangelogs -p $(SOURCE_PKG) lustre/ChangeLog
@@ -550,6 +553,7 @@ binary-$(DKMS_PKG):
 	dh_installdirs -p $(DKMS_PKG) usr/src/lustre-client-modules-$(UPVERSION)
 	# Copy the source
 	rsync -av --exclude='debian/$(DKMS_PKG)/*' --exclude='.git/' \
+		--exclude='kconftest.dir' --exclude='kconftest.results' \
 		--link-dest=$(PWD) \
 		. debian/$(DKMS_PKG)/usr/src/lustre-client-modules-$(UPVERSION)
 	# Clean it up
