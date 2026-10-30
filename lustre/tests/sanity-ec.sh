@@ -8919,32 +8919,35 @@ test_45a() {
 run_test 45a "EC read rebuilds a data stripe that has no object"
 
 test_46d() {
-	(( OSTCOUNT >= 6 )) || skip_env "needs >= 6 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	# Create PFL file with mixed stripe sizes:
-	# Component 1: [0, 4M] with 1M stripe
-	# Component 2: [4M, EOF] with 4M stripe
-	$LFS setstripe -E 4M -S 1M -c 4 --ec 4+2 \
-		-E eof -S 4M -c 4 --ec 4+2 $tf ||
+	# Create PFL file with mixed stripe sizes.  Component 2's raid set
+	# is EC_DSTRIPE x 4M wide, so component 1 ends at a multiple of it:
+	# Component 1: [0, 4 * EC_DSTRIPE M] with 1M stripe
+	# Component 2: [4 * EC_DSTRIPE M, EOF] with 4M stripe
+	local comp1_mb=$((4 * EC_DSTRIPE))
+
+	$LFS setstripe -E ${comp1_mb}M -S 1M -c $EC_DSTRIPE $EC_ARG \
+		-E eof -S 4M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe with mixed stripe sizes failed"
 
-	# Write 12MB of data spanning both components
-	dd if=/dev/urandom of=$tf bs=1M count=12 || error "dd failed"
+	# Write all of component 1 and 8MB of component 2
+	dd if=/dev/urandom of=$tf bs=1M count=$((comp1_mb + 8)) ||
+		error "dd failed"
 
 	# Resync to update parity
 	$LFS mirror resync $tf || error "mirror resync failed"
 
 	# Get checksums for different regions
 	local sum_full=$(md5sum $tf | awk '{print $1}')
-	local sum_comp1=$(dd if=$tf bs=1M count=4 2>/dev/null |
+	local sum_comp1=$(dd if=$tf bs=1M count=$comp1_mb 2>/dev/null |
 		md5sum | awk '{print $1}')
-	local sum_comp2=$(dd if=$tf bs=1M skip=4 count=8 2>/dev/null |
-		md5sum | awk '{print $1}')
+	local sum_comp2=$(dd if=$tf bs=1M skip=$comp1_mb count=8 \
+		2>/dev/null | md5sum | awk '{print $1}')
 
 	ec_start_read_fault $tf
 	stack_trap "ec_stop_read_fault"
@@ -8957,14 +8960,14 @@ test_46d() {
 	# Without cancelling locks these re-reads come from the page cache
 	# the full-file read filled and never issue a BRW RPC.
 	cancel_lru_locks osc
-	local sum_comp1_after=$(dd if=$tf bs=1M count=4 2>/dev/null |
+	local sum_comp1_after=$(dd if=$tf bs=1M count=$comp1_mb 2>/dev/null |
 		md5sum | awk '{print $1}')
 	[[ "$sum_comp1" == "$sum_comp1_after" ]] ||
 		error "Mixed stripe comp1 recovery failed"
 
 	cancel_lru_locks osc
-	local sum_comp2_after=$(dd if=$tf bs=1M skip=4 count=8 2>/dev/null |
-		md5sum | awk '{print $1}')
+	local sum_comp2_after=$(dd if=$tf bs=1M skip=$comp1_mb count=8 \
+		2>/dev/null | md5sum | awk '{print $1}')
 	[[ "$sum_comp2" == "$sum_comp2_after" ]] ||
 		error "Mixed stripe comp2 recovery failed"
 
@@ -8973,7 +8976,6 @@ test_46d() {
 run_test 46d "test EC recovery with mixed stripe sizes in PFL layout"
 
 test_47b() {
-	(( OSTCOUNT >= 6 )) || skip_env "needs >= 6 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
@@ -8981,30 +8983,31 @@ test_47b() {
 	stack_trap "rm -f $tf"
 
 	# Create PFL file with EC and non-EC components:
-	# Component 1: [0, 4M] RAID0 (no EC)
-	# Component 2: [4M, EOF] with 4+2 EC
-	$LFS setstripe -E 4M -S 1M -c 4 \
-		-E eof -S 1M -c 4 --ec 4+2 $tf ||
+	# Component 1: [0, EC_DSTRIPE M] RAID0 (no EC)
+	# Component 2: [EC_DSTRIPE M, EOF] with the default EC layout
+	$LFS setstripe -E ${EC_DSTRIPE}M -S 1M -c $EC_DSTRIPE \
+		-E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe with EC and non-EC components failed"
 
 	dd if=/dev/urandom of=$tf bs=1M count=16 || error "dd failed"
 	$LFS mirror resync $tf || error "mirror resync failed"
 
-	local sum_comp2=$(dd if=$tf bs=1M skip=4 count=12 2>/dev/null |
-		md5sum | awk '{print $1}')
+	local comp2_mb=$((16 - EC_DSTRIPE))
+	local sum_comp2=$(dd if=$tf bs=1M skip=$EC_DSTRIPE count=$comp2_mb \
+		2>/dev/null | md5sum | awk '{print $1}')
 
 	# ec_classify_osts() lumps every non-parity component into
-	# data_osts with comp1 first, so data stripe 4 is the EC
+	# data_osts with comp1 first, so data stripe EC_DSTRIPE is the EC
 	# component's first stripe.  Failing one of comp1's plain RAID0
-	# OSTs instead would leave the 4M-16M read below untouched and its
+	# OSTs instead would leave the comp2 read below untouched and its
 	# comparison true no matter what recovery does.
-	ec_data_stripe_osts $tf 4
+	ec_data_stripe_osts $tf $EC_DSTRIPE
 	ec_start_read_fault $tf "${EC_STRIPE_OSTS[@]}"
 	stack_trap "ec_stop_read_fault"
 
 	# EC component should recover via parity
-	local sum_comp2_after=$(dd if=$tf bs=1M skip=4 count=12 \
-		2>/dev/null | md5sum | awk '{print $1}')
+	local sum_comp2_after=$(dd if=$tf bs=1M skip=$EC_DSTRIPE \
+		count=$comp2_mb 2>/dev/null | md5sum | awk '{print $1}')
 	[[ "$sum_comp2" == "$sum_comp2_after" ]] ||
 		error "EC recovery failed: $sum_comp2 vs $sum_comp2_after"
 	echo "** EC+non-EC mixed layout recovery successful"
@@ -9012,16 +9015,15 @@ test_47b() {
 run_test 47b "test EC recovery with EC and non-EC components in PFL"
 
 test_48a() {
-	(( OSTCOUNT >= 6 )) || skip_env "needs >= 6 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	# Create EC file with 4+2 configuration
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
-		error "setstripe --ec 4+2 failed"
+	# Create EC file with the default EC layout
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
+		error "setstripe $EC_ARG failed"
 
 	# Write data
 	dd if=/dev/urandom of=$tf bs=1M count=8 || error "dd failed"
@@ -9056,7 +9058,6 @@ test_48a() {
 run_test 48a "test recovery behavior with stale parity"
 
 test_48b() {
-	(( OSTCOUNT >= 6 )) || skip_env "needs >= 6 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
@@ -9064,19 +9065,22 @@ test_48b() {
 	stack_trap "rm -f $tf"
 
 	# Create PFL file with two EC components to allow partial resync
-	# Component 1: [0, 16M] with 4+2 EC
-	# Component 2: [16M, EOF] with 4+2 EC
-	$LFS setstripe -E 16M -S 1M -c 4 --ec 4+2 \
-		-E eof -S 1M -c 4 --ec 4+2 $tf ||
+	# Component 1: [0, half] (4 raid sets), default EC layout
+	# Component 2: [half, EOF], default EC layout
+	local half=$((4 * EC_DSTRIPE))
+
+	$LFS setstripe -E ${half}M -S 1M -c $EC_DSTRIPE $EC_ARG \
+		-E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe for partial resync test failed"
 
-	# Write 32MB spanning both components
-	dd if=/dev/urandom of=$tf bs=1M count=32 || error "dd failed"
+	# Write 2 * half MiB spanning both components
+	dd if=/dev/urandom of=$tf bs=1M count=$((2 * half)) ||
+		error "dd failed"
 
 	# Get checksums for both halves
-	local sum_first=$(dd if=$tf bs=1M count=16 2>/dev/null |
+	local sum_first=$(dd if=$tf bs=1M count=$half 2>/dev/null |
 		md5sum | awk '{print $1}')
-	local sum_second=$(dd if=$tf bs=1M skip=16 count=16 2>/dev/null |
+	local sum_second=$(dd if=$tf bs=1M skip=$half count=$half 2>/dev/null |
 		md5sum | awk '{print $1}')
 
 	# Resync the whole file.  A component-qualified resync is not
@@ -9091,11 +9095,11 @@ test_48b() {
 	$LFS mirror resync $tf || error "mirror resync failed"
 
 	# Overwrite second half to make its parity stale
-	dd if=/dev/urandom of=$tf bs=1M seek=16 count=16 conv=notrunc ||
+	dd if=/dev/urandom of=$tf bs=1M seek=$half count=$half conv=notrunc ||
 		error "overwrite second half failed"
 
 	# Update checksum for second half after overwrite
-	sum_second=$(dd if=$tf bs=1M skip=16 count=16 2>/dev/null |
+	sum_second=$(dd if=$tf bs=1M skip=$half count=$half 2>/dev/null |
 		md5sum | awk '{print $1}')
 
 	# Now first half has valid parity, second half has stale parity
@@ -9105,7 +9109,7 @@ test_48b() {
 	stack_trap "ec_stop_read_fault"
 
 	# First half should recover correctly (valid parity)
-	local sum_first_after=$(dd if=$tf bs=1M count=16 2>/dev/null |
+	local sum_first_after=$(dd if=$tf bs=1M count=$half 2>/dev/null |
 		md5sum | awk '{print $1}')
 	[[ "$sum_first" == "$sum_first_after" ]] ||
 		error "First half recovery failed: $sum_first vs" \
@@ -9118,7 +9122,7 @@ test_48b() {
 	local out=$TMP/$tfile.second
 	stack_trap "rm -f $out"
 
-	if dd if=$tf of=$out bs=1M skip=16 count=16 2>/dev/null; then
+	if dd if=$tf of=$out bs=1M skip=$half count=$half 2>/dev/null; then
 		local sum_second_after=$(md5sum $out | awk '{print $1}')
 
 		[[ "$sum_second" == "$sum_second_after" ]] ||
@@ -9132,16 +9136,15 @@ test_48b() {
 run_test 48b "test recovery with partially stale parity"
 
 test_48c() {
-	(( OSTCOUNT >= 6 )) || skip_env "needs >= 6 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	# Create EC file with 4+2 configuration
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
-		error "setstripe --ec 4+2 failed"
+	# Create EC file with the default EC layout
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
+		error "setstripe $EC_ARG failed"
 
 	# Write initial data
 	dd if=/dev/urandom of=$tf bs=1M count=8 || error "initial dd failed"
@@ -9279,7 +9282,6 @@ test_49a() {
 run_test 49a "test concurrent reads during EC recovery"
 
 test_49b() {
-	(( OSTCOUNT >= 6 )) || skip_env "needs >= 6 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
@@ -9287,9 +9289,9 @@ test_49b() {
 	stack_trap "rm -f $tf"
 	local tf_other=$DIR/${tfile}_other
 
-	# Create EC file with 4+2 configuration
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
-		error "setstripe --ec 4+2 failed"
+	# Create EC file with the default EC layout
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
+		error "setstripe $EC_ARG failed"
 
 	# Write data
 	dd if=/dev/urandom of=$tf bs=1M count=32 ||
@@ -9319,10 +9321,19 @@ test_49b() {
 	done
 	stack_trap "rm -f ${tf_other}_*"
 
-	echo "** Write during recovery: Disabling" \
-		"OSTs ${safe_osts[0]} and ${safe_osts[1]}"
-	ec_deactivate_ost ${safe_osts[0]}
-	ec_deactivate_ost ${safe_osts[1]}
+	# Failing two OSTs needs two parity stripes; with one, fail one.
+	local down=(${safe_osts[0]})
+	local o
+
+	if (( EC_CSTRIPE >= 2 )); then
+		down+=(${safe_osts[1]})
+	else
+		echo "** 1 parity stripe: skipping the second OST failure"
+	fi
+	echo "** Write during recovery: Disabling OSTs ${down[*]}"
+	for o in "${down[@]}"; do
+		ec_deactivate_ost $o
+	done
 
 	# Start recovery read in background
 	local read_result=$TMP/read_result_$$
@@ -9365,16 +9376,15 @@ test_49b() {
 run_test 49b "test writes to other files during EC recovery"
 
 test_49c() {
-	(( OSTCOUNT >= 6 )) || skip_env "needs >= 6 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	# Create EC file with 4+2 configuration
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
-		error "setstripe --ec 4+2 failed"
+	# Create EC file with the default EC layout
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
+		error "setstripe $EC_ARG failed"
 
 	dd if=/dev/urandom of=$tf bs=1M count=32 ||
 		error "dd failed"
@@ -9393,7 +9403,7 @@ test_49c() {
 	# happen.  Give it a second file whose parity really is stale.
 	local tf2=$DIR/$tfile.stale
 
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf2 ||
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf2 ||
 		error "setstripe $tf2 failed"
 	dd if=/dev/urandom of=$tf2 bs=1M count=8 || error "dd $tf2 failed"
 	$LFS mirror resync $tf2 || error "resync $tf2 failed"
@@ -9401,10 +9411,19 @@ test_49c() {
 		error "overwrite $tf2 failed"
 	stack_trap "rm -f $tf2"
 
-	echo "** Resync during recovery: Disabling" \
-		"OSTs ${safe_osts[0]} and ${safe_osts[1]}"
-	ec_deactivate_ost ${safe_osts[0]}
-	ec_deactivate_ost ${safe_osts[1]}
+	# Failing two OSTs needs two parity stripes; with one, fail one.
+	local down=(${safe_osts[0]})
+	local o
+
+	if (( EC_CSTRIPE >= 2 )); then
+		down+=(${safe_osts[1]})
+	else
+		echo "** 1 parity stripe: skipping the second OST failure"
+	fi
+	echo "** Resync during recovery: Disabling OSTs ${down[*]}"
+	for o in "${down[@]}"; do
+		ec_deactivate_ost $o
+	done
 	cancel_lru_locks osc
 
 	# Start recovery read in background
@@ -9422,8 +9441,8 @@ test_49c() {
 		echo "** Resync succeeded" ||
 		echo "** Resync failed (expected with OSTs down)"
 
-	# Two failed OSTs is within a 4+2 layout's tolerance, so the read
-	# has to succeed with the right data whether or not the competing
+	# The failed OSTs are within the layout's parity tolerance, so the
+	# read has to succeed with the right data whether or not the competing
 	# resync got anywhere.
 	wait $read_pid || error "recovery read failed during resync"
 
@@ -9438,15 +9457,14 @@ test_49c() {
 run_test 49c "test mirror resync during EC recovery"
 
 test_49d() {
-	(( OSTCOUNT >= 6 )) || skip_env "needs >= 6 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
-		error "setstripe --ec 4+2 failed"
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
+		error "setstripe $EC_ARG failed"
 
 	dd if=/dev/urandom of=$tf bs=1M count=64 ||
 		error "dd failed"
@@ -9458,10 +9476,19 @@ test_49d() {
 	(( ${#safe_osts[@]} >= 2 )) ||
 		skip_env "need >= 2 safe data OSTs"
 
-	echo "** OST reactivation: Disabling" \
-		"OSTs ${safe_osts[0]} and ${safe_osts[1]}"
-	ec_deactivate_ost ${safe_osts[0]}
-	ec_deactivate_ost ${safe_osts[1]}
+	# Failing two OSTs needs two parity stripes; with one, fail one.
+	local down=(${safe_osts[0]})
+	local o
+
+	if (( EC_CSTRIPE >= 2 )); then
+		down+=(${safe_osts[1]})
+	else
+		echo "** 1 parity stripe: skipping the second OST failure"
+	fi
+	echo "** OST reactivation: Disabling OSTs ${down[*]}"
+	for o in "${down[@]}"; do
+		ec_deactivate_ost $o
+	done
 	cancel_lru_locks osc
 
 	# Start recovery read in background
@@ -9474,8 +9501,9 @@ test_49d() {
 	# Brief delay then reactivate OSTs mid-read
 	sleep 0.5
 	echo "** Reactivating OSTs during read..."
-	ec_reactivate_ost ${safe_osts[0]}
-	ec_reactivate_ost ${safe_osts[1]}
+	for o in "${down[@]}"; do
+		ec_reactivate_ost $o
+	done
 	echo "** OSTs reactivated"
 
 	# Wait for read to complete
@@ -9746,7 +9774,6 @@ test_49h() {
 run_test 49h "mmap read with a stopped EC data OST"
 
 test_50a() {
-	(( OSTCOUNT >= 6 )) || skip_env "needs >= 6 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
@@ -9763,9 +9790,9 @@ test_50a() {
 		stack_trap "umount_client $MOUNT2"
 	fi
 
-	# Create EC file with 4+2 configuration
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
-		error "setstripe --ec 4+2 failed"
+	# Create EC file with the default EC layout
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
+		error "setstripe $EC_ARG failed"
 
 	# Write data
 	dd if=/dev/urandom of=$tf bs=1M count=16 || error "dd failed"
@@ -9779,11 +9806,19 @@ test_50a() {
 	ec_classify_osts $tf
 	(( ${#safe_osts[@]} >= 2 )) ||
 		skip_env "need >= 2 safe data OSTs"
-	echo "** Multi-mount test: Disabling OSTs ${safe_osts[0]} and" \
-		"${safe_osts[1]}"
+	# Failing two OSTs needs two parity stripes; with one, fail one.
+	local down=(${safe_osts[0]})
+	local o
 
-	ec_deactivate_ost ${safe_osts[0]}
-	ec_deactivate_ost ${safe_osts[1]}
+	if (( EC_CSTRIPE >= 2 )); then
+		down+=(${safe_osts[1]})
+	else
+		echo "** 1 parity stripe: skipping the second OST failure"
+	fi
+	echo "** Multi-mount test: Disabling OSTs ${down[*]}"
+	for o in "${down[@]}"; do
+		ec_deactivate_ost $o
+	done
 	cancel_lru_locks osc
 
 	# Both mounts read simultaneously
@@ -9817,7 +9852,6 @@ test_50a() {
 run_test 50a "test both mounts read same EC file during recovery"
 
 test_50b() {
-	(( OSTCOUNT >= 6 )) || skip_env "needs >= 6 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
@@ -9834,9 +9868,9 @@ test_50b() {
 		stack_trap "umount_client $MOUNT2"
 	fi
 
-	# Create EC file with 4+2 configuration
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
-		error "setstripe --ec 4+2 failed"
+	# Create EC file with the default EC layout
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
+		error "setstripe $EC_ARG failed"
 
 	# Write data
 	dd if=/dev/urandom of=$tf bs=1M count=32 || error "dd failed"
@@ -9855,11 +9889,19 @@ test_50b() {
 	ec_classify_osts $tf
 	(( ${#safe_osts[@]} >= 2 )) ||
 		skip_env "need >= 2 safe data OSTs"
-	echo "** Interleaved reads: Disabling OSTs ${safe_osts[0]} and" \
-		"${safe_osts[1]}"
+	# Failing two OSTs needs two parity stripes; with one, fail one.
+	local down=(${safe_osts[0]})
+	local o
 
-	ec_deactivate_ost ${safe_osts[0]}
-	ec_deactivate_ost ${safe_osts[1]}
+	if (( EC_CSTRIPE >= 2 )); then
+		down+=(${safe_osts[1]})
+	else
+		echo "** 1 parity stripe: skipping the second OST failure"
+	fi
+	echo "** Interleaved reads: Disabling OSTs ${down[*]}"
+	for o in "${down[@]}"; do
+		ec_deactivate_ost $o
+	done
 	cancel_lru_locks osc
 
 	# Interleaved reads from different offsets
@@ -10115,16 +10157,15 @@ test_51c() {
 run_test 51c "rebuilt EC pages do not pin the page cache"
 
 test_52b() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	# 4+2 EC: pcount=2, so 3 data OSTs down = unrecoverable
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
-		error "setstripe --ec 4+2 failed"
+	# EC_CSTRIPE + 1 data OSTs down exceeds the parity: unrecoverable
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
+		error "setstripe $EC_ARG failed"
 	dd if=/dev/urandom of=$tf bs=1M count=8 ||
 		error "dd failed"
 	$LFS mirror resync $tf || error "resync failed"
@@ -10132,19 +10173,23 @@ test_52b() {
 	local sum_before=$(md5sum $tf | awk '{print $1}')
 
 	ec_classify_osts $tf
-	(( ${#safe_osts[@]} >= 3 )) ||
+	local nfail=$((EC_CSTRIPE + 1))
+
+	(( ${#safe_osts[@]} >= nfail )) ||
 		skip_env "not enough safe data OSTs (${#safe_osts[@]})"
 
-	echo "** Over-degradation: disabling 3 data OSTs:" \
-		"${safe_osts[0]}, ${safe_osts[1]}," \
-		"${safe_osts[2]}"
+	local victims=(${safe_osts[@]:0:nfail})
+	local o
 
-	ec_deactivate_ost ${safe_osts[0]}
-	ec_deactivate_ost ${safe_osts[1]}
-	ec_deactivate_ost ${safe_osts[2]}
+	echo "** Over-degradation: disabling $nfail data OSTs:" \
+		"${victims[*]}"
+
+	for o in "${victims[@]}"; do
+		ec_deactivate_ost $o
+	done
 	cancel_lru_locks osc
 
-	# Read must fail: 3 lost data stripes exceed the pcount=2 parity
+	# Read must fail: EC_CSTRIPE + 1 lost data stripes exceed the parity
 	# capacity, so there is nothing left to reconstruct from and an
 	# error is the only correct answer.  Handing back bytes at all is
 	# silent corruption, and handing back the original content means
@@ -10158,26 +10203,28 @@ test_52b() {
 	if (( rc == 0 )); then
 		[[ "$sum_before" != "$sum_after" ]] ||
 			error "over-degradation returned the original data," \
-				"so failing 3 of 4 data OSTs had no effect"
+				"so failing $nfail of $EC_DSTRIPE data OSTs" \
+				"had no effect"
 		error "over-degradation returned data ($sum_after) instead" \
-			"of an error with 3 of 4 data OSTs down"
+			"of an error with $nfail of $EC_DSTRIPE data OSTs down"
 	fi
 	echo "** Over-degradation correctly returned read error (rc=$rc)"
 }
 run_test 52b "test EC over-degradation (pcount+1 data OSTs down)"
 
 test_52c() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
+	(( EC_CSTRIPE >= 2 )) ||
+		skip "needs 2 parity stripes for data + parity down"
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	# 4+2 EC: lose 1 data + 1 parity. Still recoverable
-	# since 1 parity remains for the 1 lost data stripe.
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
-		error "setstripe --ec 4+2 failed"
+	# EC with 2+ parity: lose 1 data + 1 parity. Still recoverable
+	# since a parity stripe remains for the 1 lost data stripe.
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
+		error "setstripe $EC_ARG failed"
 	dd if=/dev/urandom of=$tf bs=1M count=8 ||
 		error "dd failed"
 	$LFS mirror resync $tf || error "resync failed"
@@ -10216,7 +10263,7 @@ test_52c() {
 	ec_deactivate_ost $par_victim
 	cancel_lru_locks osc
 
-	# With 4+2, losing 1 data + 1 parity = 2 failures
+	# With 2+ parity, losing 1 data + 1 parity = 2 failures
 	# total, within pcount tolerance. The remaining
 	# parity stripe provides enough data to recover
 	# the single lost data stripe.
