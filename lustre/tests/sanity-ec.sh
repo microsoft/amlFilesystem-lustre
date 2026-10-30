@@ -13717,7 +13717,6 @@ test_72a() {
 run_test 72a "enable_erasure_coding=0 stops EC creation and parity rebuild"
 
 test_73a() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
@@ -13725,7 +13724,7 @@ test_73a() {
 	stack_trap "rm -f $tf"
 	local sz=16
 
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe failed"
 	dd if=/dev/urandom of=$tf bs=1M count=$sz ||
 		error "dd failed"
@@ -13784,7 +13783,6 @@ test_73a() {
 run_test 73a "EC random/non-sequential reads during recovery"
 
 test_73b() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
 	# need allocate-mode fallocate: osd-zfs only implements punch
 	check_fallocate_or_skip ost1 alloc
@@ -13794,7 +13792,7 @@ test_73b() {
 
 	stack_trap "rm -f $tf"
 
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe failed"
 
 	# Fallocate 16M, then write 8M into the middle
@@ -13828,7 +13826,7 @@ test_73b() {
 	# Also test pure fallocate (no dd overwrites)
 	local tf2=$DIR/${tfile}.pure
 	stack_trap "rm -f $tf2"
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf2 ||
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf2 ||
 		error "setstripe tf2 failed"
 	fallocate -l 8M $tf2 ||
 		error "fallocate tf2 failed"
@@ -13855,14 +13853,13 @@ test_73b() {
 run_test 73b "EC recovery after fallocate"
 
 test_73d() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe failed"
 
 	# Seed the file with initial data, resync parity
@@ -13898,16 +13895,20 @@ test_73d() {
 		error "O_APPEND 1-down: $sum != $got"
 	echo "  O_APPEND 1-down OK"
 
-	# 2-down degraded read
-	ec_deactivate_ost ${safe_osts[0]}
-	ec_deactivate_ost ${safe_osts[1]}
-	cancel_lru_locks osc
-	got=$(md5sum $tf | awk '{print $1}')
-	ec_reactivate_ost ${safe_osts[1]}
-	ec_reactivate_ost ${safe_osts[0]}
-	[[ "$sum" == "$got" ]] ||
-		error "O_APPEND 2-down: $sum != $got"
-	echo "  O_APPEND 2-down OK"
+	# 2-down degraded read (needs 2 parity stripes)
+	if (( EC_CSTRIPE >= 2 )); then
+		ec_deactivate_ost ${safe_osts[0]}
+		ec_deactivate_ost ${safe_osts[1]}
+		cancel_lru_locks osc
+		got=$(md5sum $tf | awk '{print $1}')
+		ec_reactivate_ost ${safe_osts[1]}
+		ec_reactivate_ost ${safe_osts[0]}
+		[[ "$sum" == "$got" ]] ||
+			error "O_APPEND 2-down: $sum != $got"
+		echo "  O_APPEND 2-down OK"
+	else
+		echo "  O_APPEND 2-down skipped: 1 parity stripe"
+	fi
 
 	# Append in degraded mode. The BRW_READ_BULK fault
 	# leaves the OSC import active and fails only reads,
@@ -13945,13 +13946,12 @@ test_73d() {
 run_test 73d "EC O_APPEND during degraded mode"
 
 test_73e() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 	local sz=128
 
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe failed"
 	stack_trap "rm -f $tf"
 
@@ -13977,23 +13977,27 @@ test_73e() {
 	local got=$(md5sum $tf | awk '{print $1}')
 	ec_reactivate_ost $v1
 	# NOTE: large file recovery exercises many RAID
-	# sets (128M / 4M swidth = 32 sets). Failure may
+	# sets (128M / EC_DSTRIPE MiB swidth). Failure may
 	# indicate offset calculation bugs that only
 	# manifest at higher offsets.
 	[[ "$sum" == "$got" ]] ||
 		error "large ${sz}M 1-down: $sum != $got"
 	echo "  ${sz}M 1-down OK"
 
-	# 2-down: two data OST failures
-	ec_deactivate_ost ${safe_osts[0]}
-	ec_deactivate_ost ${safe_osts[1]}
-	cancel_lru_locks osc
-	got=$(md5sum $tf | awk '{print $1}')
-	ec_reactivate_ost ${safe_osts[1]}
-	ec_reactivate_ost ${safe_osts[0]}
-	[[ "$sum" == "$got" ]] ||
-		error "large ${sz}M 2-down: $sum != $got"
-	echo "  ${sz}M 2-down OK"
+	# 2-down: two data OST failures (needs 2 parity stripes)
+	if (( EC_CSTRIPE >= 2 )); then
+		ec_deactivate_ost ${safe_osts[0]}
+		ec_deactivate_ost ${safe_osts[1]}
+		cancel_lru_locks osc
+		got=$(md5sum $tf | awk '{print $1}')
+		ec_reactivate_ost ${safe_osts[1]}
+		ec_reactivate_ost ${safe_osts[0]}
+		[[ "$sum" == "$got" ]] ||
+			error "large ${sz}M 2-down: $sum != $got"
+		echo "  ${sz}M 2-down OK"
+	else
+		echo "  ${sz}M 2-down skipped: 1 parity stripe"
+	fi
 
 	# Spot-check: read a few individual blocks at
 	# high offsets to verify per-stripe recovery
@@ -14154,15 +14158,14 @@ test_74b() {
 run_test 74b "truncate(0) replaces EC layout on stopped OST"
 
 test_75a() {
-	(( OSTCOUNT >= 6 )) || skip_env "needs >= 6 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
-		error "setstripe --ec 4+2 failed"
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
+		error "setstripe $EC_ARG failed"
 	dd if=/dev/urandom of=$tf bs=1M count=8 ||
 		error "dd failed"
 	$LFS mirror resync $tf || error "resync failed"
@@ -14236,7 +14239,6 @@ test_75a() {
 run_test 75a "EC stat/getattr during degraded mode"
 
 test_75b() {
-	(( OSTCOUNT >= 6 )) || skip_env "needs >= 6 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
@@ -14245,8 +14247,8 @@ test_75b() {
 	local iterations=50
 	local fail_count=0
 
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
-		error "setstripe --ec 4+2 failed"
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
+		error "setstripe $EC_ARG failed"
 
 	ec_classify_osts $tf
 	(( ${#safe_osts[@]} >= 1 )) ||
@@ -14254,7 +14256,7 @@ test_75b() {
 
 	local i sum got
 	for ((i = 0; i < iterations; i++)); do
-		dd if=/dev/urandom of=$tf bs=1M count=4 \
+		dd if=/dev/urandom of=$tf bs=1M count=$EC_DSTRIPE \
 			conv=notrunc 2>/dev/null ||
 			error "dd failed iter $i"
 		$LFS mirror resync $tf 2>/dev/null ||
@@ -14329,15 +14331,14 @@ test_75c() {
 run_test 75c "EC stripe rotation collision in PFL"
 
 test_75d() {
-	(( OSTCOUNT >= 6 )) || skip_env "needs >= 6 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
-		error "setstripe --ec 4+2 failed"
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
+		error "setstripe $EC_ARG failed"
 	dd if=/dev/urandom of=$tf bs=1M count=8 ||
 		error "dd failed"
 	$LFS mirror resync $tf ||
@@ -14369,7 +14370,7 @@ test_75d() {
 	if [[ "$ost1_FSTYPE" != "zfs" ]]; then
 		local tfs=$DIR/$tfile.sparse
 
-		$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tfs ||
+		$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tfs ||
 			error "setstripe sparse failed"
 		stack_trap "rm -f $tfs"
 		dd if=/dev/urandom of=$tfs bs=1M count=1 seek=5 \
@@ -14428,7 +14429,6 @@ test_75d() {
 run_test 75d "EC lfs mirror verify in degraded mode"
 
 test_75e() {
-	(( OSTCOUNT >= 6 )) || skip_env "needs >= 6 OSTs"
 	enable_ec
 
 	local tdir=$DIR/$tdir
@@ -14436,14 +14436,14 @@ test_75e() {
 	stack_trap "rm -rf $tdir"
 
 	# Set EC default on directory
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tdir ||
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tdir ||
 		error "setstripe on dir failed"
 
 	# Create files that inherit directory layout
 	local i tf sum got
 	for ((i = 0; i < 5; i++)); do
 		tf=$tdir/file.$i
-		dd if=/dev/urandom of=$tf bs=1M count=4 \
+		dd if=/dev/urandom of=$tf bs=1M count=$EC_DSTRIPE \
 			2>/dev/null ||
 			error "dd failed for file.$i"
 	done
@@ -14454,8 +14454,8 @@ test_75e() {
 		local cstripe
 		cstripe=$($LFS getstripe $tf |
 			awk '/lcme_cstripe_count:/ {print $2}')
-		(( cstripe == 2 )) ||
-			error "file.$i: cstripe $cstripe != 2"
+		(( cstripe == EC_CSTRIPE )) ||
+			error "file.$i: cstripe $cstripe != $EC_CSTRIPE"
 	done
 
 	# Resync all
