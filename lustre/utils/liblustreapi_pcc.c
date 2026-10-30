@@ -1481,74 +1481,126 @@ out:
 	return yaml;
 }
 
-int llapi_pcc_pin_file(const char *path, __u32 id)
+/*
+ * Fill @buff with the pin xattr from @yaml (read with @err as errno if NULL)
+ * plus a pin for PCC backend @id.  Return 1 if the file is already pinned
+ * for @id, 0 if @buff should be set as the pin xattr, or a negative errno.
+ */
+static int pcc_pin_xattr_add(struct cYAML *yaml, int err, __u32 id,
+			     char *buff, size_t buflen, const char *name)
 {
-	int rc = 0;
-	struct cYAML *yaml, *node;
-	char buff[XATTR_SIZE_MAX];
+	struct cYAML *node;
 
-	yaml = llapi_read_pin_xattr_object(path);
-
-	if (yaml == NULL && errno == ENODATA) {
-		snprintf(buff, sizeof(buff), "[%s: %d]", PIN_YAML_HSM_STR, id);
-		goto set;
-
+	if (!yaml && err == ENODATA) {
+		snprintf(buff, buflen, "[%s: %u]", PIN_YAML_HSM_STR, id);
+		return 0;
 	}
-	if (yaml == NULL) {
-		llapi_error(LLAPI_MSG_ERROR, errno,
-			    "cannot read or parse pin xattr of file '%s'.",
-			    path);
-		rc = -errno;
-		goto out;
+	if (!yaml) {
+		llapi_error(LLAPI_MSG_ERROR, -err,
+			    "cannot read or parse pin xattr of file '%s'",
+			    name);
+		return -err;
 	}
 
 	/* Now we have an valid pin object, search for existing entry */
 	for (node = yaml->cy_child; node != NULL; node = node->cy_next) {
 		if (strcmp(node->cy_string, PIN_YAML_HSM_STR) == 0 &&
 		    node->cy_valueint == id)
-			break;
-	}
-	if (node != NULL) {
-		rc = 0;
-		goto out;
+			return 1;
 	}
 
 	node = cYAML_create_number(yaml, PIN_YAML_HSM_STR, id);
-	if (node == NULL) {
-		rc = -errno;
-		goto out;
-	}
+	if (!node)
+		return errno ? -errno : -ENOMEM;
 
-	rc = llapi_dump_pin_object(yaml, buff, sizeof(buff));
-	if (rc)
-		goto out;
+	return llapi_dump_pin_object(yaml, buff, buflen);
+}
 
-set:
-	rc = setxattr(path, XATTR_LUSTRE_PIN, buff, strlen(buff), 0);
-	if (rc < 0)
+int llapi_pcc_pin_file(const char *path, __u32 id)
+{
+	char buff[XATTR_SIZE_MAX];
+	struct cYAML *yaml;
+	int rc;
+
+	yaml = llapi_read_pin_xattr_object(path);
+	rc = pcc_pin_xattr_add(yaml, yaml ? 0 : errno, id, buff, sizeof(buff),
+			       path);
+	if (rc == 0 &&
+	    setxattr(path, XATTR_LUSTRE_PIN, buff, strlen(buff), 0) < 0)
 		rc = -errno;
-out:
+	cYAML_free_tree(yaml);
+
+	return rc < 0 ? rc : 0;
+}
+
+/**
+ * llapi_pcc_pin_fd() - Pin an open file for a PCC backend
+ * @fd: file descriptor of the file, which may be open read-only
+ * @id: attach ID of the PCC backend
+ *
+ * Return: 0 on success, or a negative errno on failure
+ */
+int llapi_pcc_pin_fd(int fd, __u32 id)
+{
+	char buff[XATTR_SIZE_MAX];
+	char name[32];
+	struct cYAML *yaml;
+	int rc;
+
+	snprintf(name, sizeof(name), "fd %d", fd);
+	yaml = llapi_read_pin_xattr_object_fd(fd);
+	rc = pcc_pin_xattr_add(yaml, yaml ? 0 : errno, id, buff, sizeof(buff),
+			       name);
+	if (rc == 0 &&
+	    fsetxattr(fd, XATTR_LUSTRE_PIN, buff, strlen(buff), 0) < 0)
+		rc = -errno;
+	cYAML_free_tree(yaml);
+
+	return rc < 0 ? rc : 0;
+}
+
+/**
+ * llapi_pcc_pin_fid() - Pin a file given by FID for a PCC backend
+ * @lustre_dir: a directory in the Lustre filesystem, usually the mount point
+ * @fid: FID of the file
+ * @id: attach ID of the PCC backend
+ *
+ * Return: 0 on success, or a negative errno on failure
+ */
+int llapi_pcc_pin_fid(const char *lustre_dir, const struct lu_fid *fid,
+		      __u32 id)
+{
+	int fd;
+	int rc;
+
+	fd = llapi_open_by_fid(lustre_dir, fid, O_RDONLY | O_NONBLOCK);
+	if (fd < 0)
+		return fd;
+
+	rc = llapi_pcc_pin_fd(fd, id);
+	close(fd);
+
 	return rc;
 }
 
-int llapi_pcc_unpin_file(const char *path, __u32 id)
+/*
+ * Fill @buff with the pin xattr from @yaml (read with @err as errno if NULL)
+ * without the pin for PCC backend @id.  Return 1 if the file is not pinned
+ * for @id, 0 if @buff should be set as the pin xattr, or removed if empty,
+ * or a negative errno.
+ */
+static int pcc_pin_xattr_del(struct cYAML *yaml, int err, __u32 id,
+			     char *buff, size_t buflen, const char *name)
 {
-	int rc = 0;
-	struct cYAML *yaml, *node;
-	char buff[XATTR_SIZE_MAX];
+	struct cYAML *node;
 
-	yaml = llapi_read_pin_xattr_object(path);
-
-	if (yaml == NULL && errno == ENODATA) {
-		rc = 0;
-		goto out;
-	}
-	if (yaml == NULL) {
-		llapi_error(LLAPI_MSG_ERROR, errno,
-			    "cannot read or parse pin xattr of file '%s'.",
-			    path);
-		rc = -errno;
-		goto out;
+	if (!yaml && err == ENODATA)
+		return 1;
+	if (!yaml) {
+		llapi_error(LLAPI_MSG_ERROR, -err,
+			    "cannot read or parse pin xattr of file '%s'",
+			    name);
+		return -err;
 	}
 
 	/* We have an valid pin object, search for the entry to be deleted */
@@ -1557,10 +1609,8 @@ int llapi_pcc_unpin_file(const char *path, __u32 id)
 		    node->cy_valueint == id)
 			break;
 	}
-	if (node == NULL) {
-		rc = 0;
-		goto out;
-	}
+	if (!node)
+		return 1;
 
 	/* Remove the node */
 	if (node == yaml->cy_child) {
@@ -1577,18 +1627,84 @@ int llapi_pcc_unpin_file(const char *path, __u32 id)
 	node->cy_prev = node->cy_next = NULL;
 	cYAML_free_tree(node);
 
-	rc = llapi_dump_pin_object(yaml, buff, sizeof(buff));
-	if (rc)
-		goto out;
+	return llapi_dump_pin_object(yaml, buff, buflen);
+}
 
-	if (strlen(buff) == 0)
-		rc = removexattr(path, XATTR_LUSTRE_PIN);
-	else
-		rc = setxattr(path, XATTR_LUSTRE_PIN, buff, strlen(buff), 0);
+int llapi_pcc_unpin_file(const char *path, __u32 id)
+{
+	char buff[XATTR_SIZE_MAX];
+	struct cYAML *yaml;
+	int rc;
 
-	if (rc < 0)
-		rc = -errno;
+	yaml = llapi_read_pin_xattr_object(path);
+	rc = pcc_pin_xattr_del(yaml, yaml ? 0 : errno, id, buff, sizeof(buff),
+			       path);
+	if (rc == 0) {
+		if (strlen(buff) == 0)
+			rc = removexattr(path, XATTR_LUSTRE_PIN);
+		else
+			rc = setxattr(path, XATTR_LUSTRE_PIN, buff,
+				      strlen(buff), 0);
+		if (rc < 0)
+			rc = -errno;
+	}
+	cYAML_free_tree(yaml);
 
-out:
+	return rc < 0 ? rc : 0;
+}
+
+/**
+ * llapi_pcc_unpin_fd() - Unpin an open file for a PCC backend
+ * @fd: file descriptor of the file, which may be open read-only
+ * @id: attach ID of the PCC backend
+ *
+ * Return: 0 on success, or a negative errno on failure
+ */
+int llapi_pcc_unpin_fd(int fd, __u32 id)
+{
+	char buff[XATTR_SIZE_MAX];
+	char name[32];
+	struct cYAML *yaml;
+	int rc;
+
+	snprintf(name, sizeof(name), "fd %d", fd);
+	yaml = llapi_read_pin_xattr_object_fd(fd);
+	rc = pcc_pin_xattr_del(yaml, yaml ? 0 : errno, id, buff, sizeof(buff),
+			       name);
+	if (rc == 0) {
+		if (strlen(buff) == 0)
+			rc = fremovexattr(fd, XATTR_LUSTRE_PIN);
+		else
+			rc = fsetxattr(fd, XATTR_LUSTRE_PIN, buff,
+				       strlen(buff), 0);
+		if (rc < 0)
+			rc = -errno;
+	}
+	cYAML_free_tree(yaml);
+
+	return rc < 0 ? rc : 0;
+}
+
+/**
+ * llapi_pcc_unpin_fid() - Unpin a file given by FID for a PCC backend
+ * @lustre_dir: a directory in the Lustre filesystem, usually the mount point
+ * @fid: FID of the file
+ * @id: attach ID of the PCC backend
+ *
+ * Return: 0 on success, or a negative errno on failure
+ */
+int llapi_pcc_unpin_fid(const char *lustre_dir, const struct lu_fid *fid,
+			__u32 id)
+{
+	int fd;
+	int rc;
+
+	fd = llapi_open_by_fid(lustre_dir, fid, O_RDONLY | O_NONBLOCK);
+	if (fd < 0)
+		return fd;
+
+	rc = llapi_pcc_unpin_fd(fd, id);
+	close(fd);
+
 	return rc;
 }

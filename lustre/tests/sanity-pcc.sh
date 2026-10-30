@@ -5398,6 +5398,145 @@ test_204c() {
 }
 run_test 204c "PCC pin/unpin without attach ID specified"
 
+test_204d() {
+	local loopfile="$TMP/$tfile"
+	local mntpt="/mnt/pcc.$tdir"
+	local hsm_root="$mntpt/$tdir"
+	local xattrname="trusted.pin"
+	local xattrvalue
+	local file
+	local fid
+
+	$LCTL get_param -n mdc.*.connect_flags | grep -q pcc_ro ||
+		skip "Server does not support PCC-RO"
+
+	setup_loopdev $SINGLEAGT $loopfile $mntpt 60
+	do_facet $SINGLEAGT mkdir $hsm_root || error "mkdir $hsm_root failed"
+	setup_pcc_mapping $SINGLEAGT \
+		"projid={100}\ roid=$HSM_ARCHIVE_NUMBER\ pccro=1"
+
+	echo "attach --pin with an attach ID"
+	file=$DIR/$tfile.1
+	do_facet $SINGLEAGT "echo -n pin_attach > $file" ||
+		error "write $file failed"
+	stack_trap "rm -f $file"
+	do_facet $SINGLEAGT $LFS pcc attach --pin -i $HSM_ARCHIVE_NUMBER \
+		$file || error "attach --pin $file failed"
+	check_lpcc_state $file "readonly"
+	xattrvalue=$(do_facet $SINGLEAGT getfattr $file -n $xattrname \
+		     --only-values)
+	[[ "$xattrvalue" =~ "hsm: $HSM_ARCHIVE_NUMBER" ]] ||
+		error "incorrect xattr $xattrname=$xattrvalue"
+
+	echo "attach_fid --pin without an attach ID"
+	file=$DIR/$tfile.2
+	do_facet $SINGLEAGT "echo -n pin_attach_fid > $file" ||
+		error "write $file failed"
+	stack_trap "rm -f $file"
+	fid=$(do_facet $SINGLEAGT $LFS path2fid $file)
+	do_facet $SINGLEAGT $LFS pcc attach_fid -m $MOUNT --pin $fid ||
+		error "attach_fid --pin $fid failed"
+	check_lpcc_state $file "readonly"
+	xattrvalue=$(do_facet $SINGLEAGT getfattr $file -n $xattrname \
+		     --only-values)
+	[[ "$xattrvalue" =~ "hsm: $HSM_ARCHIVE_NUMBER" ]] ||
+		error "incorrect xattr $xattrname=$xattrvalue"
+
+	echo "attach --pin of a directory fails without pinning it"
+	file=$DIR/$tdir
+	do_facet $SINGLEAGT mkdir -p $file || error "mkdir $file failed"
+	do_facet $SINGLEAGT $LFS pcc attach --pin -i $HSM_ARCHIVE_NUMBER \
+		$file && error "attach --pin of directory $file succeeded"
+	! do_facet $SINGLEAGT getfattr -n $xattrname $file ||
+		error "directory $file was pinned"
+}
+run_test 204d "PCC attach and attach_fid with --pin"
+
+# ctime of $1 as stored on the MDT, read through $MOUNT2 of the agent,
+# which has no PCC backend, with that mount's cached MDC locks dropped
+# so that the attached file on $MOUNT is not detached
+mdt_ctime_agent() {
+	local file=$MOUNT2/${1#$MOUNT/}
+	local inst
+
+	inst=$(do_facet $SINGLEAGT $LFS getname -i $MOUNT2) ||
+		error "getname $MOUNT2 failed"
+	do_facet $SINGLEAGT \
+		$LCTL set_param -n ldlm.namespaces.*-mdc-$inst.lru_size=clear
+	do_facet $SINGLEAGT stat -c %Z $file
+}
+
+test_204e() {
+	local loopfile="$TMP/$tfile"
+	local mntpt="/mnt/pcc.$tdir"
+	local hsm_root="$mntpt/$tdir"
+	local file=$DIR/$tfile
+	local xattrname="trusted.pin"
+	local xattrvalue
+	local ctime
+	local step
+	local new
+
+	$LCTL get_param -n mdc.*.connect_flags | grep -q pcc_ro ||
+		skip "Server does not support PCC-RO"
+	(( $MDS1_VERSION >= $(version_code 2.17.62) )) ||
+		skip "Need MDS version at least 2.17.62"
+
+	setup_loopdev $SINGLEAGT $loopfile $mntpt 60
+	do_facet $SINGLEAGT mkdir $hsm_root || error "mkdir $hsm_root failed"
+	setup_pcc_mapping $SINGLEAGT \
+		"projid={100}\ roid=$HSM_ARCHIVE_NUMBER\ pccro=1"
+
+	do_facet $SINGLEAGT "echo -n pin_attached > $file" ||
+		error "write $file failed"
+	stack_trap "rm -f $file"
+	do_facet $SINGLEAGT $LFS pcc attach -i $HSM_ARCHIVE_NUMBER $file ||
+		error "attach $file failed"
+	check_lpcc_state $file "readonly"
+	ctime=$(mdt_ctime_agent $file)
+	echo "ctime of $file after attach: $ctime"
+	# a ctime update would show up as a later second
+	sleep 1
+
+	for step in pin unpin setfattr removexattr; do
+		case $step in
+		pin)
+			do_facet $SINGLEAGT \
+				$LFS pcc pin -i $HSM_ARCHIVE_NUMBER $file ||
+				error "pin $file failed"
+			xattrvalue=$(do_facet $SINGLEAGT \
+				     getfattr --only-values -n $xattrname $file)
+			;;
+		unpin)
+			do_facet $SINGLEAGT \
+				$LFS pcc unpin -i $HSM_ARCHIVE_NUMBER $file ||
+				error "unpin $file failed"
+			;;
+		setfattr)
+			do_facet $SINGLEAGT setfattr -n $xattrname \
+				-v "'$xattrvalue'" $file ||
+				error "set $xattrname on $file failed"
+			;;
+		removexattr)
+			do_facet $SINGLEAGT setfattr -x $xattrname $file ||
+				error "remove $xattrname from $file failed"
+			;;
+		esac
+		check_lpcc_state $file "readonly"
+		new=$(mdt_ctime_agent $file)
+		(( new == ctime )) ||
+			error "$step changed MDT ctime of $file: $ctime -> $new"
+	done
+
+	# stat on $MOUNT would also report the ctime of the PCC copy, which
+	# is the time of the attach, so check the MDT ctime as above
+	do_facet $SINGLEAGT $LCTL \
+		set_param ldlm.namespaces.*mdc*.lru_size=clear
+	new=$(mdt_ctime_agent $file)
+	(( new == ctime )) || error "ctime of $file changed: $ctime -> $new"
+}
+run_test 204e "PCC pin/unpin of an attached file keeps it attached"
+
 pcc_rw_set 0
 complete_test $SECONDS
 check_and_cleanup_lustre

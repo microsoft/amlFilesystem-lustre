@@ -344,19 +344,21 @@ LFS_SUBCMD(mirror);
 command_t pcc_cmdlist[] = {
 	{ .pc_name = "attach", .pc_func = lfs_pcc_attach,
 	  .pc_help = "Attach given files to the Persistent Client Cache.\n"
-		"usage: lfs pcc attach [--id|-i ID] [--readonly|-r] [--write|-w] [--async|-A] FILE [...]\n"
+		"usage: lfs pcc attach [--id|-i ID] [--readonly|-r] [--write|-w] [--async|-A] [--pin|-p] FILE [...]\n"
 		"\t-i: archive ID for PCC\n"
 		"\t-r: readonly attach\n"
 		"\t-w: writeable attach\n"
-		"\t-A: copy data in the background for readonly attach\n" },
+		"\t-A: copy data in the background for readonly attach\n"
+		"\t-p: pin the file in PCC before attaching it\n" },
 	{ .pc_name = "attach_fid", .pc_func = lfs_pcc_attach_fid,
 	  .pc_help = "Attach given files into PCC by FID(s).\n"
-		"usage: lfs pcc attach_fid [--id|-i ID] {--mnt|-m MOUNTPOINT} [--readonly|-r] [--write|-w] [--async|-A] FID [...]\n"
+		"usage: lfs pcc attach_fid [--id|-i ID] {--mnt|-m MOUNTPOINT} [--readonly|-r] [--write|-w] [--async|-A] [--pin|-p] FID [...]\n"
 		"\t-i: archive ID for PCC\n"
 		"\t-m: Lustre mount point\n"
 		"\t-r: readonly attach\n"
 		"\t-w: writeable attach\n"
-		"\t-A: copy data in the background for readonly attach\n" },
+		"\t-A: copy data in the background for readonly attach\n"
+		"\t-p: pin the file in PCC before attaching it\n" },
 	{ .pc_name = "state", .pc_func = lfs_pcc_state,
 	  .pc_help = "Display the PCC state for given files.\n"
 		"usage: lfs pcc state FILE [...]\n" },
@@ -18339,12 +18341,52 @@ static int lfs_getsom(int argc, char **argv)
 	return 0;
 }
 
+/*
+ * Pin a file before attaching it, by @fid in @path if @fid is not NULL, else
+ * by @path.  If *@attach_id is 0, choose the PCC backend here and return its
+ * ID, so that the attach uses the same backend as the pin.
+ */
+static int pcc_pin_for_attach(const char *path, const struct lu_fid *fid,
+			      __u32 *attach_id, enum lu_pcc_type type)
+{
+	struct stat st;
+	int fd;
+	int rc;
+
+	/*
+	 * Only a regular file can be attached, and a pinned directory would
+	 * pass its pin to every file created in it, so check before pinning.
+	 * O_PATH does not open the file, so it does not start an attach.
+	 */
+	fd = fid ? llapi_open_by_fid(path, fid, O_PATH) :
+		   open(path, O_PATH | O_NOFOLLOW);
+	if (fd < 0)
+		return fid ? fd : -errno;
+	rc = fstat(fd, &st) ? -errno : 0;
+	close(fd);
+	if (rc)
+		return rc;
+	if (!S_ISREG(st.st_mode))
+		return S_ISDIR(st.st_mode) ? -EISDIR : -EINVAL;
+
+	if (*attach_id == 0) {
+		rc = llapi_pcc_backend_id_get(path, type, attach_id);
+		if (rc < 0)
+			return rc;
+	}
+
+	/* opening by FID also works on a subdirectory mount */
+	return fid ? llapi_pcc_pin_fid(path, fid, *attach_id) :
+		     llapi_pcc_pin_file(path, *attach_id);
+}
+
 static int lfs_pcc_attach(int argc, char **argv)
 {
 	struct option long_opts[] = {
 	{ .val = 'A',	.name = "async",	.has_arg = no_argument },
 	{ .val = 'h',	.name = "help",	.has_arg = no_argument },
 	{ .val = 'i',	.name = "id",	.has_arg = required_argument },
+	{ .val = 'p',	.name = "pin",	.has_arg = no_argument },
 	{ .val = 'r',	.name = "readonly",	.has_arg = no_argument },
 	{ .val = 'w',	.name = "write",	.has_arg = no_argument },
 	{ .name = NULL } };
@@ -18356,9 +18398,10 @@ static int lfs_pcc_attach(int argc, char **argv)
 	char fullpath[PATH_MAX];
 	enum lu_pcc_type type = LU_PCC_READONLY;
 	enum lu_pcc_type flags = 0;
+	bool pin = false;
 
 	optind = 0;
-	while ((c = getopt_long(argc, argv, "Ahi:rw",
+	while ((c = getopt_long(argc, argv, "Ahi:prw",
 				long_opts, NULL)) != -1) {
 		switch (c) {
 		case 'i':
@@ -18380,6 +18423,9 @@ static int lfs_pcc_attach(int argc, char **argv)
 			break;
 		case 'A':
 			flags |= LU_PCC_FL_ASYNC;
+			break;
+		case 'p':
+			pin = true;
 			break;
 		case '?':
 			return CMD_HELP;
@@ -18411,6 +18457,7 @@ static int lfs_pcc_attach(int argc, char **argv)
 	type |= flags;
 
 	while (optind < argc) {
+		__u32 id = attach_id;
 		int rc2;
 
 		path = argv[optind++];
@@ -18422,11 +18469,23 @@ static int lfs_pcc_attach(int argc, char **argv)
 			continue;
 		}
 
-		rc2 = llapi_pcc_attach(fullpath, attach_id, type);
+		if (pin) {
+			rc2 = pcc_pin_for_attach(fullpath, NULL, &id,
+						 type & LU_PCC_TYPE_MASK);
+			if (rc2 < 0) {
+				fprintf(stderr, "%s: cannot pin '%s': %s\n",
+					argv[0], path, strerror(-rc2));
+				if (rc == 0)
+					rc = rc2;
+				continue;
+			}
+		}
+
+		rc2 = llapi_pcc_attach(fullpath, id, type);
 		if (rc2 < 0) {
 			fprintf(stderr,
 				"%s: cannot attach '%s' to PCC with attach ID '%u': %s\n",
-				argv[0], path, attach_id, strerror(-rc2));
+				argv[0], path, id, strerror(-rc2));
 			if (rc == 0)
 				rc = rc2;
 		}
@@ -18440,19 +18499,22 @@ static int lfs_pcc_attach_fid(int argc, char **argv)
 	{ .val = 'A',	.name = "async",	.has_arg = no_argument },
 	{ .val = 'h',	.name = "help",		.has_arg = no_argument },
 	{ .val = 'i',	.name = "id",		.has_arg = required_argument },
+	{ .val = 'm',	.name = "mnt",		.has_arg = required_argument },
+	{ .val = 'p',	.name = "pin",		.has_arg = no_argument },
 	{ .val = 'r',	.name = "readonly",	.has_arg = no_argument },
 	{ .val = 'w',	.name = "write",	.has_arg = no_argument },
-	{ .val = 'm',	.name = "mnt",		.has_arg = required_argument },
 	{ .name = NULL } };
-	char short_opts[] = "Ahi:m:rw";
+	char short_opts[] = "Ahi:m:prw";
 	int c;
 	int rc = 0;
 	__u32 attach_id = 0;
+	__u32 id;
 	char *end;
 	const char *mntpath = NULL;
 	const char *fidstr;
 	enum lu_pcc_type type = LU_PCC_READONLY;
 	enum lu_pcc_type flags = 0;
+	bool pin = false;
 
 	optind = 0;
 	while ((c = getopt_long(argc, argv, short_opts,
@@ -18480,6 +18542,9 @@ static int lfs_pcc_attach_fid(int argc, char **argv)
 			break;
 		case 'm':
 			mntpath = optarg;
+			break;
+		case 'p':
+			pin = true;
 			break;
 		default:
 			fprintf(stderr, "%s: unrecognized option '%s'\n",
@@ -18517,13 +18582,31 @@ static int lfs_pcc_attach_fid(int argc, char **argv)
 		int rc2;
 
 		fidstr = argv[optind++];
+		id = attach_id;
 
-		rc2 = llapi_pcc_attach_fid_str(mntpath, fidstr,
-					       attach_id, type);
+		if (pin) {
+			struct lu_fid fid;
+
+			rc2 = llapi_fid_parse(fidstr, &fid, NULL);
+			if (rc2 == 0)
+				rc2 = pcc_pin_for_attach(mntpath, &fid, &id,
+						type & LU_PCC_TYPE_MASK);
+			if (rc2 < 0) {
+				fprintf(stderr,
+					"%s: cannot pin '%s' on '%s': %s\n",
+					argv[0], fidstr, mntpath,
+					strerror(-rc2));
+				if (rc == 0)
+					rc = rc2;
+				continue;
+			}
+		}
+
+		rc2 = llapi_pcc_attach_fid_str(mntpath, fidstr, id, type);
 		if (rc2 < 0) {
 			fprintf(stderr,
 				"%s: cannot attach '%s' on '%s' to PCC with attach ID '%u': %s\n",
-				argv[0], fidstr, mntpath, attach_id,
+				argv[0], fidstr, mntpath, id,
 				strerror(-rc2));
 		}
 		if (rc == 0 && rc2 < 0)

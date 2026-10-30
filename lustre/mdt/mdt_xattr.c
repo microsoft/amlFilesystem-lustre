@@ -579,6 +579,7 @@ int mdt_reint_setxattr(struct mdt_thread_info *info,
 	const char		*xattr_name = rr->rr_name.ln_name;
 	int			 xattr_len = rr->rr_eadatalen;
 	enum mds_ibits_locks	 lockpart = MDS_INODELOCK_UPDATE;
+	bool			 ctime_update = true;
 	ktime_t			 kstart = ktime_get();
 	int			 rc;
 	ENTRY;
@@ -661,6 +662,23 @@ int mdt_reint_setxattr(struct mdt_thread_info *info,
 		xattr_name = XATTR_NAME_PIN;
 	}
 
+	if (strcmp(xattr_name, XATTR_NAME_PIN) == 0) {
+		/*
+		 * The pin is set as lustre.pin, or as trusted.pin by root.
+		 * Clients cache xattrs under the XATTR lock, which is still
+		 * taken.  The UPDATE lock would also cancel a combined
+		 * UPDATE|LAYOUT lock on the client, which detaches the file
+		 * from PCC-RO, so pinning an attached file would detach it.
+		 * Like the HSM state, the pin is Lustre-internal and does not
+		 * change ctime, which clients cache under the UPDATE lock.
+		 * A create in a pinned directory inherits the pin under the
+		 * parent UPDATE lock, so it may see the pin before or after
+		 * a concurrent change.
+		 */
+		lockpart &= ~MDS_INODELOCK_UPDATE;
+		ctime_update = false;
+	}
+
 	if (!strcmp(xattr_name, XATTR_NAME_ACL_ACCESS))
 		lockpart |= MDS_INODELOCK_PERM;
 	/* We need to take the lock on behalf of old clients so that newer
@@ -713,14 +731,14 @@ int mdt_reint_setxattr(struct mdt_thread_info *info,
 		buf->lb_len = xattr_len;
 		rc = mo_xattr_set(env, child, buf, xattr_name, flags);
 		/* update ctime after xattr changed */
-		if (rc == 0) {
+		if (rc == 0 && ctime_update) {
 			ma->ma_attr_flags |= MDS_PERM_BYPASS;
 			mo_attr_set(env, child, ma);
 		}
 	} else if (valid & OBD_MD_FLXATTRRM) {
 		rc = mo_xattr_del(env, child, xattr_name);
 		/* update ctime after xattr changed */
-		if (rc == 0) {
+		if (rc == 0 && ctime_update) {
 			ma->ma_attr_flags |= MDS_PERM_BYPASS;
 			mo_attr_set(env, child, ma);
 		}

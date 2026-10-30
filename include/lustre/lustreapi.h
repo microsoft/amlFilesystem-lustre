@@ -1143,7 +1143,13 @@ int llapi_pcc_del(const char *mntpath, const char *pccpath,
 		  enum lu_pcc_cleanup_flags flags);
 int llapi_pcc_clear(const char *mntpath, enum lu_pcc_cleanup_flags flags);
 int llapi_pcc_pin_file(const char *path, __u32 id);
+int llapi_pcc_pin_fd(int fd, __u32 id);
+int llapi_pcc_pin_fid(const char *lustre_dir, const struct lu_fid *fid,
+		      __u32 id);
 int llapi_pcc_unpin_file(const char *path, __u32 id);
+int llapi_pcc_unpin_fd(int fd, __u32 id);
+int llapi_pcc_unpin_fid(const char *lustre_dir, const struct lu_fid *fid,
+			__u32 id);
 int llapi_pcc_backend_id_get(const char *path, enum lu_pcc_type type,
 			     __u32 *id);
 

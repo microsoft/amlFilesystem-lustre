@@ -1,0 +1,127 @@
+.TH LLAPI_PCC_PIN_FILE 3 2026-11-28 "Lustre User API" "Lustre Library Functions"
+.SH NAME
+llapi_pcc_pin_file, llapi_pcc_pin_fd, llapi_pcc_pin_fid, llapi_pcc_unpin_file, llapi_pcc_unpin_fd, llapi_pcc_unpin_fid \- pin and unpin PCC files
+.SH SYNOPSIS
+.nf
+.B #include <lustre/lustreapi.h>
+.PP
+.BI "int llapi_pcc_pin_file(const char *" path ", __u32 " id );
+.PP
+.BI "int llapi_pcc_pin_fd(int " fd ", __u32 " id );
+.PP
+.BI "int llapi_pcc_pin_fid(const char *" lustre_dir ,
+.BI "                      const struct lu_fid *" fid ", __u32 " id );
+.PP
+.BI "int llapi_pcc_unpin_file(const char *" path ", __u32 " id );
+.PP
+.BI "int llapi_pcc_unpin_fd(int " fd ", __u32 " id );
+.PP
+.BI "int llapi_pcc_unpin_fid(const char *" lustre_dir ,
+.BI "                        const struct lu_fid *" fid ", __u32 " id );
+.fi
+.SH DESCRIPTION
+.BR llapi_pcc_pin_file() ,
+.BR llapi_pcc_pin_fd() ,
+and
+.B llapi_pcc_pin_fid()
+pin the file referenced by
+.IR path ,
+by the open file descriptor
+.IR fd ,
+or by
+.I fid
+in the Lustre filesystem containing
+.IR lustre_dir ,
+for the PCC backend with attach ID
+.IR id ,
+so that its PCC copy is not removed from the cache by
+.BR lpcc_purge .
+.I fd
+may be open read-only.  The pins are stored in the
+.B lustre.pin
+extended attribute of the file, and pinning a file again for the same
+.I id
+does nothing.
+.PP
+.BR llapi_pcc_unpin_file() ,
+.BR llapi_pcc_unpin_fd() ,
+and
+.B llapi_pcc_unpin_fid()
+remove the pin for
+.I id
+from the file, and remove the
+.B lustre.pin
+extended attribute if no pins are left.  Unpinning a file that is not
+pinned for
+.I id
+does nothing.
+.SH RETURN VALUES
+These functions return 0 on success or a negative errno value on failure.
+.SH ERRORS
+.TP 15
+.B -EACCES
+The caller does not have write permission on the file.
+.TP
+.B -EINVAL
+The
+.B lustre.pin
+extended attribute of the file cannot be parsed.
+.TP
+.B -EOVERFLOW
+The pins do not fit in the extended attribute.
+.TP
+.B -EPERM
+The caller is not allowed to pin files, see
+.BR mdt.enable_pin_gid (4).
+.BR llapi_pcc_pin_fid ()
+and
+.BR llapi_pcc_unpin_fid ()
+also need
+.B CAP_DAC_READ_SEARCH
+to open the file by FID.
+.PP
+Other errors from
+.BR getxattr (2)
+and
+.BR setxattr (2)
+are returned as well.  Pinning is not atomic, so concurrent pins of one
+file for different IDs may lose one of them.
+.SH EXAMPLES
+Pin a file by FID for attach ID 2 and attach it read-only:
+.PP
+.EX
+#include <lustre/lustreapi.h>
+.PP
+struct lu_fid fid;
+int rc;
+.PP
+rc = llapi_fid_parse(fidstr, &fid, NULL);
+if (rc == 0)
+	rc = llapi_pcc_pin_fid(mntpath, &fid, 2);
+if (rc == 0)
+	rc = llapi_pcc_attach_fid(mntpath, &fid, 2, LU_PCC_READONLY);
+if (rc < 0)
+	fprintf(stderr, "cannot pin and attach %s: %s\\n",
+		fidstr, strerror(-rc));
+.EE
+.SH AVAILABILITY
+.B llapi_pcc_pin_file()
+and
+.B llapi_pcc_unpin_file()
+are part of the
+.BR lustre (7)
+user application interface library since release 2.17.0.
+.BR llapi_pcc_pin_fd() ,
+.BR llapi_pcc_pin_fid() ,
+.BR llapi_pcc_unpin_fd() ,
+and
+.B llapi_pcc_unpin_fid()
+are available since release 2.18.0.
+.\" Added in commit v2_16_50-187-gaae909cf8f
+.SH SEE ALSO
+.BR lfs-pcc-attach (1),
+.BR lfs-pcc-pin (1),
+.BR llapi_open_by_fid (3),
+.BR llapi_pcc_attach (3),
+.BR mdt.enable_pin_gid (4),
+.BR lustreapi (7)

@@ -1,13 +1,13 @@
-.TH LFS-PCC-ATTACH 1 2026-10-17 "Lustre" "Lustre User Utilities"
+.TH LFS-PCC-ATTACH 1 2026-11-20 "Lustre" "Lustre User Utilities"
 .SH NAME
 lfs-pcc-attach \- attach file to local cache filesystem
 .SH SYNOPSIS
 .SY "lfs pcc attach"
-.RB [ -Arw "] [" --id | -i
+.RB [ -Aprw "] [" --id | -i
 .IR ID ]
 .IR FILE \ [...]
 .SY "lfs pcc attach_fid"
-.RB [ -Arw "] [" --id | -i
+.RB [ -Aprw "] [" --id | -i
 .IR ID ]
 .RB { --mnt | -m
 .IR MNTPATH }
@@ -43,6 +43,17 @@ Specify the Lustre client mountpoint for the file
 .IR FID
 to be attached.
 .TP
+.BR -p ", " --pin
+Pin the file for the PCC backend before it is attached, as
+.B lfs pcc pin
+does, so that it is not removed from the cache by
+.BR lpcc_purge .
+Only regular files can be pinned this way.
+If the file cannot be pinned, it is not attached.  If the attach fails,
+the file stays pinned.  Without
+.BR --id ,
+the file is pinned for and attached to the same backend.
+.TP
 .BR -r ", " --readonly
 Attach the file in read-only mode.  This is the default.
 .TP
@@ -70,6 +81,15 @@ and to the PCC-RO copy after that:
 .EX
 .RS
 .B $ lfs pcc attach -r -i 2 -A /mnt/lustre/file
+.RE
+.EE
+.PP
+Pin a file for PCC backend 1 and attach it read-only, so that
+.B lpcc_purge
+does not remove it from the cache:
+.EX
+.RS
+.B $ lfs pcc attach --pin -i 1 /mnt/lustre/file
 .RE
 .EE
 .PP
