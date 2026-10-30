@@ -11909,24 +11909,28 @@ test_58a() {
 run_test 58a "EC parity_used[] with every pair of failed data OSTs"
 
 test_58b() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
+	(( EC_CSTRIPE >= 2 )) ||
+		skip "needs 2 parity stripes for 2 OSTs down"
 
-	# Combined stress: PFL 4+2 with 2 degraded data stripes
+	# Combined stress: PFL EC with 2 degraded data stripes
 	# and stripe rotation from non-zero e_start. Tests the
 	# interaction of parity_eof, err_array, and parity_used[]
 	# all together under PFL offset mapping.
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
-	local sizes="3 5 8 12 17"
+	# Less than one row, just past the boundary, then 2, 3 and 4+ rows
+	# (3 5 8 12 17 for 4+2)
+	local d=$EC_DSTRIPE
+	local sizes="$((d - 1)) $((d + 1)) $((2 * d)) $((3 * d)) $((4 * d + 1))"
 
 	for sz in $sizes; do
 		rm -f $tf
 		$LFS setstripe \
-			-E 4M -S 1M -c 4 --ec 4+2 \
-			-E eof -S 1M -c 4 --ec 4+2 $tf ||
-			error "setstripe PFL 4+2 failed"
+			-E ${EC_DSTRIPE}M -S 1M -c $EC_DSTRIPE $EC_ARG \
+			-E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
+			error "setstripe PFL $EC_ARG failed"
 		dd if=/dev/urandom of=$tf bs=1M count=$sz ||
 			error "dd ${sz}M failed"
 		$LFS mirror resync $tf ||
@@ -11949,33 +11953,37 @@ test_58b() {
 		ec_reactivate_ost $v1
 
 		[[ "$sum" == "$got" ]] ||
-			error "PFL 4+2 sz=${sz}M " \
+			error "PFL $EC_ARG sz=${sz}M " \
 				"OST${v1}+OST${v2}:" \
 				"$sum != $got"
 		echo "  sz=${sz}M OST${v1}+OST${v2} OK"
 	done
 }
-run_test 58b "EC combined PFL 4+2 with 2 degraded + rotation"
+run_test 58b "EC combined PFL with 2 degraded + rotation"
 
 test_59a() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	# PFL: [0,4M) + [4M,EOF), both 4+2 (2 parity for 2-down)
+	# PFL: [0,EC_DSTRIPE M) + [EC_DSTRIPE M,EOF), both the default EC
+	# layout (the 2-down part needs 2 parity stripes)
 	$LFS setstripe \
-		-E 4M -S 1M -c 4 --ec 4+2 \
-		-E eof -S 1M -c 4 --ec 4+2 $tf ||
+		-E ${EC_DSTRIPE}M -S 1M -c $EC_DSTRIPE $EC_ARG \
+		-E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe PFL failed"
 
-	# Write 2M, skip to 6M, write 4M => spans comp boundary
-	dd if=/dev/urandom of=$tf bs=1M count=2 ||
-		error "dd first 2M failed"
-	dd if=/dev/urandom of=$tf bs=1M count=4 seek=6 ||
-		error "dd at offset 6M failed"
+	# Write half of comp1, skip to 2M past the boundary, write 4M
+	# => the hole spans the comp boundary
+	local head=$((EC_DSTRIPE / 2))
+	local seek=$((EC_DSTRIPE + 2))
+
+	dd if=/dev/urandom of=$tf bs=1M count=$head ||
+		error "dd first ${head}M failed"
+	dd if=/dev/urandom of=$tf bs=1M count=4 seek=$seek ||
+		error "dd at offset ${seek}M failed"
 	$LFS mirror resync $tf || error "resync failed"
 
 	local sum=$(md5sum $tf | awk '{print $1}')
@@ -11995,7 +12003,11 @@ test_59a() {
 		echo "  OST$ost OK"
 	done
 
-	# 2-down test (needs pcount >= 2, so 4+2 layout)
+	# 2-down test (needs pcount >= 2)
+	(( EC_CSTRIPE >= 2 )) || {
+		echo "** 1 parity stripe: skipping 2-down"
+		return 0
+	}
 	(( ${#safe_osts[@]} >= 2 )) ||
 		skip_env "need >= 2 safe data OSTs for 2-down"
 
@@ -12098,30 +12110,34 @@ test_60a() {
 run_test 60a "EC recovery after truncate"
 
 test_60d() {
-	(( OSTCOUNT >= 6 )) || skip_env "needs >= 6 OSTs"
+	# >= 4 OSTs so the default EC layout of comp2 differs from 2+1
+	(( OSTCOUNT >= 4 )) || skip_env "needs >= 4 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	# PFL: comp1 [0,16M] 2+1, comp2 [16M,EOF] 4+2
-	$LFS setstripe -E 16M -S 1M -c 2 --ec 2+1 \
-		-E eof -S 1M -c 4 --ec 4+2 $tf ||
+	# PFL: comp1 [0,bnd] 2+1, comp2 [bnd,EOF] default EC layout;
+	# bnd is a multiple of both components' raid set widths
+	local bnd=$((4 * EC_DSTRIPE))
+
+	$LFS setstripe -E ${bnd}M -S 1M -c 2 --ec 2+1 \
+		-E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe PFL failed"
 
-	# Write 32M spanning both components, resync
-	dd if=/dev/urandom of=$tf bs=1M count=32 ||
+	# Write 2 * bnd MiB spanning both components, resync
+	dd if=/dev/urandom of=$tf bs=1M count=$((2 * bnd)) ||
 		error "dd write failed"
 	$LFS mirror resync $tf || error "resync failed"
 
 	# Save comp1 checksum before truncate
-	local sum_comp1=$(dd if=$tf bs=1M count=16 \
+	local sum_comp1=$(dd if=$tf bs=1M count=$bnd \
 		2>/dev/null | md5sum | awk '{print $1}')
 
-	# Truncate at component boundary (16M) — removes comp2
-	$TRUNCATE $tf $((16 * 1024 * 1024)) ||
-		error "truncate to 16M failed"
+	# Truncate at component boundary (bnd) — removes comp2
+	$TRUNCATE $tf $((bnd * 1024 * 1024)) ||
+		error "truncate to ${bnd}M failed"
 	$LFS mirror resync $tf ||
 		error "resync after trunc failed"
 
@@ -12132,9 +12148,9 @@ test_60d() {
 	# Degrade and verify comp1 recovers.  The truncate leaves comp2 in
 	# the layout, so its OSTs stay in the classification even though
 	# nothing reads them now; restrict the choice to comp1's own two
-	# data stripes, both of which still hold 8M of the file.  This
-	# layout needs 9 objects and rarely gets 9 distinct OSTs, so one
-	# of the two usually doubles as parity.
+	# data stripes, both of which still hold half of the file.  This
+	# layout needs 3 + EC_MINSTRIPE objects and rarely gets that many
+	# distinct OSTs, so one of the two usually doubles as parity.
 	ec_pick_data_ost $tf 0 1 ||
 		skip_env "no parity-free data OST in comp1"
 	local victim=$EC_PICKED_OST
@@ -12149,11 +12165,11 @@ test_60d() {
 			"failed: $sum != $got"
 
 	local sz=$(stat -c %s $tf)
-	(( sz == 16 * 1024 * 1024 )) ||
-		error "size mismatch: $sz != 16777216"
+	(( sz == bnd * 1024 * 1024 )) ||
+		error "size mismatch: $sz != $((bnd * 1024 * 1024))"
 
 	# Verify no data beyond comp boundary
-	local tail=$(dd if=$tf bs=1M skip=16 count=1 \
+	local tail=$(dd if=$tf bs=1M skip=$bnd count=1 \
 		2>/dev/null | wc -c)
 	(( tail == 0 )) ||
 		error "got $tail bytes beyond comp boundary"
@@ -12204,19 +12220,18 @@ test_61a() {
 run_test 61a "EC recovery with various file and stripe sizes"
 
 test_61c() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	# PFL: comp1 [0,4M) 4+2 64K stripes (swidth=256K)
-	# comp2 [4M,EOF) 4+2 1M stripes
+	# PFL: comp1 [0,EC_DSTRIPE M) default EC layout, 64K stripes
+	# (swidth=EC_DSTRIPE x 64K), comp2 [EC_DSTRIPE M,EOF) 1M stripes
 	# File stays within comp1 at sub-stripe size
 	$LFS setstripe \
-		-E 4M -S 64K -c 4 --ec 4+2 \
-		-E eof -S 1M -c 4 --ec 4+2 $tf ||
+		-E ${EC_DSTRIPE}M -S 64K -c $EC_DSTRIPE $EC_ARG \
+		-E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe PFL failed"
 
 	# Write less than one 64K stripe (32K)
@@ -12244,15 +12259,16 @@ test_61c() {
 run_test 61c "EC recovery sub-stripe file in PFL with 64K stripes"
 
 test_61d() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
+	(( EC_CSTRIPE >= 2 )) ||
+		skip "needs 2 parity stripes for 2 OSTs down"
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	# 4+2, 1M stripe: sub-stripe file with 2 OSTs down
-	$LFS setstripe -S 1M -c 4 --ec 4+2 $tf ||
+	# Default EC layout, 1M stripe: sub-stripe file with 2 OSTs down
+	$LFS setstripe -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe failed"
 
 	dd if=/dev/urandom of=$tf bs=100K count=1 ||
@@ -12347,22 +12363,24 @@ test_62a() {
 run_test 62a "EC recovery after append writes"
 
 test_62c() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	# PFL: [0,4M) + [4M,EOF), both 4+2
+	# PFL: [0,EC_DSTRIPE M) + [EC_DSTRIPE M,EOF), both the default
+	# EC layout
 	$LFS setstripe \
-		-E 4M -S 1M -c 4 --ec 4+2 \
-		-E eof -S 1M -c 4 --ec 4+2 $tf ||
+		-E ${EC_DSTRIPE}M -S 1M -c $EC_DSTRIPE $EC_ARG \
+		-E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe PFL failed"
 
-	# Write 2M in comp1, resync
-	dd if=/dev/urandom of=$tf bs=1M count=2 ||
-		error "dd 2M failed"
+	# Write half of comp1, resync
+	local head=$((EC_DSTRIPE / 2))
+
+	dd if=/dev/urandom of=$tf bs=1M count=$head ||
+		error "dd ${head}M failed"
 	$LFS mirror resync $tf || error "resync 1 failed"
 
 	# Append to cross into comp2
@@ -12391,15 +12409,14 @@ test_62c() {
 run_test 62c "EC recovery after append crossing PFL boundary"
 
 test_63a() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	# 4+2 layout, 1M stripes
-	$LFS setstripe -S 1M -c 4 --ec 4+2 $tf ||
+	# Default EC layout, 1M stripes
+	$LFS setstripe -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe failed"
 	dd if=/dev/urandom of=$tf bs=1M count=8 ||
 		error "dd 8M failed"
@@ -12426,15 +12443,14 @@ test_63a() {
 run_test 63a "EC recovery cycling through each data OST"
 
 test_63c() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	# 4+2 layout, 1M stripes
-	$LFS setstripe -S 1M -c 4 --ec 4+2 $tf ||
+	# Default EC layout, 1M stripes
+	$LFS setstripe -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe failed"
 	dd if=/dev/urandom of=$tf bs=1M count=8 ||
 		error "dd 8M failed"
@@ -12456,6 +12472,11 @@ test_63c() {
 	[[ "$sum" == "$got1" ]] ||
 		error "1-down OST$v1: $sum != $got1"
 	echo "  1-down OST$v1 OK"
+
+	(( EC_CSTRIPE >= 2 )) || {
+		echo "** 1 parity stripe: skipping 2-down and swap"
+		return 0
+	}
 
 	# Add second failure while first still down
 	ec_deactivate_ost $v2
@@ -12530,7 +12551,6 @@ test_63d() {
 run_test 63d "EC recovery cycling OSTs with PFL multi-raidset layout"
 
 test_64a() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 
 	local tf=$DIR/$tfile
 
@@ -12546,7 +12566,7 @@ test_64a() {
 	fi
 	enable_ec
 
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe failed"
 	dd if=/dev/urandom of=$tf bs=1M count=8 ||
 		error "dd 8M failed"
@@ -12593,7 +12613,6 @@ test_64a() {
 run_test 64a "mount2 EC recovery after mount1 write+resync cycles"
 
 test_64d() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 
 	local tf=$DIR/$tfile
 
@@ -12609,7 +12628,7 @@ test_64d() {
 	fi
 	enable_ec
 
-	$LFS setstripe -E eof -S 1M -c 4 --ec 4+2 $tf ||
+	$LFS setstripe -E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe failed"
 
 	dd if=/dev/urandom of=$tf bs=1M count=4 ||
@@ -12689,31 +12708,37 @@ test_65b() {
 run_test 65b "EC recovery with 4-component PFL layout"
 
 test_65c() {
-	# The layout below is sparse from 2M to 20M, so resync has to find
+	# The layout below is sparse from 2M into comp3, so resync has to find
 	# the holes to know which stripe sets to skip.  ZFS lseek does not
 	# report holes reliably for dirty data, as test 12b describes.
 	[[ "$ost1_FSTYPE" != "zfs" ]] ||
 		skip "LU-14217: lseek holes unreliable on ZFS"
 
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
+	# >= 4 OSTs so the default EC layout differs from comp2's 2+1
+	(( OSTCOUNT >= 4 )) || skip_env "needs >= 4 OSTs"
 	enable_ec
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	# 3 PFL components, data only in comp1 and comp3
+	# 3 PFL components, data only in comp1 and comp3.  comp1 and comp3
+	# use the default EC layout, comp2 2+1; e1 and e2 are multiples of
+	# both raid set widths.
+	local e1=$((2 * EC_DSTRIPE))
+	local e2=$((4 * EC_DSTRIPE))
+
 	$LFS setstripe \
-		-E 4M -S 1M -c 4 --ec 4+2 \
-		-E 16M -S 1M -c 2 --ec 2+1 \
-		-E eof -S 1M -c 4 --ec 4+2 $tf ||
+		-E ${e1}M -S 1M -c $EC_DSTRIPE $EC_ARG \
+		-E ${e2}M -S 1M -c 2 --ec 2+1 \
+		-E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe 3-comp PFL failed"
 
 	# Write 2M in comp1, skip comp2, write 4M in comp3
 	dd if=/dev/urandom of=$tf bs=1M count=2 ||
 		error "dd comp1 2M failed"
-	dd if=/dev/urandom of=$tf bs=1M count=4 seek=20 ||
-		error "dd comp3 at 20M failed"
+	dd if=/dev/urandom of=$tf bs=1M count=4 seek=$((e2 + 4)) ||
+		error "dd comp3 at $((e2 + 4))M failed"
 	$LFS mirror resync $tf || error "resync failed"
 
 	local sum=$(md5sum $tf | awk '{print $1}')
@@ -12736,22 +12761,25 @@ test_65c() {
 run_test 65c "EC recovery with sparse 3-component PFL layout"
 
 test_65d() {
-	(( OSTCOUNT >= 8 )) || skip_env "needs >= 8 OSTs"
 	enable_ec
+	(( EC_CSTRIPE >= 2 )) ||
+		skip "needs 2 parity stripes for 2 OSTs down"
 
 	local tf=$DIR/$tfile
 
 	stack_trap "rm -f $tf"
 
-	# 3 PFL components, all 4+2 for 2-down testing
+	# 3 PFL components, all the default EC layout for 2-down testing
 	$LFS setstripe \
-		-E 4M -S 1M -c 4 --ec 4+2 \
-		-E 16M -S 1M -c 4 --ec 4+2 \
-		-E eof -S 1M -c 4 --ec 4+2 $tf ||
+		-E ${EC_DSTRIPE}M -S 1M -c $EC_DSTRIPE $EC_ARG \
+		-E $((4 * EC_DSTRIPE))M -S 1M -c $EC_DSTRIPE $EC_ARG \
+		-E eof -S 1M -c $EC_DSTRIPE $EC_ARG $tf ||
 		error "setstripe 3-comp PFL failed"
 
-	dd if=/dev/urandom of=$tf bs=1M count=24 ||
-		error "dd 24M failed"
+	local mb=$((6 * EC_DSTRIPE))
+
+	dd if=/dev/urandom of=$tf bs=1M count=$mb ||
+		error "dd ${mb}M failed"
 	$LFS mirror resync $tf || error "resync failed"
 
 	local sum=$(md5sum $tf | awk '{print $1}')
