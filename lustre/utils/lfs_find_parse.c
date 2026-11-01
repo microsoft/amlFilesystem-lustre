@@ -887,6 +887,7 @@ int lfs_find_parse(int argc, char **argv, struct find_param *param,
 {
 	int c, rc;
 	int ret = 0;
+	struct timespec realtime;
 	time_t t;
 	struct option long_opts[] = {
 	{ .val = LFS_ALL_LINKS_OPT,
@@ -1075,7 +1076,12 @@ int lfs_find_parse(int argc, char **argv, struct find_param *param,
 	int isoption;
 	char *endptr;
 
-	time(&t);
+	if (clock_gettime(CLOCK_REALTIME, &realtime) < 0) {
+		fprintf(stderr, "error: can't get realtime\n");
+		ret = errno;
+		goto out;
+	}
+	t = realtime.tv_sec;
 
 	/* all three are out-parameters, so none of them reads back whatever
 	 * the caller happened to leave there when the parse stops early
