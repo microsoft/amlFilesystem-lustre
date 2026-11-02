@@ -42420,6 +42420,69 @@ test_812c() {
 }
 run_test 812c "idle import vs lock enqueue race"
 
+# Put $DIR/$tfile on OST0000 and let the client's import of OST0000 go
+# IDLE, with a short idle_timeout that is restored after the test.
+idle_ost1_import() {
+	local old
+
+	old=$($LCTL get_param -n osc.*.idle_timeout | head -n 1)
+	$LCTL set_param osc.*.idle_timeout=10
+	stack_trap "$LCTL set_param osc.*.idle_timeout=$old" EXIT
+
+	$LFS setstripe -c 1 -i 0 $DIR/$tfile || error "setstripe failed"
+	# ensure ost1 is connected, then let the connection idle
+	stat $DIR/$tfile >/dev/null || error "can't stat"
+	wait_osc_import_state client ost1 FULL
+	cancel_lru_locks osc
+	wait_osc_import_state client ost1 IDLE
+}
+
+test_812d() {
+	local osc="osc.$FSNAME-OST0000-osc-[-0-9a-f]*.active"
+
+	idle_ost1_import
+
+	# the idle import is still usable once deactivated and activated
+	$LCTL set_param $osc=0 || error "deactivate $osc failed"
+	stack_trap "$LCTL set_param $osc=1"
+	$LCTL set_param $osc=1 || error "activate $osc failed"
+	# active=1 does not wait for a reconnect (LU-21040), and with SSK one
+	# is running: the ctx fini RPC of the contexts flushed by active=0
+	# reconnects the idle import
+	wait_osc_import_ready client ost1
+	touch $DIR/$tfile || error "touch after activation failed"
+	echo foo > $DIR/$tfile || error "write after activation failed"
+}
+run_test 812d "an idle import works after deactivation and activation"
+
+test_812e() {
+	local osc="osc.$FSNAME-OST0000-osc-[-0-9a-f]*.active"
+	local pid
+
+	idle_ost1_import
+
+	# hold active=0 in ptlrpc_invalidate_import() for 15s after it set
+	# IMPF_INVALID: an active=1 meanwhile must not clear the bit, or
+	# the invalidation fails its LASSERT
+	#define OBD_FAIL_PTLRPC_CONNECT_RACE	0x531
+	$LCTL set_param fail_loc=0x80000531
+	stack_trap "$LCTL set_param fail_loc=0"
+	$LCTL set_param $osc=0 &
+	pid=$!
+	stack_trap "$LCTL set_param $osc=1"
+	sleep 2
+	$LCTL set_param $osc=1 && error "activated during the invalidation"
+	wait $pid || error "deactivate $osc failed"
+
+	# the refused active=1 cleared IMPF_DEACTIVE, so another active=1
+	# is ignored as a repeat: deactivate and activate again
+	$LCTL set_param $osc=0 || error "deactivate $osc again failed"
+	$LCTL set_param $osc=1 || error "activate $osc failed"
+	wait_osc_import_ready client ost1
+	touch $DIR/$tfile || error "touch after activation failed"
+}
+run_test 812e "activating an idle import during its invalidation"
+
 test_813() {
 	local file_heat_sav=$($LCTL get_param -n llite.*.file_heat 2>/dev/null)
 	[ -z "$file_heat_sav" ] && skip "no file heat support"

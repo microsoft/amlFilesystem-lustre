@@ -272,6 +272,25 @@ int ptlrpc_set_import_active(struct obd_import *imp, bool active, bool async)
 		clear_bit(IMPF_DEACTIVE, imp->imp_flags);
 		obd_import_event(imp->imp_obd, imp, IMP_EVENT_ACTIVATE);
 
+		/* An idle import connects on its next request, but I/O through
+		 * a previously idle import needs to activate it first to avoid
+		 * errors.  Check and clear under one imp_lock, so that a
+		 * racing deactivation or reconnect cannot come in between,
+		 * and not while ptlrpc_invalidate_import() runs, which
+		 * expects IMPF_INVALID to stay set, as ptlrpc_recover_import()
+		 * does.
+		 */
+		spin_lock(&imp->imp_lock);
+		if (imp->imp_state == LUSTRE_IMP_IDLE &&
+		    !test_bit(IMPF_DEACTIVE, imp->imp_flags) &&
+		    !atomic_read(&imp->imp_inval_count)) {
+			clear_bit(IMPF_INVALID, imp->imp_flags);
+			spin_unlock(&imp->imp_lock);
+			obd_import_event(imp->imp_obd, imp, IMP_EVENT_ACTIVE);
+			RETURN(0);
+		}
+		spin_unlock(&imp->imp_lock);
+
 		rc = ptlrpc_recover_import(imp, NULL, async);
 		/* a reconnect already in progress is fine if not waiting */
 		if (async && rc == -EALREADY)
