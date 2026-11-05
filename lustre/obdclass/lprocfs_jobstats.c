@@ -24,6 +24,7 @@ enum js_info_flags {
 };
 
 #define JOB_CLEANUP_BATCH 1024
+#define JOB_LOOKUP_ATTEMPTS 3
 /*
  * JobID formats & JobID environment variable names for supported
  * job schedulers:
@@ -398,14 +399,17 @@ static void job_insert_pos(struct obd_job_stats *stats, struct job_stat *job)
  * @stats: statistics whose trees own the record
  * @jobid: validated, nonempty job identifier
  *
- * Return: referenced job, or an error pointer on allocation or insertion
- * failure
+ * Client insertion retries are limited so concurrent expiry cannot keep
+ * an application operation in the accounting path indefinitely.
+ *
+ * Return: referenced job, or an error pointer on allocation or retry failure
  */
 static struct job_stat *job_lookup(struct obd_job_stats *stats,
 				   const char *jobid)
 {
 	struct job_stat *existing;
 	struct job_stat *job;
+	unsigned int attempts = 0;
 
 	down_read(&stats->ojs_rwsem);
 	job = job_find(stats, jobid);
@@ -427,6 +431,9 @@ static struct job_stat *job_lookup(struct obd_job_stats *stats,
 			up_write(&stats->ojs_rwsem);
 			/* Retry while expiry retains the matching ID. */
 			if (PTR_ERR(existing) != -EAGAIN)
+				break;
+			if (test_bit(OJS_CLIENT, &stats->ojs_flags) &&
+			    ++attempts == JOB_LOOKUP_ATTEMPTS)
 				break;
 			continue;
 		}
@@ -485,6 +492,7 @@ static void job_touch(struct obd_job_stats *stats, struct job_stat *job)
  * * %0 - success, or nothing to count
  * * %-EINVAL - @event out of range, or @jobid too long
  * * %-ENOMEM - a new job could not be allocated
+ * * %-EAGAIN - client insertion collided with expiry too often
  */
 int lprocfs_jobstats_log(struct obd_job_stats *stats, const char *jobid,
 			 int event, long amount)
@@ -603,30 +611,84 @@ static void *lprocfs_jobstats_seq_start(struct seq_file *p, loff_t *pos)
 	return start;
 }
 
+/**
+ * lprocfs_jobstats_client_seq_start() - start a client YAML stream
+ * @p: sequence file whose private data is the job statistics
+ * @pos: zero for the header, otherwise the next job position
+ *
+ * The header has its own position.  A large job record can therefore be
+ * retried after seq_file expands its buffer without losing the header.
+ *
+ * Return: header token, referenced job, or NULL at the end
+ */
+static void *lprocfs_jobstats_client_seq_start(struct seq_file *p, loff_t *pos)
+{
+	struct obd_job_stats *stats = p->private;
+	struct job_stat *job;
+
+	down_read(&stats->ojs_rwsem);
+	if (*pos == 0)
+		return SEQ_START_TOKEN;
+
+	job = job_find_first_pos(stats, *pos);
+	if (job)
+		*pos = job->js_pos_id;
+	return job;
+}
+
+/**
+ * lprocfs_jobstats_seq_next() - advance the iterator reference
+ * @p: sequence file whose private data is the job statistics
+ * @v: current job or the client header token
+ * @pos: current job position, updated for the next record
+ *
+ * The iterator owns one job reference: start() and next() take it, next()
+ * drops the previous one and stop() the last.  show() drops nothing, since
+ * seq_read() calls next() without show() once the user buffer is full.
+ *
+ * Return: referenced next job, or NULL at the end
+ */
 static void *lprocfs_jobstats_seq_next(struct seq_file *p, void *v, loff_t *pos)
 {
+	struct obd_job_stats *stats = p->private;
 	struct job_stat *prev = v;
 	struct job_stat *next;
 
-	next = job_get_next_pos(prev);
+	/* The header holds no job reference; jobs never use pos 0 or 1. */
+	if (v == SEQ_START_TOKEN)
+		next = job_find_first_pos(stats, *pos + 1);
+	else
+		next = job_get_next_pos(prev);
 	if (next)
 		*pos = next->js_pos_id;
 	else
 		++*pos;
-	job_putref(prev);
+	if (v != SEQ_START_TOKEN)
+		job_putref(prev);
 
 	return next;
 }
 
+/**
+ * lprocfs_jobstats_seq_stop() - release iterator ownership after a read
+ * @p: sequence file whose private data is the job statistics
+ * @v: final referenced job, client header token, or NULL at the end
+ */
 static void lprocfs_jobstats_seq_stop(struct seq_file *p, void *v)
 {
 	struct obd_job_stats *stats = p->private;
 	struct job_stat *job = v;
 
-	if (job)
+	if (job && v != SEQ_START_TOKEN)
 		job_putref(job);
-
 	up_read(&stats->ojs_rwsem);
+
+	/*
+	 * Expire idle client jobs during the read. Debugfs protects active
+	 * reads from removal; a release does not have the same protection.
+	 */
+	if (!v && test_bit(OJS_CLIENT, &stats->ojs_flags))
+		lprocfs_job_cleanup(stats, false);
 }
 
 /*
@@ -673,6 +735,13 @@ static inline int width(const char *str, int len)
 	return len - min((int)strlen(str), 15);
 }
 
+/**
+ * lprocfs_jobstats_seq_show() - format one job without consuming its reference
+ * @p: sequence file whose private data is the job statistics
+ * @v: referenced job, or the separate client header token
+ *
+ * Return: zero; seq_file detects an output buffer that needs to grow
+ */
 static int lprocfs_jobstats_seq_show(struct seq_file *p, void *v)
 {
 	struct obd_job_stats *stats = p->private;
@@ -683,6 +752,12 @@ static int lprocfs_jobstats_seq_show(struct seq_file *p, void *v)
 	char escaped[LUSTRE_JOBID_SIZE * 4] = "";
 	char *quote = "", *c, *end;
 	int i, joblen = 0;
+
+	/* Client headers are separate records, safe to retry after overflow. */
+	if (v == SEQ_START_TOKEN) {
+		seq_puts(p, "job_stats:\n");
+		return 0;
+	}
 
 	if (test_and_clear_bit(OJS_HEADER, &stats->ojs_flags))
 		seq_puts(p, "job_stats:\n");
@@ -789,25 +864,56 @@ static const struct seq_operations lprocfs_jobstats_seq_sops = {
 	.stop	= lprocfs_jobstats_seq_stop,
 };
 
+static const struct seq_operations lprocfs_jobstats_client_seq_sops = {
+	.start	= lprocfs_jobstats_client_seq_start,
+	.stop	= lprocfs_jobstats_seq_stop,
+	.next	= lprocfs_jobstats_seq_next,
+	.show	= lprocfs_jobstats_seq_show,
+};
+
+/**
+ * lprocfs_jobstats_seq_open() - select the server or client iterator
+ * @inode: proc inode for servers or debugfs inode for clients
+ * @file: file receiving the sequence state
+ *
+ * Return: zero on success, or a negative error from seq_open()
+ */
 static int lprocfs_jobstats_seq_open(struct inode *inode, struct file *file)
 {
-	struct seq_file *seq;
 	struct obd_job_stats *stats;
+	struct seq_file *seq;
 	int rc;
 
-	rc = seq_open(file, &lprocfs_jobstats_seq_sops);
+	/* debugfs passes the stats in i_private, proc in the entry data */
+	stats = inode->i_private ? inode->i_private : pde_data(inode);
+	if (!stats)
+		return -ENODEV;
+
+	if (test_bit(OJS_CLIENT, &stats->ojs_flags))
+		rc = seq_open(file, &lprocfs_jobstats_client_seq_sops);
+	else
+		rc = seq_open(file, &lprocfs_jobstats_seq_sops);
 	if (rc)
 		return rc;
 
-	stats = pde_data(inode);
-	/* wait for any active cleaning to finish */
-	set_bit(OJS_HEADER, &stats->ojs_flags);
+	/* Keep the server's existing header state separate from clients. */
+	if (!test_bit(OJS_CLIENT, &stats->ojs_flags))
+		set_bit(OJS_HEADER, &stats->ojs_flags);
 	seq = file->private_data;
 	seq->private = stats;
 
 	return 0;
 }
 
+/**
+ * lprocfs_jobstats_seq_write() - clear all records or expire a named job
+ * @file: open job statistics file
+ * @buf: user buffer containing "clear" or an optionally quoted job identifier
+ * @len: bytes in @buf, less than four times LUSTRE_JOBID_SIZE
+ * @off: file offset, unused for control writes
+ *
+ * Return: @len on success, or a negative input, copy, or lookup error
+ */
 static ssize_t lprocfs_jobstats_seq_write(struct file *file,
 					  const char __user *buf,
 					  size_t len, loff_t *off)
@@ -868,24 +974,25 @@ static ssize_t lprocfs_jobstats_seq_write(struct file *file,
 	up_read(&stats->ojs_rwsem);
 	if (!job)
 		return -EINVAL;
+	/*
+	 * A client clear must claim expiry before dropping tree ownership.
+	 * Cleanup or another clear may already own that reference. Keep the
+	 * existing server behavior separate from this client interface.
+	 */
+	if (!test_bit(OJS_CLIENT, &stats->ojs_flags) ||
+	    !test_and_set_bit(JS_EXPIRED, &job->js_flags))
+		job_putref(job);
 	job_putref(job); /* drop ref from job_find() */
-	job_putref(job); /* drop ref to initiate removal */
 
 	return len;
 }
 
 /**
- * lprocfs_jobstats_seq_release() - Clean up the seq file state when the /proc
- * file is closed.
- * @inode: struct inode for seq file being closed
- * @file: struct file for seq file being closed
+ * lprocfs_jobstats_seq_release() - preserve server expiry on file close
+ * @inode: server proc inode
+ * @file: file whose statistics remain owned by the server device
  *
- * This also expires old job stats from the cache after they have been
- * printed in case the system is idle and not generating new jobstats.
- *
- * Return:
- * * %0 on success
- * * %negative errno on failure
+ * Return: result of seq_release()
  */
 static int lprocfs_jobstats_seq_release(struct inode *inode, struct file *file)
 {
@@ -893,17 +1000,26 @@ static int lprocfs_jobstats_seq_release(struct inode *inode, struct file *file)
 	struct obd_job_stats *stats = seq->private;
 
 	lprocfs_job_cleanup(stats, false);
-
 	return seq_release(inode, file);
 }
 
-static const struct proc_ops lprocfs_jobstats_seq_fops = {
+static const struct proc_ops lprocfs_jobstats_proc_fops = {
 	PROC_OWNER(THIS_MODULE)
 	.proc_open	= lprocfs_jobstats_seq_open,
 	.proc_read	= seq_read,
 	.proc_write	= lprocfs_jobstats_seq_write,
 	.proc_lseek	= seq_lseek,
 	.proc_release	= lprocfs_jobstats_seq_release,
+};
+
+/* client devices have no proc directory and get the file under debugfs */
+static const struct file_operations lprocfs_jobstats_debugfs_fops = {
+	.owner		= THIS_MODULE,
+	.open		= lprocfs_jobstats_seq_open,
+	.read		= seq_read,
+	.write		= lprocfs_jobstats_seq_write,
+	.llseek		= seq_lseek,
+	.release	= seq_release,
 };
 
 /**
@@ -938,34 +1054,50 @@ static void jobstats_struct_init(struct obd_job_stats *stats, const char *name,
 }
 
 /**
- * jobstats_file_create() - publish job statistics
+ * jobstats_file_create() - publish server or client job statistics
  * @stats: initialized statistics, still unavailable for logging
- * @proc_dir: proc parent directory
+ * @proc_dir: server proc parent, or NULL for a client
+ * @debugfs_dir: client debugfs parent, or NULL for a server
+ *
+ * Client records are root-only regardless of the mount permissions of the
+ * debugfs parent.
  *
  * Return: zero on success, or a negative file creation error
  */
 static int jobstats_file_create(struct obd_job_stats *stats,
-				struct proc_dir_entry *proc_dir)
+				struct proc_dir_entry *proc_dir,
+				struct dentry *debugfs_dir)
 {
 	struct proc_dir_entry *entry;
+	struct dentry *dentry;
 
-	entry = lprocfs_add_simple(proc_dir, "job_stats", stats,
-				   &lprocfs_jobstats_seq_fops);
-	return IS_ERR(entry) ? PTR_ERR(entry) : 0;
+	/* Servers retain their existing proc interface and permissions. */
+	if (proc_dir) {
+		entry = lprocfs_add_simple(proc_dir, "job_stats", stats,
+					   &lprocfs_jobstats_proc_fops);
+		return IS_ERR(entry) ? PTR_ERR(entry) : 0;
+	}
+
+	dentry = debugfs_create_file("job_stats", 0600, debugfs_dir, stats,
+				     &lprocfs_jobstats_debugfs_fops);
+	if (IS_ERR_OR_NULL(dentry))
+		return dentry ? PTR_ERR(dentry) : -ENOMEM;
+	return 0;
 }
 
 /**
  * lprocfs_jobstats_init() - set up per-job statistics for one device
  * @stats: zeroed structure owned by the caller
  * @name: owner name for messages; must outlive @stats
- * @proc_dir: parent proc directory of the job_stats file
+ * @proc_dir: parent proc directory of the job_stats file, or NULL
+ * @debugfs_dir: parent debugfs directory of the job_stats file, or NULL
  * @cntr_num: number of counters per job
  * @init_fn: initializer for the counters of a new job
  *
- * The job_stats file is created in @proc_dir and goes away with that
- * directory, which must be removed before lprocfs_jobstats_fini().
- * stats->ojs_cntr_num stays zero until this succeeds, so it can be tested
- * to see whether @stats is set up.
+ * Exactly one of @proc_dir and @debugfs_dir is given.  The job_stats file
+ * is created there and goes away with that directory, which must be
+ * removed before lprocfs_jobstats_fini().  stats->ojs_cntr_num stays zero
+ * until this succeeds, so it can be tested to see whether @stats is set up.
  *
  * Return:
  * * %0 - success
@@ -974,7 +1106,8 @@ static int jobstats_file_create(struct obd_job_stats *stats,
  * * negative errno - creating the job_stats file failed
  */
 int lprocfs_jobstats_init(struct obd_job_stats *stats, const char *name,
-			  struct proc_dir_entry *proc_dir, int cntr_num,
+			  struct proc_dir_entry *proc_dir,
+			  struct dentry *debugfs_dir, int cntr_num,
 			  cntr_init_callback init_fn)
 {
 	int rc;
@@ -987,11 +1120,17 @@ int lprocfs_jobstats_init(struct obd_job_stats *stats, const char *name,
 	if (cntr_num <= 0 || cntr_num > USHRT_MAX)
 		RETURN(-EINVAL);
 
-	if (!proc_dir)
+	if (!proc_dir && !debugfs_dir)
+		RETURN(-EINVAL);
+
+	if (proc_dir && debugfs_dir)
 		RETURN(-EINVAL);
 
 	jobstats_struct_init(stats, name, init_fn);
-	rc = jobstats_file_create(stats, proc_dir);
+	if (debugfs_dir)
+		set_bit(OJS_CLIENT, &stats->ojs_flags);
+
+	rc = jobstats_file_create(stats, proc_dir, debugfs_dir);
 	if (rc) {
 		lprocfs_jobstats_fini(stats);
 		RETURN(rc);
@@ -1075,7 +1214,7 @@ int lprocfs_job_stats_init(struct obd_device *obd, int cntr_num,
 	stats = &obd2obt(obd)->obt_jobstats;
 
 	return lprocfs_jobstats_init(stats, obd->obd_name, obd->obd_proc_entry,
-				     cntr_num, init_fn);
+				     NULL, cntr_num, init_fn);
 }
 EXPORT_SYMBOL(lprocfs_job_stats_init);
 

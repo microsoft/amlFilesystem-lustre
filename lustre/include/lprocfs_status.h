@@ -445,11 +445,38 @@ enum ojb_info_flags {
 	OJS_HEADER,		/* seq_show() header */
 	OJS_ACTIVE_JOBS,	/* set while ojs_jobs > 0 */
 	OJS_FINI,		/* set at _fini */
+	OJS_CLIENT,		/* client debugfs interface */
 };
 
 typedef void (*cntr_init_callback)(struct lprocfs_stats *stats,
 				   unsigned int offset,
 				   enum lprocfs_counter_config cntr_umask);
+
+struct ptlrpc_request;
+/*
+ * Called from after_reply() on a client device for every reply that
+ * reports success, with the round trip in microseconds, to count the
+ * request under its job through ptlrpc_jobstats_log().
+ * Batched subrequests are counted separately after their replies are decoded.
+ */
+typedef void (*jobstats_reply_callback)(struct obd_device *obd,
+					struct ptlrpc_request *req, s64 usec);
+
+/*
+ * The first counters of every client job_stats table, in this order: the
+ * BRW completion path logs bytes, wire time and ptlrpcd queue time by
+ * index for osc and for mdc (Data-on-MDT) devices alike.
+ */
+enum lprocfs_jobstats_brw {
+	LPROC_JS_READ_BYTES = 0,
+	LPROC_JS_WRITE_BYTES,
+	LPROC_JS_READ,
+	LPROC_JS_WRITE,
+	LPROC_JS_READ_QUEUE,
+	LPROC_JS_WRITE_QUEUE,
+	LPROC_JS_BRW_LAST,
+};
+
 struct obd_job_stats {
 	struct rb_root		ojs_idtree;	/* root sorted on js_jobid */
 	struct rb_root		ojs_postree;	/* unique id (temporal) root */
@@ -1023,7 +1050,8 @@ extern void target_print_req(void *seq_file, struct ptlrpc_request *req);
 
 /* lprocfs_jobstats.c */
 int lprocfs_jobstats_init(struct obd_job_stats *stats, const char *name,
-			  struct proc_dir_entry *proc_dir, int cntr_num,
+			  struct proc_dir_entry *proc_dir,
+			  struct dentry *debugfs_dir, int cntr_num,
 			  cntr_init_callback init_fn);
 int lprocfs_jobstats_log(struct obd_job_stats *stats, const char *jobid,
 			 int event, long amount);
@@ -1033,6 +1061,24 @@ ssize_t lprocfs_jobstats_cleanup_interval_show(struct obd_job_stats *stats,
 ssize_t lprocfs_jobstats_cleanup_interval_store(struct obd_job_stats *stats,
 						const char *buffer,
 						size_t count);
+int lprocfs_cli_jobstats_init(struct obd_device *obd, int cntr_num,
+			      cntr_init_callback init_fn,
+			      jobstats_reply_callback reply_fn);
+void lprocfs_cli_jobstats_fini(struct obd_device *obd);
+void lprocfs_cli_jobstats_counter_init(struct lprocfs_stats *stats,
+				       unsigned int offset,
+				       enum lprocfs_counter_config cntr_umask,
+				       const char * const *names,
+				       unsigned int count);
+ssize_t cli_enable_job_stats_show(struct kobject *kobj, struct attribute *attr,
+				  char *buf);
+ssize_t cli_enable_job_stats_store(struct kobject *kobj, struct attribute *attr,
+				   const char *buffer, size_t count);
+ssize_t cli_job_cleanup_interval_show(struct kobject *kobj,
+				      struct attribute *attr, char *buf);
+ssize_t cli_job_cleanup_interval_store(struct kobject *kobj,
+				       struct attribute *attr,
+				       const char *buffer, size_t count);
 
 #ifdef CONFIG_LUSTRE_FS_SERVER
 /* lprocfs_jobstats.c, server wrappers */
@@ -1329,7 +1375,8 @@ u64 lprocfs_stats_collector(struct lprocfs_stats *stats, int idx,
 /* lprocfs_jobstats.c */
 static inline
 int lprocfs_jobstats_init(struct obd_job_stats *stats, const char *name,
-			  struct proc_dir_entry *proc_dir, int cntr_num,
+			  struct proc_dir_entry *proc_dir,
+			  struct dentry *debugfs_dir, int cntr_num,
 			  cntr_init_callback init_fn)
 {
 	return 0;
@@ -1360,6 +1407,28 @@ ssize_t lprocfs_jobstats_cleanup_interval_store(struct obd_job_stats *stats,
 						size_t count)
 {
 	return count;
+}
+
+static inline
+int lprocfs_cli_jobstats_init(struct obd_device *obd, int cntr_num,
+			      cntr_init_callback init_fn,
+			      jobstats_reply_callback reply_fn)
+{
+	return 0;
+}
+
+static inline
+void lprocfs_cli_jobstats_fini(struct obd_device *obd)
+{
+}
+
+static inline
+void lprocfs_cli_jobstats_counter_init(struct lprocfs_stats *stats,
+				       unsigned int offset,
+				       enum lprocfs_counter_config cntr_umask,
+				       const char * const *names,
+				       unsigned int count)
+{
 }
 
 static inline

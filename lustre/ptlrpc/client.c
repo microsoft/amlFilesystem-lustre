@@ -1791,6 +1791,13 @@ static int after_reply(struct ptlrpc_request *req)
 		ptlrpc_lprocfs_rpc_sent(req, timediff);
 	}
 
+	/* Decode operation counters only while client collection is enabled. */
+	if (obd->obd_jobstats_reply &&
+	    READ_ONCE(obd->u.cli.cl_enable_job_stats) &&
+	    lustre_msg_get_type(req->rq_repmsg) == PTL_RPC_MSG_REPLY &&
+	    lustre_msg_get_status(req->rq_repmsg) >= 0)
+		obd->obd_jobstats_reply(obd, req, timediff);
+
 	if (lustre_msg_get_type(req->rq_repmsg) != PTL_RPC_MSG_REPLY &&
 	    lustre_msg_get_type(req->rq_repmsg) != PTL_RPC_MSG_ERR) {
 		DEBUG_REQ(D_ERROR, req, "invalid packet received (type=%u)",

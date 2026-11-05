@@ -165,6 +165,7 @@ static struct lu_device *osc_device_fini(const struct lu_env *env,
 
 	ptlrpc_lprocfs_unregister_obd(obd);
 	osc_precleanup_common(obd);
+	lprocfs_cli_jobstats_fini(obd);
 
 	RETURN(NULL);
 }

@@ -1308,6 +1308,30 @@ void ptlrpc_lprocfs_unregister_service(struct ptlrpc_service *svc)
 		lprocfs_stats_free(&svc->srv_stats);
 }
 
+/**
+ * ptlrpc_jobstats_log() - count @amount for the job of @req on a client device
+ * @obd: osc or mdc device that owns the request
+ * @req: request carrying the jobid in its ptlrpc body
+ * @op: counter index of the device's job_stats table
+ * @amount: value to add to the counter
+ *
+ * Does nothing while enable_job_stats is off.
+ */
+void ptlrpc_jobstats_log(struct obd_device *obd, struct ptlrpc_request *req,
+			 int op, long amount)
+{
+	struct client_obd *cli = &obd->u.cli;
+
+	if (!READ_ONCE(cli->cl_enable_job_stats))
+		return;
+
+	/* Telemetry must not fail I/O. */
+	(void)lprocfs_jobstats_log(&cli->cl_jobstats,
+				  lustre_msg_get_jobid(req->rq_reqmsg), op,
+				  amount);
+}
+EXPORT_SYMBOL(ptlrpc_jobstats_log);
+
 void ptlrpc_lprocfs_unregister_obd(struct obd_device *obd)
 {
 	/* cleanup first to allow concurrent access to device's

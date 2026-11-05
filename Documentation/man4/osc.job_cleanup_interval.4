@@ -1,0 +1,109 @@
+.TH OSC.JOB_CLEANUP_INTERVAL 4 2026-11-18 Lustre "Lustre Kernel Interfaces"
+.SH NAME
+osc.job_cleanup_interval \- set the idle job expiry interval
+.SH SYNOPSIS
+.SY
+.BI "lctl get_param *." FSNAME "*.job_cleanup_interval"
+.SY
+.BI "lctl set_param *." FSNAME "*.job_cleanup_interval=" SECONDS
+.YS
+.SS PROPERTIES
+.TP
+.B Access Permissions
+.br
+.BR 644 " | " -rw-r--r--
+.TP
+.B Scope
+.br
+Per MDT or OST device on a server; per OST import on a client.
+.TP
+.B Config
+.br
+Always present.
+Reading or writing it returns
+.B ENODEV
+when the device has no job statistics,
+for example on a client whose job_stats file could not be created.
+See
+.BR osc.enable_job_stats (4).
+.TP
+.B Default
+.br
+.RB job_cleanup_interval= 600
+.TP
+.B Valid Range
+.br
+.RB job_cleanup_interval= 0
+.br
+.RB job_cleanup_interval= 4294967295
+.SH DESCRIPTION
+A record in the
+.BR osc.job_stats (4)
+file of the device is dropped once nothing has been counted for that
+job for
+.I SECONDS
+seconds.
+No timer removes the records.
+The device scans for expired records when a new job needs a record or when
+.B job_cleanup_interval
+is set.
+These scans run at most twice per interval.
+A complete read also triggers a scan on a client.
+On a server, closing the file can trigger a scan.
+A read lists records before this cleanup.
+The first read after a long idle period can therefore still show expired jobs.
+.PP
+The value is kept in steps of two seconds: an odd value is rounded
+down, so
+.B 1
+has the same effect as
+.BR 0 .
+Setting
+.B job_cleanup_interval
+to
+.B 0
+disables automatic expiry.
+Records can still be removed through
+.BR osc.job_stats (4).
+.PP
+On a client nothing is counted while
+.BR osc.enable_job_stats (4)
+is 0.
+Setting it to 0 does not drop the records; they expire as above, but
+then only a read of the file or a new
+.B job_cleanup_interval
+looks for expired ones.
+.SH MODULES
+This parameter is available on these devices.
+.EX
+.B osc.*.job_cleanup_interval
+.B mdt.*.job_cleanup_interval
+.B obdfilter.*.job_cleanup_interval
+.EE
+.SH EXAMPLES
+Keep the records of the OST imports of the
+.B testfs
+filesystem on a client for two minutes:
+.EX
+.RB "client# " "lctl set_param osc.testfs-*.job_cleanup_interval=120"
+.EE
+.PP
+Keep the records on all MDTs of the filesystem for half an hour:
+.EX
+.RB "mgs# " "lctl set_param -P mdt.testfs-*.job_cleanup_interval=1800"
+.EE
+.SH AVAILABILITY
+.B job_cleanup_interval
+is part of the
+.BR lustre (7)
+filesystem package on MDT and OST devices since release 2.3.0.
+.\" Added in commit 2.2.54-5-g60b5c3e464
+.PP
+Client support is planned for release 2.18.1.
+.\" Proposed in commit 2.17.90-xx (LU-21060).
+.SH SEE ALSO
+.BR osc.enable_job_stats (4),
+.BR osc.job_stats (4),
+.BR lctl-get_param (8),
+.BR lctl-set_param (8),
+.BR lljobstat (8)

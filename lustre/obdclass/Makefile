@@ -9,6 +9,7 @@ obj-m += obdclass.o
 obdclass-objs := llog.o llog_cat.o llog_obd.o llog_swab.o
 obdclass-objs += class_obd.o genops.o hash.o
 obdclass-objs += lprocfs_status.o lprocfs_counters.o lprocfs_jobstats.o
+obdclass-objs += lprocfs_jobstats_client.o
 obdclass-objs += lustre_handles.o lustre_peer.o
 obdclass-objs += statfs_pack.o obdo.o obd_config.o obd_mount.o obd_sysfs.o
 obdclass-objs += lu_object.o cl_object.o cl_page.o cl_lock.o cl_io.o

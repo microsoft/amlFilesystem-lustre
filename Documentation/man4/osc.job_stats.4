@@ -1,0 +1,120 @@
+.TH OSC.JOB_STATS 4 2026-11-18 Lustre "Lustre Kernel Interfaces"
+.SH NAME
+osc.job_stats, mdc.job_stats, mdt.job_stats, obdfilter.job_stats \- job counters
+.SH SYNOPSIS
+.SY
+.BI "lctl get_param *." FSNAME "*.job_stats"
+.SY
+.BI "lctl set_param *." FSNAME "*.job_stats=clear"
+.SY
+.BI "lctl set_param *." FSNAME "*.job_stats=" JOBID
+.YS
+.SS PROPERTIES
+.TP
+.B Access Permissions
+.br
+Server files: 0644.
+.br
+Client files: 0600, owned by root, in debugfs.
+In kernel lockdown mode, debugfs refuses to open them; see
+.BR osc.enable_job_stats (4).
+.TP
+.B Scope
+.br
+Per MDT or OST device on a server; per OST import on a client.
+.TP
+.B Default
+.br
+No job records.
+Client collection is disabled by default.
+.SH DESCRIPTION
+The
+.B job_stats
+file contains one record for each retained job that used the device.
+Server and OSC records use the job identifier carried by the request.
+Client collection requires
+.BR osc.enable_job_stats (4).
+The existing
+.B jobid_var
+setting remains disabled by default.
+.PP
+The output uses the same YAML record format on clients and servers.
+Its first line is
+.B job_stats:
+when the file has records.
+A client file always has this line, also with no records.
+A server file with no records is empty.
+Each record contains its job identifier,
+.B snapshot_time
+for its most recent counted operation,
+.B start_time
+for record creation, and
+.B elapsed_time
+between those times.
+Each counter includes its sample count and unit.
+Most counters also include the minimum, maximum, sum, and sum of squares.
+Counters without samples remain in the output.
+.PP
+An OSC record counts RPCs to one OST.
+Successful byte counts use actual transferred bytes.
+This includes any page padding sent by the server at end of file.
+The counts can exceed the bytes returned to the application.
+Client latency includes time outside the server.
+It must not be interpreted as server service time.
+Client records do not include application calls or page-cache reads.
+.PP
+Other client operation counters count successful replies.
+A failed final read or write with a reply can add a latency sample.
+That attempt adds no byte sample.
+Server error paths, lost replies, and retries can produce different totals.
+Server versions can also count operations differently.
+See
+.BR osc.enable_job_stats (4)
+for the operation rules and limits.
+.PP
+A record expires according to
+.BR osc.job_cleanup_interval (4).
+Writing
+.B clear
+drops every record of the device.
+Writing a job identifier drops only that record.
+If the device has no record for that job, the write fails with
+.BR EINVAL .
+An identifier printed with quotes and escapes is accepted in that form.
+.SH MODULES
+This statistics file is available on these devices.
+.EX
+.B osc.*.job_stats
+.B mdt.*.job_stats
+.B obdfilter.*.job_stats
+.EE
+.SH EXAMPLES
+Remove a job from all client OST imports:
+.EX
+.RB "client# " "lctl set_param osc.testfs-*.job_stats=12345"
+.EE
+.PP
+lctl reports
+.B Invalid argument
+for each import that has no record of this job.
+.PP
+Clear the client OST records:
+.EX
+.RB "client# " "lctl set_param osc.testfs-*.job_stats=clear"
+.EE
+.SH AVAILABILITY
+Server
+.B job_stats
+is part of the
+.BR lustre (7)
+filesystem package since release 2.3.0.
+.\" Added in commit 2.2.54-5-g60b5c3e464
+.PP
+Client support is planned for release 2.18.1.
+.\" Proposed in commit 2.17.90-xx (LU-21060).
+.SH SEE ALSO
+.BR osc.enable_job_stats (4),
+.BR osc.job_cleanup_interval (4),
+.BR lctl-get_param (8),
+.BR lctl-set_param (8),
+.BR lljobstat (8)

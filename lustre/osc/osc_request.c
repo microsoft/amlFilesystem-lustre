@@ -3101,6 +3101,71 @@ static void osc_release_ppga(struct brw_ext **ppga, size_t count)
 	OBD_FREE_PTR_ARRAY_LARGE(ppga, count);
 }
 
+/**
+ * osc_jobstats_brw() - count a finished BRW under its job
+ * @req: the completed OST_READ or OST_WRITE request
+ * @aa: its async arguments
+ * @rc: final status of the request
+ * @done: when the completion was observed, from ktime_get_real()
+ *
+ * Bytes count on success.  The latency counters need a reply: read and
+ * write are the round trip of the attempt that got it, from
+ * ptl_send_rpc() until @done.  read_queue and write_queue are the time
+ * from queuing the built RPC until it was sent: the wait for ptlrpcd and
+ * for an import reconnect, such as after an idle disconnect.  They count
+ * only a request that went out once, since a redo or resend is delayed on
+ * purpose.  The jobid is the one stamped on
+ * the request, so readahead and writeback are attributed as the server
+ * sees them.  This serves the OSTs and, with the mdc's client_obd,
+ * Data-on-MDT.
+ */
+static void osc_jobstats_brw(struct ptlrpc_request *req,
+			     struct osc_brw_async_args *aa,
+			     int rc, ktime_t done)
+{
+	struct obd_device *obd = req->rq_import->imp_obd;
+	bool write;
+	s64 usec;
+
+	if (!READ_ONCE(obd->u.cli.cl_enable_job_stats))
+		return;
+
+	write = lustre_msg_get_opc(req->rq_reqmsg) == OST_WRITE;
+	if (rc == 0) {
+		unsigned long transferred;
+
+		/* Completion has checked the reply size and its checksum. */
+		if (req->rq_bulk)
+			transferred = req->rq_bulk->bd_nob_transferred;
+		else if (write)
+			transferred = aa->aa_requested_nob;
+		else
+			transferred = req_capsule_get_size(&req->rq_pill,
+							   &RMF_SHORT_IO,
+							   RCL_SERVER);
+		ptlrpc_jobstats_log(obd, req,
+				    write ? LPROC_JS_WRITE_BYTES :
+					    LPROC_JS_READ_BYTES,
+				    transferred);
+	}
+
+	if (!req->rq_replied)
+		return;
+
+	usec = ktime_us_delta(done, req->rq_sent_ns);
+	ptlrpc_jobstats_log(obd, req, write ? LPROC_JS_WRITE : LPROC_JS_READ,
+			    usec > 0 ? usec : 1);
+
+	if (aa->aa_resends ||
+	    (lustre_msg_get_flags(req->rq_reqmsg) & MSG_RESENT))
+		return;
+
+	usec = ktime_us_delta(req->rq_sent_ns, req->rq_queued_time_ns);
+	ptlrpc_jobstats_log(obd, req,
+			    write ? LPROC_JS_WRITE_QUEUE : LPROC_JS_READ_QUEUE,
+			    usec > 0 ? usec : 0);
+}
+
 /* this is trying to propogate async writeback errors back up to the
  * application.  As an async write fails we record the error code for later if
  * the app does an fsync.  As long as errors persist we force future rpcs to be
@@ -3467,9 +3532,11 @@ static int brw_interpret(const struct lu_env *env,
 	ktime_t completion_time = ktime_get();
 	bool srvlock = false;
 	ktime_t start_time;
+	ktime_t done_time;
 
 	ENTRY;
 
+	done_time = ktime_get_real();
 	ext = list_first_entry(&aa->aa_exts, struct osc_extent, oe_link);
 
 	rc = osc_brw_fini_request(req, rc);
@@ -3637,6 +3704,7 @@ static int brw_interpret(const struct lu_env *env,
 	start_time = aa->aa_start_time;
 	osc_release_ppga(aa->aa_ppga, aa->aa_brw_count);
 	ptlrpc_lprocfs_brw(req, transferred);
+	osc_jobstats_brw(req, aa, rc, done_time);
 
 	spin_lock(&cli->cl_loi_list_lock);
 	/* We need to decrement before osc_ap_completion->osc_wake_cache_waiters

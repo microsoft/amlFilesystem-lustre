@@ -356,6 +356,9 @@ struct client_obd {
 				 cl_root_squash:1, /* if root squash enabled*/
 				 /* check prj quota for root */
 				 cl_root_prjquota:1;
+	/* per-job RPC statistics, counted while cl_enable_job_stats */
+	struct obd_job_stats	 cl_jobstats;
+	bool			 cl_enable_job_stats;
 	enum lustre_sec_part	 cl_sp_me;
 	enum lustre_sec_part	 cl_sp_to;
 	struct sptlrpc_flavor	 cl_flvr_mgc; /* fixed flavor of mgc->mgs */
@@ -983,6 +986,8 @@ struct obd_device {
 	struct dentry			*obd_debugfs_exports;
 	struct dentry			*obd_svc_debugfs_entry;
 	struct lprocfs_stats		*obd_svc_stats;
+	/* set on osc and mdc devices, which count RPCs per job */
+	jobstats_reply_callback		 obd_jobstats_reply;
 	const struct attribute	       **obd_attrs;
 	struct ldebugfs_vars	*obd_debugfs_vars;
 	struct work_struct	obd_evict_work;	/* evict timed out exports */

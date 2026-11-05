@@ -29831,6 +29831,394 @@ test_205n() {
 }
 run_test 205n "jobid_name field width out of range"
 
+# Sum one counter field of one job in job_stats YAML read by the caller.
+# Arguments: job ID, counter name, field name.  A missing job gives 0.
+jobstats_sum() {
+	local jobid=$1 counter=$2 field=$3
+
+	awk -v job="$jobid" -v cnt="$counter:" -v fld="$field:" '
+		/^- job_id:/ { injob = ($3 == job) }
+		injob && $1 == cnt {
+			for (i = 1; i <= NF; i++)
+				if ($i == fld) {
+					v = $(i + 1)
+					sub(/,/, "", v)
+					sum += v
+				}
+		}
+		END { print sum + 0 }'
+}
+
+# Print the job_stats of each parameter after checking that it is valid
+# YAML, so that a read or format error cannot pass as a missing record.
+# Arguments: parameter patterns.  Returns 1 on any read or format error.
+client_jobstats_read_yaml() {
+	local param
+
+	for param in "$@"; do
+		local stats
+
+		stats=$($LCTL get_param -n "$param") || return 1
+		[[ $stats == job_stats:* ]] || return 1
+		verify_yaml <<< "$stats" || return 1
+		echo "$stats"
+	done
+}
+
+# Print the sum of one counter field over all files of a parameter.
+# Arguments: parameter pattern, job ID, counter name, field name
+client_jobstats_get() {
+	local param=$1
+	local stats
+
+	shift
+	stats=$(client_jobstats_read_yaml "$param") || return 1
+	jobstats_sum "$@" <<< "$stats"
+}
+
+# Check one counter field of one job against an exact value.
+# On failure, print its full record from the snapshot used for the check.
+# Arguments: parameter pattern, job ID, counter name, field name, value
+client_jobstats_expect() {
+	local param=$1 jobid=$2 counter=$3 field=$4 expected=$5
+	local got stats
+
+	stats=$(client_jobstats_read_yaml "$param") ||
+		error "read $param $counter failed"
+	got=$(jobstats_sum "$jobid" "$counter" "$field" <<< "$stats") ||
+		error "read $param $counter failed"
+	if (( got != expected )); then
+		# A saved snapshot keeps the failed value and dump consistent.
+		echo "$param job $jobid"
+		awk -v job="$jobid" '
+			/^job_stats:/ { injob = 0 }
+			/^- job_id:/ { injob = ($3 == job) }
+			injob { print }' <<< "$stats" ||
+			error "dump $param job $jobid failed"
+		error "$param $counter $field: $got != $expected"
+	fi
+}
+
+# Print the snapshot_time of one job in a client job_stats file.
+# Arguments: parameter, job ID
+client_jobstats_stamp() {
+	$LCTL get_param -n "$1" | awk -v job="$2" '
+		/^- job_id:/ { injob = ($3 == job) }
+		injob && $1 == "snapshot_time:" { print $2 }'
+}
+
+# Enable OSC job_stats for one node-local job ID.  Every client setting
+# that the 205 subtests change is restored when the subtest ends.
+# Argument: job ID
+client_jobstats_setup() {
+	local jobid=$1
+
+	[[ $PARALLEL != yes ]] || skip "requires an exclusive client"
+	verify_yaml_available || skip_env "YAML verification not installed"
+	# a client that runs these tests has the files, so never skip here
+	$LCTL list_param 'osc.*.job_stats' > /dev/null ||
+		error "missing osc job_stats files"
+
+	# jobid_name is writable only with jobid_var=nodelocal; traps run in
+	# reverse order, so jobid_var is restored after jobid_name
+	local var name
+
+	var=$($LCTL get_param -n jobid_var) || error "save jobid_var failed"
+	name=$($LCTL get_param -n jobid_name) ||
+		error "save jobid_name failed"
+	stack_trap "$LCTL set_param -n jobid_var=$var"
+	stack_trap "$LCTL set_param -n jobid_var=nodelocal jobid_name='$name'"
+
+	local param
+
+	for param in 'osc.*.enable_job_stats' 'osc.*.job_cleanup_interval' \
+		     'osc.*.short_io_bytes'; do
+		local saved
+
+		saved=$($LCTL get_param "$param") || error "save $param failed"
+		stack_trap "$LCTL set_param -n ${saved//$'\n'/ }"
+	done
+
+	$LCTL set_param -n jobid_var=nodelocal jobid_name=$jobid ||
+		error "set client job ID failed"
+	$LCTL set_param -n 'osc.*.enable_job_stats=1' 'osc.*.job_stats=clear' ||
+		error "enable client job_stats failed"
+}
+
+# Wait until no client job_stats file lists the job.  wait_update cannot
+# tell a failed read from zero, so one validated read confirms the result.
+# Argument: job ID
+client_jobstats_wait_gone() {
+	local jobid=$1
+	local stats
+
+	wait_update "$HOSTNAME" "$LCTL get_param -n 'osc.*.job_stats' | \
+		grep -c '^- job_id: *$jobid\$'" 0 10 ||
+		error "job $jobid did not expire"
+	stats=$(client_jobstats_read_yaml 'osc.*.job_stats') ||
+		error "read job_stats after expiry failed"
+	! grep -q "^- job_id: *$jobid\$" <<< "$stats" ||
+		error "job $jobid is still listed"
+}
+
+# Do 20 validated reads of all client job_stats files, as a reader that
+# runs at the same time as clears.  Returns 1 on the first failed read.
+client_jobstats_reader() {
+	local i
+
+	for ((i = 0; i < 20; i++)); do
+		client_jobstats_read_yaml 'osc.*.job_stats' > /dev/null ||
+			return 1
+	done
+}
+
+# Kill the background reader only while this shell still lists it as a
+# job, so that a reused process ID is never signalled.
+# Argument: process ID of the reader
+client_jobstats_stop_reader() {
+	local pid=$1 child
+
+	for child in $(jobs -p); do
+		[[ $child == "$pid" ]] || continue
+		kill $pid 2> /dev/null
+		wait $pid 2> /dev/null
+	done
+	return 0
+}
+
+# Check device separation, disabled collection, removal and fresh records.
+test_205q() {
+	local jobid=id.$testnum.osc.$RANDOM
+	local instance osc punch
+
+	client_jobstats_setup $jobid
+	instance=$($LFS getname -i "$DIR") || error "get mount instance failed"
+	osc=osc.$FSNAME-OST0000-osc-$instance.job_stats
+	$LFS setstripe -c 1 -i 0 "$DIR/$tfile" || error "setstripe failed"
+	echo "write one page to OST0000 as job $jobid"
+	dd if=/dev/zero "of=$DIR/$tfile" bs=$PAGE_SIZE count=1 conv=fsync \
+		status=none || error "first write failed"
+	client_jobstats_expect "$osc" $jobid write_bytes sum $PAGE_SIZE
+	client_jobstats_expect "$osc" $jobid write_bytes samples 1
+	client_jobstats_expect "$osc" $jobid write samples 1
+	client_jobstats_expect "$osc" $jobid write_queue samples 1
+	# The file is pinned to OST0000, so OST0001 must stay idle.
+	if (( OSTCOUNT > 1 )); then
+		echo "check OST0001 has no writes for job $jobid"
+		client_jobstats_expect \
+			"osc.$FSNAME-OST0001-osc-$instance.job_stats" \
+			$jobid write_bytes samples 0
+	fi
+
+	# other OST requests count when their reply arrives; dd already
+	# truncated the file when it opened it, so check only the change
+	punch=$(client_jobstats_get "$osc" $jobid punch samples) ||
+		error "read $osc punch failed"
+	echo "truncate counts one punch (was $punch)"
+	$TRUNCATE "$DIR/$tfile" 0 || error "truncate failed"
+	client_jobstats_expect "$osc" $jobid punch samples $((punch + 1))
+
+	# completed writes and truncates must not change any counter while
+	# collection is disabled
+	echo "write and truncate with collection disabled"
+	$LCTL set_param -n 'osc.*.enable_job_stats=0' || error "disable failed"
+	dd if=/dev/zero "of=$DIR/$tfile" bs=$PAGE_SIZE count=1 seek=1 \
+		conv=fsync status=none || error "disabled write failed"
+	$TRUNCATE "$DIR/$tfile" $PAGE_SIZE || error "disabled truncate failed"
+	client_jobstats_expect "$osc" $jobid write_bytes sum $PAGE_SIZE
+	client_jobstats_expect "$osc" $jobid punch samples $((punch + 1))
+	$LCTL set_param -n 'osc.*.enable_job_stats=1' || error "enable failed"
+
+	# removing a job ends its counters before the same ID is reused
+	echo "remove job $jobid and check fresh write counters"
+	$LCTL set_param -n "$osc=$jobid" || error "remove job failed"
+	client_jobstats_expect "$osc" $jobid write_bytes samples 0
+	dd if=/dev/zero "of=$DIR/$tfile" bs=$PAGE_SIZE count=1 seek=2 \
+		conv=fsync status=none || error "write after removal failed"
+	client_jobstats_expect "$osc" $jobid write_bytes samples 1
+	echo "clear OSC job stats and check job $jobid is gone"
+	$LCTL set_param -n 'osc.*.job_stats=clear' || error "clear failed"
+	client_jobstats_expect "$osc" $jobid write_bytes samples 0
+}
+run_test 205q "client osc job_stats separate devices and honor enable"
+
+# Check job expiry, and reads that run at the same time as clears.
+test_205r() {
+	local jobid=id.$testnum.age.$RANDOM
+
+	client_jobstats_setup $jobid
+	$LCTL set_param -n 'osc.*.job_cleanup_interval=2' ||
+		error "set cleanup interval failed"
+	$LFS setstripe -c 1 "$DIR/$tfile" || error "setstripe failed"
+	dd if=/dev/zero "of=$DIR/$tfile" bs=$PAGE_SIZE count=1 conv=fsync \
+		status=none || error "write failed"
+
+	local param
+
+	for param in 'osc.*.job_stats'; do
+		local stats
+
+		stats=$(client_jobstats_read_yaml "$param") ||
+			error "read $param failed"
+		grep -q "^- job_id: *$jobid\$" <<< "$stats" ||
+			error "missing job in $param"
+	done
+	sleep 5
+	client_jobstats_wait_gone $jobid
+
+	# disable expiry, so that the concurrent part tests only clears
+	$LCTL set_param -n 'osc.*.job_cleanup_interval=0' ||
+		error "disable expiry failed"
+
+	local pid i
+
+	client_jobstats_reader &
+	pid=$!
+	stack_trap "client_jobstats_stop_reader $pid"
+	for ((i = 0; i < 20; i++)); do
+		dd if=/dev/zero "of=$DIR/$tfile" bs=$PAGE_SIZE count=1 seek=$i \
+			conv=fsync status=none ||
+			error "concurrent write $i failed"
+		$LCTL set_param -n 'osc.*.job_stats=clear' ||
+			error "concurrent clear $i failed"
+	done
+	wait $pid || error "concurrent reader failed"
+}
+run_test 205r "client job_stats expire and support concurrent reads and clears"
+
+# The client byte counters match the OST for data really transferred.
+test_205v() {
+	remote_ost_nodsh && skip_env "OST access is unavailable"
+
+	local jobid=id.$testnum.ost.$RANDOM
+	local osc="osc.$FSNAME-OST0000-osc-*.job_stats"
+	local ofd=obdfilter.$FSNAME-OST0000.job_stats
+	local size=$((8 << 20))
+	local flags
+
+	client_jobstats_setup $jobid
+	flags=$($LCTL get_param -n 'osc.*.connect_flags') ||
+		error "read OSC connect flags failed"
+	[[ $flags == *jobstats* ]] || skip "server lacks jobstats"
+	$LFS setstripe -c 1 -i 0 "$DIR/$tfile" || error "setstripe failed"
+	stack_trap "rm -f $DIR/$tfile"
+	# a repeated run can get the same job ID while the OST still keeps the
+	# old record, so create the record, then remove only this job's record
+	dd if=/dev/zero "of=$DIR/$tfile" bs=$PAGE_SIZE count=1 conv=fsync \
+		status=none || error "setup write failed"
+	do_facet ost1 $LCTL set_param $ofd=$jobid ||
+		error "remove OST setup job failed"
+	$LCTL set_param -n 'osc.*.job_stats=clear' || error "OSC clear failed"
+
+	dd if=/dev/zero "of=$DIR/$tfile" bs=1M count=8 conv=fsync status=none ||
+		error "write failed"
+	# drop the cache, so that the read goes to the OST
+	cancel_lru_locks osc
+	dd "if=$DIR/$tfile" of=/dev/null bs=1M status=none ||
+		error "read failed"
+
+	local srvstats dir
+
+	srvstats=$(do_facet ost1 $LCTL get_param -n $ofd) ||
+		error "read OST counters failed"
+	for dir in write read; do
+		local cli srv
+
+		cli=$(client_jobstats_get "$osc" $jobid ${dir}_bytes sum) ||
+			error "read OSC $dir failed"
+		srv=$(jobstats_sum $jobid ${dir}_bytes sum <<< "$srvstats")
+		(( cli == size && srv == cli )) ||
+			error "$dir bytes: cli=$cli srv=$srv expected=$size"
+	done
+}
+run_test 205v "client osc job_stats bytes equal successful OST transfers"
+
+# Count the full EOF page that the OST sends, not the application bytes.
+test_205x() {
+	[[ $ost1_FSTYPE == ldiskfs || $ost1_FSTYPE == zfs ]] ||
+		skip "requires the ldiskfs or ZFS full-page EOF behavior"
+	command -v fadvise_dontneed_helper > /dev/null ||
+		skip_env "fadvise_dontneed_helper is unavailable"
+
+	local jobid=id.$testnum.eof.$RANDOM
+	local instance osc flags inline
+
+	client_jobstats_setup $jobid
+	instance=$($LFS getname -i "$DIR") || error "get mount instance failed"
+	osc=osc.$FSNAME-OST0000-osc-$instance
+	flags=$($LCTL get_param -n "$osc.connect_flags") ||
+		error "read $osc connect flags failed"
+	[[ $flags == *short_io* ]] || skip "OST lacks inline I/O support"
+	# the RPC buffer can be smaller than one page on a large-page client
+	$LCTL set_param -n "$osc.short_io_bytes=$PAGE_SIZE" ||
+		error "set short_io_bytes=$PAGE_SIZE failed"
+	inline=$($LCTL get_param -n "$osc.short_io_bytes") ||
+		error "read short_io_bytes failed"
+	[[ $inline =~ ^[0-9]+$ ]] || error "invalid short_io_bytes: '$inline'"
+	(( inline <= PAGE_SIZE )) || error "short_io_bytes $inline > $PAGE_SIZE"
+	(( inline == PAGE_SIZE )) ||
+		skip "one client page does not fit in an inline RPC"
+
+	local output=$TMP/$tfile.read
+	local mode
+
+	stack_trap "rm -f $output"
+	$LFS setstripe -c 1 -i 0 "$DIR/$tfile" || error "setstripe failed"
+	dd if=/dev/zero "of=$DIR/$tfile" bs=1000 count=1 conv=fsync \
+		status=none ||
+		error "write EOF file failed"
+	for mode in $PAGE_SIZE 0; do
+		local readjob=$jobid.$mode
+		local bytes
+
+		$LCTL set_param -n "$osc.short_io_bytes=$mode" ||
+			error "set short_io_bytes=$mode failed"
+		fadvise_dontneed_helper "$DIR/$tfile" ||
+			error "drop file cache failed"
+		$LCTL set_param -n jobid_name=$readjob ||
+			error "set read job failed"
+		dd "if=$DIR/$tfile" "of=$output" bs=$PAGE_SIZE count=1 \
+			status=none ||
+			error "EOF read short_io_bytes=$mode failed"
+		bytes=$(stat -c %s "$output") || error "stat $output failed"
+		(( bytes == 1000 )) || error "EOF read returned $bytes bytes"
+		# the OST sends the whole page, also the part after EOF
+		client_jobstats_expect "$osc.job_stats" $readjob \
+			read_bytes sum $PAGE_SIZE
+		client_jobstats_expect "$osc.job_stats" $readjob \
+			read_bytes samples 1
+	done
+}
+run_test 205x "client osc job_stats count inline and bulk EOF page bytes"
+
+# Every completed write advances the job timestamp, even within a second.
+test_205z() {
+	local jobid=id.$testnum.stamp.$RANDOM
+	local instance osc before after elapsed
+
+	client_jobstats_setup $jobid
+	instance=$($LFS getname -i "$DIR") || error "get mount instance failed"
+	osc=osc.$FSNAME-OST0000-osc-$instance.job_stats
+	$LFS setstripe -c 1 -i 0 "$DIR/$tfile" || error "setstripe failed"
+	dd if=/dev/zero "of=$DIR/$tfile" bs=$PAGE_SIZE count=1 conv=fsync \
+		status=none || error "first write failed"
+	before=$(client_jobstats_stamp "$osc" $jobid)
+	[[ $before =~ ^[0-9]+\.[0-9]{9}$ ]] ||
+		error "first timestamp invalid: '$before'"
+	sleep 0.1
+	dd if=/dev/zero "of=$DIR/$tfile" bs=$PAGE_SIZE count=1 seek=1 \
+		conv=fsync status=none || error "second write failed"
+	elapsed=$(($(date +%s%N) - ${before/./}))
+	# a slow write pair cannot detect a timestamp cached for one second
+	(( elapsed >= 0 && elapsed < 1000000000 )) ||
+		skip_env "write pair did not finish within one second"
+	after=$(client_jobstats_stamp "$osc" $jobid)
+	[[ $after =~ ^[0-9]+\.[0-9]{9}$ && $after != "$before" ]] ||
+		error "job timestamp did not advance: $before -> $after"
+	client_jobstats_expect "$osc" $jobid write_bytes sum $((2 * PAGE_SIZE))
+}
+run_test 205z "client job_stats update timestamps for each completed write"
+
 # LU-1480, LU-1773 and LU-1657
 test_206() {
 	mkdir -p $DIR/$tdir

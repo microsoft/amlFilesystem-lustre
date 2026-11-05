@@ -1052,6 +1052,119 @@ LUSTRE_OBD_UINT_PARAM_ATTR(at_max);
 LUSTRE_OBD_UINT_PARAM_ATTR(at_history);
 LUSTRE_OBD_UINT_PARAM_ATTR(ldlm_enqueue_min);
 
+/*
+ * Per-job counters of osc.*.job_stats: the shared BRW counters first (see
+ * enum lprocfs_jobstats_brw), then the names of obdfilter.*.job_stats.
+ */
+enum osc_jobstats_idx {
+	LPROC_OSC_JS_GETATTR = LPROC_JS_BRW_LAST,
+	LPROC_OSC_JS_SETATTR,
+	LPROC_OSC_JS_PUNCH,
+	LPROC_OSC_JS_SYNC,
+	LPROC_OSC_JS_DESTROY,
+	LPROC_OSC_JS_CREATE,
+	LPROC_OSC_JS_STATFS,
+	LPROC_OSC_JS_GET_INFO,
+	LPROC_OSC_JS_SET_INFO,
+	LPROC_OSC_JS_QUOTACTL,
+	LPROC_OSC_JS_PREALLOC,
+	LPROC_OSC_JS_LAST,
+};
+
+static const char * const osc_jobstats_names[] = {
+	[LPROC_JS_READ_BYTES]		= "read_bytes",
+	[LPROC_JS_WRITE_BYTES]		= "write_bytes",
+	[LPROC_JS_READ]			= "read",
+	[LPROC_JS_WRITE]		= "write",
+	[LPROC_JS_READ_QUEUE]		= "read_queue",
+	[LPROC_JS_WRITE_QUEUE]		= "write_queue",
+	[LPROC_OSC_JS_GETATTR]		= "getattr",
+	[LPROC_OSC_JS_SETATTR]		= "setattr",
+	[LPROC_OSC_JS_PUNCH]		= "punch",
+	[LPROC_OSC_JS_SYNC]		= "sync",
+	[LPROC_OSC_JS_DESTROY]		= "destroy",
+	[LPROC_OSC_JS_CREATE]		= "create",
+	[LPROC_OSC_JS_STATFS]		= "statfs",
+	[LPROC_OSC_JS_GET_INFO]		= "get_info",
+	[LPROC_OSC_JS_SET_INFO]		= "set_info",
+	[LPROC_OSC_JS_QUOTACTL]		= "quotactl",
+	[LPROC_OSC_JS_PREALLOC]		= "prealloc",
+};
+
+/**
+ * osc_jobstats_counter_init() - name the counters of a new job
+ * @stats: counters of the job
+ * @offset: index of the first counter
+ * @cntr_umask: configuration bits to leave out
+ */
+static void osc_jobstats_counter_init(struct lprocfs_stats *stats,
+				      unsigned int offset,
+				      enum lprocfs_counter_config cntr_umask)
+{
+	lprocfs_cli_jobstats_counter_init(stats, offset, cntr_umask,
+					  osc_jobstats_names,
+					  LPROC_OSC_JS_LAST);
+}
+
+/**
+ * osc_jobstats_opmap() - counter of a finished OST request
+ * @req: the completed request
+ *
+ * Reads and writes are counted on the BRW completion path, not here.
+ *
+ * Return: the counter index, or -1 for a request that is not counted
+ */
+static int osc_jobstats_opmap(struct ptlrpc_request *req)
+{
+	switch (lustre_msg_get_opc(req->rq_reqmsg)) {
+	case OST_GETATTR:
+		return LPROC_OSC_JS_GETATTR;
+	case OST_SETATTR:
+		return LPROC_OSC_JS_SETATTR;
+	case OST_PUNCH:
+		return LPROC_OSC_JS_PUNCH;
+	case OST_SYNC:
+		return LPROC_OSC_JS_SYNC;
+	case OST_DESTROY:
+		return LPROC_OSC_JS_DESTROY;
+	case OST_CREATE:
+		return LPROC_OSC_JS_CREATE;
+	case OST_STATFS:
+		return LPROC_OSC_JS_STATFS;
+	case OST_GET_INFO:
+		return LPROC_OSC_JS_GET_INFO;
+	case OST_SET_INFO:
+		return LPROC_OSC_JS_SET_INFO;
+	case OST_QUOTACTL:
+		return LPROC_OSC_JS_QUOTACTL;
+	case OST_FALLOCATE:
+		return LPROC_OSC_JS_PREALLOC;
+	default:
+		return -1;
+	}
+}
+
+/**
+ * osc_jobstats_reply() - count a successful OST reply under its job
+ * @obd: the osc device
+ * @req: the completed request
+ * @usec: its round trip in microseconds
+ */
+static void osc_jobstats_reply(struct obd_device *obd,
+			       struct ptlrpc_request *req, s64 usec)
+{
+	int op;
+
+	op = osc_jobstats_opmap(req);
+	if (op >= 0)
+		ptlrpc_jobstats_log(obd, req, op, usec);
+}
+
+LUSTRE_ATTR(enable_job_stats, 0644, cli_enable_job_stats_show,
+	    cli_enable_job_stats_store);
+LUSTRE_ATTR(job_cleanup_interval, 0644, cli_job_cleanup_interval_show,
+	    cli_job_cleanup_interval_store);
+
 static struct attribute *osc_attrs[] = {
 	&lustre_attr_active.attr,
 	&lustre_attr_enable_page_cache_shrink.attr,
@@ -1075,6 +1188,8 @@ static struct attribute *osc_attrs[] = {
 	&lustre_attr_slow_read_pct.attr,
 	&lustre_attr_slow_read_min_ms.attr,
 	&lustre_attr_resend_count.attr,
+	&lustre_attr_enable_job_stats.attr,
+	&lustre_attr_job_cleanup_interval.attr,
 	&lustre_attr_ost_conn_uuid.attr,
 	&lustre_attr_conn_uuid.attr,
 	&lustre_attr_pinger_recov.attr,
@@ -1102,6 +1217,14 @@ int osc_tunables_init(struct obd_device *obd)
 		return rc;
 
 	rc = sptlrpc_lprocfs_cliobd_attach(obd);
+	if (rc) {
+		lprocfs_obd_cleanup(obd);
+		return rc;
+	}
+
+	rc = lprocfs_cli_jobstats_init(obd, LPROC_OSC_JS_LAST,
+				       osc_jobstats_counter_init,
+				       osc_jobstats_reply);
 	if (rc) {
 		lprocfs_obd_cleanup(obd);
 		return rc;

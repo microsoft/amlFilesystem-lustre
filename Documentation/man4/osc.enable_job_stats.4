@@ -1,0 +1,154 @@
+.TH OSC.ENABLE_JOB_STATS 4 2026-11-18 Lustre "Lustre Kernel Interfaces"
+.SH NAME
+osc.enable_job_stats \- enable per-job RPC counters
+.SH SYNOPSIS
+.SY
+.BI "lctl get_param osc." FSNAME "-OST*.enable_job_stats"
+.SY
+.BI "lctl set_param osc." FSNAME "-OST*.enable_job_stats=" 0|1
+.YS
+.SS PROPERTIES
+.TP
+.B Access Permissions
+.br
+.BR 644 " | " -rw-r--r--
+.TP
+.B Scope
+.br
+Per OST import on a client.
+.TP
+.B Default
+.br
+.RB enable_job_stats= 0
+.TP
+.B Valid Range
+.br
+0 or 1.
+.SH DESCRIPTION
+Setting
+.B enable_job_stats
+adds per-job counters to the
+.BR osc.job_stats (4)
+file of an OSC device.
+The counters use the job identifier carried by each RPC.
+The job identifier is selected through the existing
+.B jobid_var
+and
+.B jobid_name
+settings.
+.B jobid_var
+remains disabled by default, and the cleanup interval remains 600 seconds.
+Both a job identifier and enabled client collection are needed to record work.
+Pending I/O keeps the job identifier already assigned to it.
+.PP
+Client job statistics work with unmodified Lustre servers.
+No protocol or server configuration change is required.
+Server counter access is not required.
+Managed services can restrict access to server counters.
+These client counters provide observations without that access.
+The same interface also works with an on-premises Lustre service.
+.PP
+This interface counts OSC RPC activity.
+It does not count application calls or reads served from the client page cache.
+.SS OST requests
+On an OSC device,
+.B read_bytes
+and
+.B write_bytes
+count bytes after successful I/O completion and validation.
+Inline reads count the validated reply data size.
+Bulk reads count the validated transferred data size.
+These counts include any page padding sent by the server at end of file.
+They can exceed the bytes returned to the application.
+The requested buffer size is not substituted for the reply data size.
+The
+.B read
+and
+.B write
+counters record completion latency in microseconds.
+They include network and client time.
+Server counters measure service time.
+A failed final attempt with a reply still adds a latency sample.
+It adds no byte sample.
+The
+.B read_queue
+and
+.B write_queue
+counters measure the time from queuing a built request until it is sent.
+This includes the wait for a ptlrpcd thread.
+It also includes the wait for a reconnect, such as after an idle disconnect.
+They omit retried or resent requests.
+Those requests may be delayed on purpose.
+.PP
+Other OSC counters use the corresponding OST operation names.
+They record successful reply latency.
+.SS Comparison with server counters
+Counters for the same work use server names and units.
+Job identifiers, output format, and cleanup defaults also match.
+Client latency measures a different interval from server service time.
+Other client operation counters count successful replies.
+A failed final read or write with a reply can add a latency sample.
+Some server handlers count an operation before a later error.
+An error reply does not tell the client whether that happened.
+Lost replies, retries, and redirects can also change the totals.
+Different server versions can count different operations.
+Exact equality on those paths is not promised.
+.PP
+The client follows the job identifier on the actual RPC.
+Existing background I/O and retry attribution still apply.
+This feature does not change server attribution.
+.SS Retention and limits
+Setting
+.B enable_job_stats
+back to 0 stops new samples without removing existing records.
+Records expire according to
+.BR osc.job_cleanup_interval (4),
+or can be removed through
+.BR osc.job_stats (4).
+The client
+.B job_stats
+files have mode 0600 and are owned by root.
+.PP
+A mount can succeed when debugfs or the statistics files are unavailable.
+In that case, enabling collection returns
+.BR ENODEV .
+Missing statistics files do not mean that the device has no activity.
+.PP
+The client
+.B job_stats
+files are in debugfs.
+In kernel lockdown mode
+.RB ( kernel_lockdown (7)),
+debugfs refuses to open them with
+.BR EPERM ,
+also for root.
+Some distributions turn on lockdown when the system boots with UEFI Secure Boot.
+Other client statistics files in debugfs, such as
+.BR rpc_stats ,
+have the same limit.
+Collection can still be enabled on such a node, but its records cannot be read.
+.SH MODULES
+This parameter is available on these devices.
+.EX
+.B osc.*.enable_job_stats
+.EE
+.SH EXAMPLES
+Enable OSC collection for SLURM jobs on this client:
+.EX
+.RB "client# " "lctl set_param jobid_var=SLURM_JOB_ID"
+.RB "client# " "lctl set_param osc.testfs-*.enable_job_stats=1"
+.RB "client# " "lljobstat --param 'osc.*.job_stats' -n 1"
+.EE
+.SH AVAILABILITY
+.B enable_job_stats
+is part of the
+.BR lustre (7)
+filesystem package.
+Client support is planned for release 2.18.1.
+.\" Proposed in commit 2.17.90-xx (LU-21060).
+.SH SEE ALSO
+.BR osc.job_cleanup_interval (4),
+.BR osc.job_stats (4),
+.BR lctl-get_param (8),
+.BR lctl-set_param (8),
+.BR lljobstat (8)
