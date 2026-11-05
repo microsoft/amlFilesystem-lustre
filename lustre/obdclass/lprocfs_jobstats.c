@@ -78,6 +78,13 @@ static void job_reclaim_rcu(struct rcu_head *head)
 		clear_and_wake_up_bit(OJS_ACTIVE_JOBS, &stats->ojs_flags);
 }
 
+/**
+ * job_purge_locked() - remove retired records from the lookup trees
+ * @stats: statistics with ojs_rwsem held for writing
+ * @sched: number of removals before yielding the write lock once
+ *
+ * Records remain allocated until their RCU callbacks run.
+ */
 static void job_purge_locked(struct obd_job_stats *stats, unsigned int sched)
 {
 	struct job_stat *job, *n;
@@ -201,23 +208,31 @@ static void lprocfs_job_cleanup(struct obd_job_stats *stats, bool clear)
 	clear_and_wake_up_bit(OJS_CLEANING, &stats->ojs_flags);
 }
 
-static struct job_stat *job_alloc(char *jobid, struct obd_job_stats *jobs)
+/**
+ * job_alloc() - allocate and initialize a new job
+ * @jobid: validated nonempty job identifier
+ * @jobs: owner of the record and its counter definitions
+ *
+ * Return: referenced new job, or an error pointer on allocation failure
+ */
+static struct job_stat *job_alloc(const char *jobid,
+				  struct obd_job_stats *jobs)
 {
 	struct job_stat *job;
 
 	OBD_ALLOC_PTR(job);
-	if (job == NULL)
-		return NULL;
+	if (!job)
+		return ERR_PTR(-ENOMEM);
 
 	job->js_stats = lprocfs_stats_alloc(jobs->ojs_cntr_num, 0);
-	if (job->js_stats == NULL) {
+	if (!job->js_stats) {
 		OBD_FREE_PTR(job);
-		return NULL;
+		return ERR_PTR(-ENOMEM);
 	}
 
 	jobs->ojs_cntr_init_fn(job->js_stats, 0, 0);
 
-	memcpy(job->js_jobid, jobid, sizeof(job->js_jobid));
+	strscpy(job->js_jobid, jobid, sizeof(job->js_jobid));
 	job->js_time_latest = job->js_stats->ls_init;
 	job->js_jobstats = jobs;
 	RB_CLEAR_NODE(&job->js_idnode);
@@ -378,95 +393,149 @@ static void job_insert_pos(struct obd_job_stats *stats, struct job_stat *job)
 	} while (node);
 }
 
-int lprocfs_job_stats_log(struct obd_device *obd, char *jobid,
-			  int event, long amount)
+/**
+ * job_lookup() - find or create a referenced job record
+ * @stats: statistics whose trees own the record
+ * @jobid: validated, nonempty job identifier
+ *
+ * Return: referenced job, or an error pointer on allocation or insertion
+ * failure
+ */
+static struct job_stat *job_lookup(struct obd_job_stats *stats,
+				   const char *jobid)
 {
-	struct obd_job_stats *stats = &obd2obt(obd)->obt_jobstats;
-	struct job_stat *job, *existing_job;
-	bool mru_last = false;
-
-	ENTRY;
-
-	LASSERT(stats);
-
-	/* do not add jobs while shutting down */
-	if (test_bit(OJS_FINI, &stats->ojs_flags))
-		RETURN(0);
-
-	if (event >= stats->ojs_cntr_num)
-		RETURN(-EINVAL);
-
-	if (jobid == NULL || strlen(jobid) == 0)
-		RETURN(0);
-
-	/* unterminated jobid should be handled in lustre_msg_get_jobid() */
-	if (strlen(jobid) >= LUSTRE_JOBID_SIZE) {
-		CERROR("%s: invalid jobid size %lu, expect %d\n", obd->obd_name,
-		       (unsigned long)strlen(jobid) + 1, LUSTRE_JOBID_SIZE);
-		RETURN(-EINVAL);
-	}
+	struct job_stat *existing;
+	struct job_stat *job;
 
 	down_read(&stats->ojs_rwsem);
 	job = job_find(stats, jobid);
 	up_read(&stats->ojs_rwsem);
 	if (job)
-		goto found;
+		return job;
 
 	lprocfs_job_cleanup(stats, false);
 
 	job = job_alloc(jobid, stats);
-	if (!job)
-		RETURN(-ENOMEM);
+	if (IS_ERR(job))
+		return job;
 
-try_insert:
-	down_write(&stats->ojs_rwsem);
-	job_purge_locked(stats, UINT_MAX);
-	existing_job = job_insert(stats, job);
-	if (IS_ERR(existing_job)) {
-		if (PTR_ERR(existing_job) == -EAGAIN) {
+	do {
+		down_write(&stats->ojs_rwsem);
+		job_purge_locked(stats, UINT_MAX);
+		existing = job_insert(stats, job);
+		if (IS_ERR(existing)) {
 			up_write(&stats->ojs_rwsem);
-			goto try_insert;
+			/* Retry while expiry retains the matching ID. */
+			if (PTR_ERR(existing) != -EAGAIN)
+				break;
+			continue;
 		}
-		job_putref(job);
-		up_write(&stats->ojs_rwsem);
-		RETURN(PTR_ERR(existing_job));
-	}
-	/* on collision drop the old job and proceed with the existing job */
-	if (existing_job) {
-		job_putref(job); /* duplicate job, remove */
-		job = existing_job;
-		up_write(&stats->ojs_rwsem);
-		goto found;
-	}
-	job_insert_pos(stats, job);
-	LASSERT(list_empty(&job->js_lru));
-	spin_lock(&stats->ojs_lock);
-	list_add_tail_rcu(&job->js_lru, &stats->ojs_lru);
-	mru_last = true;
-	spin_unlock(&stats->ojs_lock);
-	up_write(&stats->ojs_rwsem);
-
-found:
-	LASSERT(stats == job->js_jobstats);
-	job->js_time_latest = ktime_get_real();
-	if (!mru_last) {
+		if (existing) {
+			/* Keep the collision reference; discard this job. */
+			up_write(&stats->ojs_rwsem);
+			job_putref(job);
+			return existing;
+		}
+		job_insert_pos(stats, job);
+		LASSERT(list_empty(&job->js_lru));
 		spin_lock(&stats->ojs_lock);
-		list_del_rcu(&job->js_lru);
+		job->js_time_latest = ktime_get_real();
 		list_add_tail_rcu(&job->js_lru, &stats->ojs_lru);
 		spin_unlock(&stats->ojs_lock);
-	}
-	lprocfs_counter_add(job->js_stats, event, amount);
+		up_write(&stats->ojs_rwsem);
+		return job;
+	} while (true);
 
-	/* drop the extra ref from find | insert */
+	/* An insertion error leaves the new record unlinked. */
+	job_putref(job);
+	return existing;
+}
+
+/**
+ * job_touch() - record the latest event and update expiry order
+ * @stats: statistics that own the LRU list
+ * @job: referenced job receiving a counter update
+ *
+ * Every event advances the timestamp, as in server job statistics.  Move
+ * the record under the same lock so expiry order follows that timestamp.
+ */
+static void job_touch(struct obd_job_stats *stats, struct job_stat *job)
+{
+	spin_lock(&stats->ojs_lock);
+	job->js_time_latest = ktime_get_real();
+	list_del_rcu(&job->js_lru);
+	list_add_tail_rcu(&job->js_lru, &stats->ojs_lru);
+	spin_unlock(&stats->ojs_lock);
+}
+
+/**
+ * lprocfs_jobstats_log() - add @amount to counter @event of job @jobid
+ * @stats: job statistics of the device
+ * @jobid: NUL terminated job identifier, shorter than LUSTRE_JOBID_SIZE
+ * @event: counter index, below the count given to lprocfs_jobstats_init()
+ * @amount: value to add to the counter
+ *
+ * An empty @jobid is not counted.
+ *
+ * Context: must not run concurrently with, or after,
+ * lprocfs_jobstats_fini() on the same @stats; the owner stops logging
+ * before it tears the statistics down.
+ *
+ * Return:
+ * * %0 - success, or nothing to count
+ * * %-EINVAL - @event out of range, or @jobid too long
+ * * %-ENOMEM - a new job could not be allocated
+ */
+int lprocfs_jobstats_log(struct obd_job_stats *stats, const char *jobid,
+			 int event, long amount)
+{
+	struct job_stat *job;
+	int rc;
+
+	ENTRY;
+
+	if (!stats || test_bit(OJS_FINI, &stats->ojs_flags))
+		RETURN(0);
+
+	if (event < 0 || event >= stats->ojs_cntr_num)
+		GOTO(out_dropped, rc = -EINVAL);
+
+	if (!jobid || jobid[0] == '\0')
+		RETURN(0);
+
+	/* unterminated jobid should be handled in lustre_msg_get_jobid() */
+	if (strnlen(jobid, LUSTRE_JOBID_SIZE) >= LUSTRE_JOBID_SIZE) {
+		CERROR("%s: jobid longer than %d bytes: rc = %d\n",
+		       stats->ojs_name, LUSTRE_JOBID_SIZE - 1, -EINVAL);
+		GOTO(out_dropped, rc = -EINVAL);
+	}
+
+	job = job_lookup(stats, jobid);
+	if (IS_ERR(job))
+		GOTO(out_dropped, rc = PTR_ERR(job));
+
+	job_touch(stats, job);
+	lprocfs_counter_add(job->js_stats, event, amount);
 	job_putref(job);
 
 	RETURN(0);
-}
-EXPORT_SYMBOL(lprocfs_job_stats_log);
 
-void lprocfs_job_stats_fini(struct obd_device *obd)
+out_dropped:
+	RETURN(rc);
+}
+EXPORT_SYMBOL(lprocfs_jobstats_log);
+
+/**
+ * lprocfs_jobstats_fini() - release all retained jobs
+ * @stats: job statistics set up by lprocfs_jobstats_init()
+ *
+ * The job_stats file must be gone before this is called: remove the
+ * directory it was created in first, so no reader can still reach @stats.
+ * The owner must also have stopped calling lprocfs_jobstats_log(); the
+ * OJS_FINI flag only keeps a straggler from adding a new job.
+ */
+void lprocfs_jobstats_fini(struct obd_job_stats *stats)
 {
-	struct obd_job_stats *stats = &obd2obt(obd)->obt_jobstats;
 	struct job_stat *job, *n;
 	bool purge = false;
 
@@ -508,7 +577,7 @@ void lprocfs_job_stats_fini(struct obd_device *obd)
 			break;
 
 		LCONSOLE_WARN("%s: waiting for %lld job stats to clear\n",
-			      obd->obd_name,
+			      stats->ojs_name,
 			      (long long)atomic64_read(&stats->ojs_jobs));
 		purge = true;
 	} while (purge);
@@ -517,7 +586,7 @@ void lprocfs_job_stats_fini(struct obd_device *obd)
 	LASSERT(list_empty(&stats->ojs_lru));
 	LASSERT(llist_empty(&stats->ojs_deleted));
 }
-EXPORT_SYMBOL(lprocfs_job_stats_fini);
+EXPORT_SYMBOL(lprocfs_jobstats_fini);
 
 static void *lprocfs_jobstats_seq_start(struct seq_file *p, loff_t *pos)
 {
@@ -837,31 +906,18 @@ static const struct proc_ops lprocfs_jobstats_seq_fops = {
 	.proc_release	= lprocfs_jobstats_seq_release,
 };
 
-int lprocfs_job_stats_init(struct obd_device *obd, int cntr_num,
-			   cntr_init_callback init_fn)
+/**
+ * jobstats_struct_init() - initialize empty job statistics
+ * @stats: caller-owned zeroed storage
+ * @name: owner name that remains valid until teardown
+ * @init_fn: initializer for the counters of each new record
+ *
+ * Keep the server cleanup default. Counter count stays zero until the
+ * caller publishes the files successfully.
+ */
+static void jobstats_struct_init(struct obd_job_stats *stats, const char *name,
+				 cntr_init_callback init_fn)
 {
-	struct proc_dir_entry *entry;
-	struct obd_job_stats *stats;
-
-	ENTRY;
-
-	LASSERT(obd->obd_proc_entry != NULL);
-	LASSERT(obd->obd_type->typ_name);
-
-	if (cntr_num <= 0)
-		RETURN(-EINVAL);
-
-	if (init_fn == NULL)
-		RETURN(-EINVAL);
-
-	/* Currently needs to be a target due to the use of obt_jobstats. */
-	if (strcmp(obd->obd_type->typ_name, LUSTRE_MDT_NAME) != 0 &&
-	    strcmp(obd->obd_type->typ_name, LUSTRE_OST_NAME) != 0) {
-		CERROR("%s: invalid device type %s for job stats: rc = %d\n",
-		       obd->obd_name, obd->obd_type->typ_name, -EINVAL);
-		RETURN(-EINVAL);
-	}
-	stats = &obd2obt(obd)->obt_jobstats;
 	stats->ojs_idtree = RB_ROOT;
 	stats->ojs_postree = RB_ROOT;
 	atomic64_set(&stats->ojs_next_pos, 2);
@@ -869,54 +925,123 @@ int lprocfs_job_stats_init(struct obd_device *obd, int cntr_num,
 	INIT_LIST_HEAD(&stats->ojs_lru);
 	init_llist_head(&stats->ojs_deleted);
 	stats->ojs_flags = 0;
-	atomic_set(&stats->ojs_readers, 0);
 	spin_lock_init(&stats->ojs_lock);
 	/* Store 1/2 the actual interval, since we use that the most, and
 	 * it is easier to work with.
 	 */
 	stats->ojs_cleanup_interval = ktime_set(600 / 2, 0); /* default 10 min*/
 	stats->ojs_cleanup_last = ktime_get_real();
-	stats->ojs_cntr_num = cntr_num;
+	stats->ojs_cntr_num = 0;
 	stats->ojs_cntr_init_fn = init_fn;
 	atomic64_set(&stats->ojs_jobs, 0);
+	stats->ojs_name = name;
+}
 
-	entry = lprocfs_add_simple(obd->obd_proc_entry, "job_stats", stats,
+/**
+ * jobstats_file_create() - publish job statistics
+ * @stats: initialized statistics, still unavailable for logging
+ * @proc_dir: proc parent directory
+ *
+ * Return: zero on success, or a negative file creation error
+ */
+static int jobstats_file_create(struct obd_job_stats *stats,
+				struct proc_dir_entry *proc_dir)
+{
+	struct proc_dir_entry *entry;
+
+	entry = lprocfs_add_simple(proc_dir, "job_stats", stats,
 				   &lprocfs_jobstats_seq_fops);
-	if (IS_ERR(entry)) {
-		lprocfs_job_stats_fini(obd);
-		RETURN(-ENOMEM);
+	return IS_ERR(entry) ? PTR_ERR(entry) : 0;
+}
+
+/**
+ * lprocfs_jobstats_init() - set up per-job statistics for one device
+ * @stats: zeroed structure owned by the caller
+ * @name: owner name for messages; must outlive @stats
+ * @proc_dir: parent proc directory of the job_stats file
+ * @cntr_num: number of counters per job
+ * @init_fn: initializer for the counters of a new job
+ *
+ * The job_stats file is created in @proc_dir and goes away with that
+ * directory, which must be removed before lprocfs_jobstats_fini().
+ * stats->ojs_cntr_num stays zero until this succeeds, so it can be tested
+ * to see whether @stats is set up.
+ *
+ * Return:
+ * * %0 - success
+ * * %-EINVAL - bad arguments
+ * * %-ENOMEM - out of memory
+ * * negative errno - creating the job_stats file failed
+ */
+int lprocfs_jobstats_init(struct obd_job_stats *stats, const char *name,
+			  struct proc_dir_entry *proc_dir, int cntr_num,
+			  cntr_init_callback init_fn)
+{
+	int rc;
+
+	ENTRY;
+
+	if (!stats || !name || !init_fn)
+		RETURN(-EINVAL);
+
+	if (cntr_num <= 0 || cntr_num > USHRT_MAX)
+		RETURN(-EINVAL);
+
+	if (!proc_dir)
+		RETURN(-EINVAL);
+
+	jobstats_struct_init(stats, name, init_fn);
+	rc = jobstats_file_create(stats, proc_dir);
+	if (rc) {
+		lprocfs_jobstats_fini(stats);
+		RETURN(rc);
 	}
+
+	stats->ojs_cntr_num = cntr_num;
+
 	RETURN(0);
 }
-EXPORT_SYMBOL(lprocfs_job_stats_init);
-#endif /* CONFIG_PROC_FS*/
+EXPORT_SYMBOL(lprocfs_jobstats_init);
 
-ssize_t job_cleanup_interval_show(struct kobject *kobj, struct attribute *attr,
-				  char *buf)
+/**
+ * lprocfs_jobstats_cleanup_interval_show() - print the job expiry in seconds
+ * @stats: job statistics of the device, or NULL if it has none
+ * @buf: PAGE_SIZE output buffer
+ *
+ * Return: number of bytes written, or %-ENODEV if @stats is not set up
+ */
+ssize_t lprocfs_jobstats_cleanup_interval_show(struct obd_job_stats *stats,
+					       char *buf)
 {
-	struct obd_device *obd = container_of(kobj, struct obd_device,
-					      obd_kset.kobj);
-	struct obd_job_stats *stats;
 	struct timespec64 ts;
 
-	stats = &obd2obt(obd)->obt_jobstats;
+	if (!stats || !stats->ojs_cntr_num)
+		return -ENODEV;
+
 	ts = ktime_to_timespec64(stats->ojs_cleanup_interval);
 
 	return scnprintf(buf, PAGE_SIZE, "%lld\n", (long long)ts.tv_sec * 2);
 }
-EXPORT_SYMBOL(job_cleanup_interval_show);
+EXPORT_SYMBOL(lprocfs_jobstats_cleanup_interval_show);
 
-ssize_t job_cleanup_interval_store(struct kobject *kobj,
-				   struct attribute *attr,
-				   const char *buffer, size_t count)
+/**
+ * lprocfs_jobstats_cleanup_interval_store() - set the job expiry in seconds
+ * @stats: job statistics of the device, or NULL if it has none
+ * @buffer: decimal number of seconds, 0 to keep jobs forever
+ * @count: length of @buffer
+ *
+ * Return: @count on success, %-ENODEV if @stats is not set up, or a
+ * negative errno if @buffer is not a number
+ */
+ssize_t lprocfs_jobstats_cleanup_interval_store(struct obd_job_stats *stats,
+						const char *buffer,
+						size_t count)
 {
-	struct obd_device *obd = container_of(kobj, struct obd_device,
-					      obd_kset.kobj);
-	struct obd_job_stats *stats;
 	unsigned int val;
 	int rc;
 
-	stats = &obd2obt(obd)->obt_jobstats;
+	if (!stats || !stats->ojs_cntr_num)
+		return -ENODEV;
 
 	rc = kstrtouint(buffer, 0, &val);
 	if (rc)
@@ -927,4 +1052,112 @@ ssize_t job_cleanup_interval_store(struct kobject *kobj,
 
 	return count;
 }
+EXPORT_SYMBOL(lprocfs_jobstats_cleanup_interval_store);
+
+#ifdef CONFIG_LUSTRE_FS_SERVER
+/**
+ * lprocfs_job_stats_init() - set up job_stats for an MDT or OST
+ * @obd: server device with a proc directory
+ * @cntr_num: number of counters per job
+ * @init_fn: initializer for the counters of a new job
+ *
+ * The servers keep their job statistics in obd_device_target and test
+ * ojs_cntr_num to see whether they are set up; this and the wrappers
+ * below keep that interface as it was.
+ *
+ * Return: see lprocfs_jobstats_init()
+ */
+int lprocfs_job_stats_init(struct obd_device *obd, int cntr_num,
+			   cntr_init_callback init_fn)
+{
+	struct obd_job_stats *stats;
+
+	stats = &obd2obt(obd)->obt_jobstats;
+
+	return lprocfs_jobstats_init(stats, obd->obd_name, obd->obd_proc_entry,
+				     cntr_num, init_fn);
+}
+EXPORT_SYMBOL(lprocfs_job_stats_init);
+
+/**
+ * lprocfs_job_stats_fini() - tear down job_stats of an MDT or OST
+ * @obd: server device whose proc directory is already removed
+ */
+void lprocfs_job_stats_fini(struct obd_device *obd)
+{
+	struct obd_job_stats *stats;
+
+	stats = &obd2obt(obd)->obt_jobstats;
+	if (!stats->ojs_cntr_num)
+		return;
+
+	lprocfs_jobstats_fini(stats);
+	stats->ojs_cntr_num = 0;
+}
+EXPORT_SYMBOL(lprocfs_job_stats_fini);
+
+/**
+ * lprocfs_job_stats_log() - add @amount to counter @event of job @jobid
+ * @obd: MDT or OST device
+ * @jobid: job identifier taken from the request
+ * @event: counter index
+ * @amount: value to add to the counter
+ *
+ * Return: see lprocfs_jobstats_log()
+ */
+int lprocfs_job_stats_log(struct obd_device *obd, const char *jobid,
+			  int event, long amount)
+{
+	struct obd_job_stats *stats;
+
+	stats = &obd2obt(obd)->obt_jobstats;
+
+	return lprocfs_jobstats_log(stats, jobid, event, amount);
+}
+EXPORT_SYMBOL(lprocfs_job_stats_log);
+
+/**
+ * job_cleanup_interval_show() - sysfs job_cleanup_interval of an MDT or OST
+ * @kobj: kobject of the device
+ * @attr: the sysfs attribute
+ * @buf: PAGE_SIZE output buffer
+ *
+ * Return: see lprocfs_jobstats_cleanup_interval_show()
+ */
+ssize_t job_cleanup_interval_show(struct kobject *kobj, struct attribute *attr,
+				  char *buf)
+{
+	struct obd_device *obd = container_of(kobj, struct obd_device,
+					      obd_kset.kobj);
+	struct obd_job_stats *stats;
+
+	stats = &obd2obt(obd)->obt_jobstats;
+
+	return lprocfs_jobstats_cleanup_interval_show(stats, buf);
+}
+EXPORT_SYMBOL(job_cleanup_interval_show);
+
+/**
+ * job_cleanup_interval_store() - set job_cleanup_interval of an MDT or OST
+ * @kobj: kobject of the device
+ * @attr: the sysfs attribute
+ * @buffer: decimal number of seconds
+ * @count: length of @buffer
+ *
+ * Return: see lprocfs_jobstats_cleanup_interval_store()
+ */
+ssize_t job_cleanup_interval_store(struct kobject *kobj,
+				   struct attribute *attr,
+				   const char *buffer, size_t count)
+{
+	struct obd_device *obd = container_of(kobj, struct obd_device,
+					      obd_kset.kobj);
+	struct obd_job_stats *stats;
+
+	stats = &obd2obt(obd)->obt_jobstats;
+
+	return lprocfs_jobstats_cleanup_interval_store(stats, buffer, count);
+}
 EXPORT_SYMBOL(job_cleanup_interval_store);
+#endif /* CONFIG_LUSTRE_FS_SERVER */
+#endif /* CONFIG_PROC_FS */

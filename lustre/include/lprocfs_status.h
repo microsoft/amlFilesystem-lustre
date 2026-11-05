@@ -458,13 +458,13 @@ struct obd_job_stats {
 	struct list_head	ojs_lru;	/* least recently used */
 	struct llist_head	ojs_deleted;	/* zero-ref to be purged */
 	unsigned long		ojs_flags;	/* see: ojb_info_flags */
-	atomic_t		ojs_readers;	/* active readers */
 	spinlock_t		ojs_lock;	/* protect ojs_lru/js_lru */
 	ktime_t			ojs_cleanup_interval;/* 1/2 expiry seconds */
 	ktime_t			ojs_cleanup_last;/* previous cleanup time */
 	cntr_init_callback	ojs_cntr_init_fn;/* lprocfs_stats initializer */
 	unsigned short		ojs_cntr_num;	/* number of stats in struct */
 	atomic64_t		ojs_jobs;	/* number of jobs */
+	const char		*ojs_name;	/* owner name, for messages */
 };
 
 #ifdef CONFIG_PROC_FS
@@ -1021,9 +1021,22 @@ LUSTRE_RW_ATTR(name)
 struct ptlrpc_request;
 extern void target_print_req(void *seq_file, struct ptlrpc_request *req);
 
-#ifdef CONFIG_LUSTRE_FS_SERVER
 /* lprocfs_jobstats.c */
-int lprocfs_job_stats_log(struct obd_device *obd, char *jobid,
+int lprocfs_jobstats_init(struct obd_job_stats *stats, const char *name,
+			  struct proc_dir_entry *proc_dir, int cntr_num,
+			  cntr_init_callback init_fn);
+int lprocfs_jobstats_log(struct obd_job_stats *stats, const char *jobid,
+			 int event, long amount);
+void lprocfs_jobstats_fini(struct obd_job_stats *stats);
+ssize_t lprocfs_jobstats_cleanup_interval_show(struct obd_job_stats *stats,
+					       char *buf);
+ssize_t lprocfs_jobstats_cleanup_interval_store(struct obd_job_stats *stats,
+						const char *buffer,
+						size_t count);
+
+#ifdef CONFIG_LUSTRE_FS_SERVER
+/* lprocfs_jobstats.c, server wrappers */
+int lprocfs_job_stats_log(struct obd_device *obd, const char *jobid,
 			  int event, long amount);
 void lprocfs_job_stats_fini(struct obd_device *obd);
 int lprocfs_job_stats_init(struct obd_device *obd, int cntr_num,
@@ -1315,8 +1328,43 @@ u64 lprocfs_stats_collector(struct lprocfs_stats *stats, int idx,
 
 /* lprocfs_jobstats.c */
 static inline
-int lprocfs_job_stats_log(struct obd_device *obd, char *jobid, int event,
-			  long amount)
+int lprocfs_jobstats_init(struct obd_job_stats *stats, const char *name,
+			  struct proc_dir_entry *proc_dir, int cntr_num,
+			  cntr_init_callback init_fn)
+{
+	return 0;
+}
+
+static inline
+int lprocfs_jobstats_log(struct obd_job_stats *stats, const char *jobid,
+			 int event, long amount)
+{
+	return 0;
+}
+
+static inline
+void lprocfs_jobstats_fini(struct obd_job_stats *stats)
+{
+}
+
+static inline
+ssize_t lprocfs_jobstats_cleanup_interval_show(struct obd_job_stats *stats,
+					       char *buf)
+{
+	return 0;
+}
+
+static inline
+ssize_t lprocfs_jobstats_cleanup_interval_store(struct obd_job_stats *stats,
+						const char *buffer,
+						size_t count)
+{
+	return count;
+}
+
+static inline
+int lprocfs_job_stats_log(struct obd_device *obd, const char *jobid,
+			  int event, long amount)
 {
 	return 0;
 }
