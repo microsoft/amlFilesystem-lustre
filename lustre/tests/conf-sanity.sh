@@ -136,6 +136,12 @@ test_4() {
 run_test 4 "force cleanup ost, then cleanup"
 
 test_5a() {	# was test_5
+	# umount(8) runs umount.lustre as a child, and SIGTERM would only
+	# kill the parent, so call the helper directly (LU-19222)
+	local umount_cmd="$UMOUNT"
+
+	[[ -x /sbin/umount.lustre ]] && umount_cmd=/sbin/umount.lustre
+
 	setup
 	touch $DIR/$tfile || error "touch $DIR/$tfile failed"
 	fuser -m -v $MOUNT && echo "$MOUNT is in use by user space process."
@@ -145,7 +151,7 @@ test_5a() {	# was test_5
 	# cleanup may return an error from the failed
 	# disconnects; for now I'll consider this successful
 	# if all the modules have unloaded.
-	$UMOUNT -f $MOUNT &
+	$umount_cmd -f $MOUNT &
 	UMOUNT_PID=$!
 	sleep 6
 	echo "killing umount"
@@ -154,7 +160,7 @@ test_5a() {	# was test_5
 	wait $UMOUNT_PID
 	if grep " $MOUNT " /proc/mounts; then
 		echo "test 5: /proc/mounts after failed umount"
-		umount -f $MOUNT &
+		$umount_cmd -f $MOUNT &
 		UMOUNT_PID=$!
 		sleep 2
 		echo "killing umount"

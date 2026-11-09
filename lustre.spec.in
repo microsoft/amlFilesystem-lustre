@@ -1080,6 +1080,7 @@ echo '%exclude %{_libdir}/lustre/tests/lcov-merge.sh*' >> lustre-tests.files
 %{_bindir}/lfs
 %{_bindir}/lfs_migrate
 /sbin/mount.lustre
+/sbin/umount.lustre
 %if %{with servers}
 /sbin/mount.lustre_tgt
 %endif

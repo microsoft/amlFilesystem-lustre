@@ -31,6 +31,7 @@ endif
 
 # mount only finds helpers in /sbin
 rootsbin_PROGRAMS = mount.lustre
+rootsbin_SCRIPTS = umount.lustre
 bin_SCRIPTS   = llstat llobdstat lljobstat plot-llstat
 bin_PROGRAMS  = lfs
 sbin_SCRIPTS  = ldlm_debug_upcall
@@ -387,7 +388,8 @@ wiretest_CPPFLAGS := -I$(top_srcdir)/lustre/include
 
 endif # UTILS
 
-EXTRA_DIST = llstat llobdstat lljobstat plot-llstat ldlm_debug_upcall liblustreapi.map
+EXTRA_DIST = llstat llobdstat lljobstat plot-llstat ldlm_debug_upcall liblustreapi.map \
+	     umount.lustre
 
 # NOTE: this should only be run on i386.
 newwiretest: wirehdr.c wirecheck

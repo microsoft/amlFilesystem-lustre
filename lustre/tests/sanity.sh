@@ -15413,6 +15413,68 @@ test_81b() { # LU-456
 }
 run_test 81b "OST should return -ENOSPC when retry still fails ======="
 
+check_83_imports() {
+	local inactive
+
+	inactive=$($LCTL get_param mdc.*.active osc.*.active | grep '=0$')
+	if [[ -n "$inactive" ]]; then
+		echo "$inactive"
+		stack_trap "remount_client $MOUNT"
+		error "$1 deactivated client imports"
+	fi
+	stat $MOUNT || error "stat $MOUNT failed after $1"
+	$LFS df $MOUNT || error "lfs df $MOUNT failed after $1"
+}
+
+test_83a() {
+	local bind=$TMP/$tdir.bind
+
+	[[ -x /sbin/umount.lustre ]] || skip_env "no /sbin/umount.lustre helper"
+
+	mkdir -p $bind || error "mkdir $bind failed"
+	stack_trap "rmdir $bind"
+	mount --bind $MOUNT $bind || error "bind mount $MOUNT on $bind failed"
+	stack_trap "grep -q ' $bind ' /proc/mounts && umount $bind"
+
+	umount -f $bind || error "umount -f $bind failed"
+	check_83_imports "umount -f $bind"
+}
+run_test 83a "umount -f of a bind mount leaves other mounts working"
+
+test_83b() {
+	# unmount the copy of $MOUNT in a new mount namespace, as for a
+	# container, without umount.lustre so the kernel decides
+	unshare -m --propagation private umount --internal-only -f $MOUNT ||
+		error "umount -f $MOUNT in new namespace failed"
+	check_83_imports "umount -f in another mount namespace"
+}
+run_test 83b "umount -f in another mount namespace leaves mount working"
+
+test_83c() {
+	local msg="not forcing unmount from other mount namespace"
+	local count
+	local pid
+
+	# once the host unmounts $MOUNT, the copy in a new mount namespace
+	# is the last mount of the superblock, so "umount -f" may force it
+	unshare -m --propagation private sleep 300 &
+	pid=$!
+	stack_trap "kill $pid 2>/dev/null; remount_client $MOUNT"
+	wait_update_cond $HOSTNAME \
+		"readlink /proc/$pid/ns/mnt || echo none" "!=" \
+		"$(readlink /proc/self/ns/mnt)" 10 &&
+		[[ -n "$(readlink /proc/$pid/ns/mnt)" ]] ||
+		error "no new mount namespace for pid $pid"
+
+	umount $MOUNT || error "umount $MOUNT failed"
+	count=$(dmesg | grep -c "$msg")
+	nsenter -t $pid -m umount --internal-only -f $MOUNT ||
+		error "umount -f $MOUNT in new namespace failed"
+	(( $(dmesg | grep -c "$msg") == count )) ||
+		error "umount -f of last mount not forced (other copies?)"
+}
+run_test 83c "umount -f of the last mount in another namespace is forced"
+
 test_99() {
 	[ -z "$(which cvs 2>/dev/null)" ] && skip_env "could not find cvs"
 
@@ -25502,11 +25564,10 @@ test_160h() {
 			"R" 20 ||
 			error "$mds: GC-thread not found in R-state"
 		# check umounts of each MDT on MDS have reached kthread_stop()
-		wait_update $mds "pgrep umount | wc -l" "$nb" 20 ||
-			error "$mds: expected $nb umount"
+		# umount(8) waits in S-state for an umount.lustre helper child
 		wait_update $mds \
-			"ps -C umount -o state --no-headers | uniq" "D" 20 ||
-			error "$mds: umount not found in D-state"
+			"ps -C umount -o state= | grep -c D" "$nb" 20 ||
+			error "$mds: expected $nb umount in D-state"
 	done
 
 	# release all GC-threads

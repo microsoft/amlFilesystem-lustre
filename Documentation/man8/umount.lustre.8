@@ -1,0 +1,98 @@
+.TH UMOUNT.LUSTRE 8 2026-11-09 Lustre "Lustre Configuration Utilities"
+.SH NAME
+umount.lustre \- helper for unmounting a Lustre client
+.SH SYNOPSIS
+.SY umount.lustre
+.I mountpoint
+.RB [ -flnrv ]
+.RB [ -N
+.IR namespace ]
+.RB [ -t
+.IR type ]
+.YS
+.SH DESCRIPTION
+.B umount.lustre
+is called by
+.BR umount (8)
+to unmount a
+.BR lustre (7)
+client.
+It is not normally run directly.
+.PP
+A forced unmount
+.RB ( "umount -f" )
+of a Lustre client marks every connection of the client to the servers
+inactive, so that threads waiting on unreachable servers return and the
+unmount can complete.
+A bind mount, such as one made for a container, shares those connections
+with the mount it was made from.
+If another mount in the same mount namespace uses the same client
+instance as
+.IR mountpoint ,
+.B umount.lustre
+unmounts
+.I mountpoint
+without forcing it, so the other mounts keep working.
+Only mounts with the same device number as
+.I mountpoint
+are compared, using
+.BR "lfs getname -i" .
+That opens the mountpoint, so it is given a few seconds, and if the client
+does not answer, for example because the servers are unreachable, the
+unmount is forced as requested.
+.PP
+.B umount.lustre
+runs
+.B umount --internal-only
+to do the unmount itself.
+.PP
+The kernel also does not force an unmount requested from a mount
+namespace other than the one the client was mounted from, unless it is
+requested from the initial (host) mount namespace or it is the last
+mount of the client.
+To force such an unmount, deactivate the client connections first,
+as shown in
+.BR EXAMPLES .
+.SH OPTIONS
+.TP
+.B -f
+Force the unmount, unless other mounts use the same client instance.
+.TP
+.BR -l ", " -n ", " -r ", " -v
+Passed to
+.BR umount (8).
+.TP
+.BI -N " namespace"
+Unmount in the mount namespace given as a path such as
+.IR /proc/ PID /ns/mnt .
+.TP
+.BI -t " type"
+Ignored.
+.SH EXAMPLES
+Unmount a bind mount of
+.I /mnt/testfs
+without disturbing
+.I /mnt/testfs
+itself:
+.EX
+.B # mount --bind /mnt/testfs /mnt/container
+.B # umount -f /mnt/container
+.EE
+.PP
+To force all mounts of filesystem
+.I testfs
+off unreachable servers, deactivate its client connections first:
+.EX
+.B # lctl set_param mdc.testfs-*.active=0 osc.testfs-*.active=0
+.EE
+.SH AVAILABILITY
+.B umount.lustre
+is part of the
+.BR lustre (7)
+filesystem package since release 2.18.0
+.\" Added in commit v2_17_61-NN-gXXXXXXXX
+.SH SEE ALSO
+.BR lfs-getname (1),
+.BR lustre (7),
+.BR mount.lustre (8),
+.BR umount (8)

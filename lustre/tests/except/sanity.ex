@@ -15,6 +15,7 @@ client  >= v2_16_52-9-g5751da80ec   LU-21469 66
 client  >= v2_17_50-34-g089f438ba9  LU-19692 77k
 client  >= v2_16_0                  LU-18312 123ac
 client  >= v2_17_50-71-g2cbe29c282  LU-19644 150ib
+client  >  v2_17_62                 LU-19222 160h
 ost1    <  v2_17_50-410-gbd8e7b9555 LU-12550 216
 mds1    <= CLIENT_VERSION           LU-18562 270a
 client  >= v2_16_50-164-g11dab05d8b LU-18244 300t

@@ -1,0 +1,163 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# This file is part of Lustre, http://www.lustre.org/
+#
+# umount.lustre: umount(8) helper for Lustre client mounts
+#
+# "umount -f" makes the kernel call ll_umount_begin(), which marks every
+# import of the client superblock inactive.  That is right for the last
+# mount of the superblock, but a bind mount (as used for containers)
+# shares the superblock with other mounts, and forcing it would make
+# them all fail.  If another mount in this mount namespace uses the same
+# superblock, unmount without forcing it (LU-19222).
+#
+# All client mounts of one filesystem have the same device number (see
+# ll_fill_super()), so only for mounts that share the target's device
+# number is the client instance compared, with "lfs getname -i".  That
+# opens the mountpoint, so it is given a time limit and the unmount is
+# forced if the client does not answer in time.
+
+PROG=${0##*/}
+
+usage() {
+	echo "usage: $PROG <mountpoint> [-flnrv] [-N <namespace>] [-t <type>]"
+	echo "This umount helper should only be invoked via umount(8)."
+}
+
+# escape a path as the kernel does in /proc/PID/mountinfo
+mangle() {
+	local path=${1//\\/\\134}
+
+	path=${path// /\\040}
+	path=${path//$'\t'/\\011}
+	path=${path//$'\n'/\\012}
+	echo "$path"
+}
+
+# run a command in the mount namespace being unmounted from
+in_ns() {
+	if [[ -n "$NS" ]]; then
+		nsenter --mount="$NS" "$@"
+	else
+		"$@"
+	fi
+}
+
+# "lfs getname -i" opens the path, which can wait for an RPC to an
+# unresponsive MDS.  After 5s, kill it and do not wait for it to exit,
+# since some waits cannot be interrupted.
+client_instance() {
+	local out
+	local pid
+	local rc=1
+	local i
+
+	out=$(mktemp) || return 1
+	# exec so that $! is lfs itself and the kill reaches it
+	(
+		[[ -n "$NS" ]] && exec nsenter --mount="$NS" lfs getname -i "$1"
+		exec lfs getname -i "$1"
+	) > "$out" 2>/dev/null &
+	pid=$!
+	for ((i = 0; i < 50; i++)); do
+		kill -0 $pid 2>/dev/null || break
+		sleep 0.1
+	done
+	if kill -0 $pid 2>/dev/null; then
+		kill -KILL $pid 2>/dev/null
+	else
+		wait $pid && cat "$out" && rc=0
+	fi
+	rm -f "$out"
+	return $rc
+}
+
+# print the other Lustre mounts with the same device number as $TARGET
+same_device_mounts() {
+	in_ns cat /proc/self/mountinfo | MNT=$(mangle "$TARGET") awk '
+		function unmangle(path,    c) {
+			while (match(path, /\\[0-7][0-7][0-7]/)) {
+				c = substr(path, RSTART + 1, 1) * 64
+				c += substr(path, RSTART + 2, 1) * 8
+				c += substr(path, RSTART + 3, 1)
+				path = substr(path, 1, RSTART - 1) \
+				       sprintf("%c", c) substr(path, RSTART + 4)
+			}
+			return path
+		}
+		{
+			for (i = 7; i < NF; i++)
+				if ($i == "-")
+					break
+			if ($(i + 1) != "lustre")
+				next
+			n++
+			dev[n] = $3
+			path[n] = $5
+		}
+		END {
+			# the last mount on the target is the one unmounted
+			for (i = 1; i <= n; i++)
+				if (path[i] == ENVIRON["MNT"])
+					t = i
+			for (i = 1; t && i <= n; i++)
+				if (i != t && dev[i] == dev[t])
+					print unmangle(path[i])
+		}'
+}
+
+# is another mount in this namespace on the same superblock as $TARGET?
+shares_superblock() {
+	local instance
+	local path
+	local -a others
+
+	mapfile -t others < <(same_device_mounts)
+	(( ${#others[@]} > 0 )) || return 1
+	instance=$(client_instance "$TARGET") && [[ -n "$instance" ]] ||
+		return 1
+	for path in "${others[@]}"; do
+		[[ "$(client_instance "$path")" == "$instance" ]] && return 0
+	done
+	return 1
+}
+
+# umount(8) puts the mountpoint first, before the options
+if [[ -n "$1" && "$1" != -* ]]; then
+	TARGET=$1
+	shift
+fi
+
+FORCE=false
+NS=
+OPTS=()
+while getopts "fhlnrvN:t:" opt; do
+	case $opt in
+	f) FORCE=true ;;
+	l|n|r) OPTS+=("-$opt") ;;
+	N) NS=$OPTARG; OPTS+=(-N "$OPTARG") ;;
+	t) ;;
+	v) OPTS+=(-v) ;;
+	h) usage; exit 0 ;;
+	*) usage >&2; exit 1 ;;
+	esac
+done
+shift $((OPTIND - 1))
+if [[ -z "$TARGET" && $# -eq 1 ]]; then
+	TARGET=$1
+	shift
+fi
+if [[ -z "$TARGET" || $# -ne 0 ]]; then
+	usage >&2
+	exit 1
+fi
+
+if $FORCE && shares_superblock; then
+	echo "$PROG: $TARGET: superblock has other mounts, not forcing unmount" >&2
+	FORCE=false
+fi
+$FORCE && OPTS+=(-f)
+
+# --internal-only: do not run this helper again
+exec umount --internal-only "${OPTS[@]}" -- "$TARGET"

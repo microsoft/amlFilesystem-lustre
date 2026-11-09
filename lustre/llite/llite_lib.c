@@ -4179,6 +4179,30 @@ void ll_umount_begin(struct super_block *sb)
 	CDEBUG(D_VFSTRACE, "VFS Op: superblock %p active %d\n", sb,
 	       atomic_read(&sb->s_active));
 
+	/* A copy of the mount in another mount namespace (a container) is
+	 * usually not the last user of the superblock, so leave the imports
+	 * active for the original mount (LU-19222).  s_active > 1 alone cannot
+	 * tell, since systemd services hold copies that propagation unmounts
+	 * as well, but the last mount (s_active == 1) may always force, e.g.
+	 * after the host copy was lazily unmounted.  umount.lustre handles
+	 * bind mounts in the same namespace.  The host namespace may always
+	 * force, e.g. for a client mounted by a container and propagated to
+	 * the host.  ll_mnt_ns holds no reference, so once the mounting
+	 * namespace is gone this is best effort: a new namespace allocated
+	 * at the same address is taken as the mounting one and may force.
+	 */
+	if (sbi->ll_mnt_ns != current->nsproxy->mnt_ns &&
+	    current->nsproxy->mnt_ns != init_task.nsproxy->mnt_ns &&
+	    atomic_read(&sb->s_active) > 1) {
+		unsigned long cfg_instance = ll_get_cfg_instance(sb);
+
+		CWARN("%s: not forcing unmount from other mount namespace, use 'lctl set_param mdc.%s-*-%016lx.active=0 osc.%s-*-%016lx.active=0' to force\n",
+		      sbi->ll_fsname, sbi->ll_fsname, cfg_instance,
+		      sbi->ll_fsname, cfg_instance);
+		EXIT;
+		return;
+	}
+
 	obd = class_exp2obd(sbi->ll_md_exp);
 	if (obd == NULL) {
 		CERROR("Invalid MDC connection handle %#llx\n",
