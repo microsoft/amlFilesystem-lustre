@@ -17,6 +17,18 @@ that has multiple hard links. Pathnames are resolved relative to the
 specified, or relative to the filesystem mount point if
 .I FSNAME
 is provided.
+.PP
+On a metadata server,
+.I MOUNT_POINT
+can also be the mount point of an MDT, such as
+.IR /mnt/testfs-MDT0000 ,
+so no client mount is needed.
+Pathnames then start at the filesystem root, as with
+.IR FSNAME .
+Any MDT mount names files on all MDTs.
+Only MDT FIDs can be resolved this way, not the OST object FIDs
+that a client mount accepts.
+Names in encrypted directories cannot be printed this way.
 .SH OPTIONS
 .TP
 .BR -0 ", " --print0
@@ -48,13 +60,16 @@ file /mnt/lustre/Link_
 file
 .B # lfs fid2path -n /mnt/testfs [0x200000403:0x11f:0x0]
 hosts
+.B # lfs fid2path /mnt/testfs-MDT0000 [0x200000403:0x11f:0x0]
+etc/hosts
 .EE
 .SH AVAILABILITY
 .B lfs fid2path
 is part of the
 .BR lustre (7)
-filesystem package since release 2.0.0
+filesystem package since release 2.0.0.
 .\" Added in commit 1.6.0-2259-g0e660eab78
+An MDT mount point is accepted since release 2.18.0.
 .SH SEE ALSO
 .BR lfs (1),
 .BR lfs-getstripe (1),

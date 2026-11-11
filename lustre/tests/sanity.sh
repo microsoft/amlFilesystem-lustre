@@ -24693,6 +24693,88 @@ test_154k() {
 }
 run_test 154k "getattr of OSD-internal FID must not crash the MDS"
 
+test_154l()
+{
+	local long=thislongpathnameisforaverydeepsubdirthatwewanttotestagainst
+	local facet
+	local mdsmnt
+	local path
+	local fids=()
+	local want
+	local got
+	local fid
+	local i
+
+	(( MDS1_VERSION >= $(version_code 2.17.61.1) )) ||
+		skip "Need MDS with fid2path on an MDT mount"
+
+	mkdir_on_mdt0 $DIR/$tdir || error "mkdir $tdir failed"
+	for ((i = 0; i < MDSCOUNT; i++)); do
+		$LFS mkdir -i $i $DIR/$tdir/mdt$i || error "mkdir mdt$i failed"
+		touch $DIR/$tdir/mdt$i/$tfile || error "touch mdt$i failed"
+	done
+	ln $DIR/$tdir/mdt0/$tfile $DIR/$tdir/$tfile.link ||
+		error "ln $tfile.link failed"
+	if (( MDSCOUNT > 1 )); then
+		$LFS mkdir -c $MDSCOUNT $DIR/$tdir/striped ||
+			error "mkdir striped failed"
+		touch $DIR/$tdir/striped/$tfile || error "touch striped failed"
+	fi
+	for path in $DIR/$tdir/*/$tfile; do
+		fids+=($($LFS path2fid $path)) || error "path2fid $path failed"
+	done
+
+	# longer than PATH_MAX, so lfs retries with a bigger buffer
+	mkdir $DIR/$tdir/deep || error "mkdir deep failed"
+	fid=$(cd $DIR/$tdir/deep &&
+	      for ((i = 0; i <= 4096 / ${#long} + 5; i++)); do
+		mkdir $long$i && cd $long$i || exit 1
+	      done && $LFS path2fid .) || error "deep tree failed"
+	fids+=($fid)
+
+	# every MDT mount names every file, also those on other MDTs
+	for ((i = 1; i <= MDSCOUNT; i++)); do
+		facet=mds$i
+		mdsmnt=$(facet_mntpt $facet)
+		for fid in ${fids[@]}; do
+			want=$($LFS fid2path $FSNAME $fid) ||
+				error "fid2path $FSNAME $fid failed"
+			got=$(do_facet $facet $LFS fid2path $mdsmnt $fid) ||
+				error "fid2path $facet:$mdsmnt $fid failed"
+			[[ "$got" == "$want" ]] ||
+				error "$facet: got '$got', want '$want'"
+		done
+	done
+
+	# -n -l prints "<linkno> <name>" on either mount
+	fid=$($LFS path2fid $DIR/$tdir/$tfile.link) || error "path2fid failed"
+	want=$($LFS fid2path -n -l 1 $MOUNT $fid) || error "fid2path -n -l"
+	got=$(do_facet mds1 $LFS fid2path -n -l 1 $(facet_mntpt mds1) $fid) ||
+		error "fid2path -n -l on mds1 failed"
+	[[ "$got" == "$want" ]] || error "-n -l: got '$got', want '$want'"
+
+	# a remote file renamed and removed after the first lookup
+	if (( MDSCOUNT > 1 )); then
+		mdsmnt=$(facet_mntpt mds1)
+		fid=$($LFS path2fid $DIR/$tdir/mdt1/$tfile)
+		mv $DIR/$tdir/mdt1/$tfile $DIR/$tdir/mdt1/$tfile.new ||
+			error "mv failed"
+		want=$($LFS fid2path $FSNAME $fid) || error "fid2path $fid"
+		got=$(do_facet mds1 $LFS fid2path $mdsmnt $fid) ||
+			error "fid2path mds1:$mdsmnt $fid after mv failed"
+		[[ "$got" == "$want" ]] ||
+			error "after mv: got '$got', want '$want'"
+		rm $DIR/$tdir/mdt1/$tfile.new || error "rm failed"
+		do_facet mds1 $LFS fid2path $mdsmnt $fid &&
+			error "fid2path of a removed file should fail"
+	fi
+
+	do_facet ost1 $LFS fid2path $(facet_mntpt ost1) $fid &&
+		error "fid2path on an OST mount should fail"
+	return 0
+}
+run_test 154l "fid2path on an MDT mount, without a client"
+
 test_155_small_load() {
     local temp=$TMP/$tfile
     local file=$DIR/$tfile

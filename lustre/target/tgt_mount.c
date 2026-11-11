@@ -2497,6 +2497,54 @@ static bool is_cmd_supported(unsigned int cmd)
 	return false;
 }
 
+/* fid2path on an MDT mount, without a client mount */
+static long server_fid2path(struct lustre_sb_info *lsi, void __user *uarg)
+{
+	struct getinfo_fid2path __user *gfin = uarg;
+	struct obd_ioctl_data data = { 0 };
+	struct getinfo_fid2path *gf;
+	struct obd_device *obd;
+	size_t size;
+	__u32 pathlen;
+	long rc;
+
+	if (!capable(CAP_DAC_READ_SEARCH))
+		return -EPERM;
+	if (!IS_MDT(lsi))
+		return -ENOTTY;
+
+	obd = class_name2obd(lsi->lsi_svname);
+	if (!obd || !obd->obd_self_export ||
+	    !test_bit(OBDF_SET_UP, obd->obd_flags) ||
+	    test_bit(OBDF_STOPPING, obd->obd_flags))
+		return -ENODEV;
+
+	if (get_user(pathlen, &gfin->gf_pathlen))
+		return -EFAULT;
+	/* about the bound /dev/obd puts on the same request */
+	if (pathlen > XATTR_SIZE_MAX)
+		return -ENAMETOOLONG;
+
+	size = sizeof(*gf) + pathlen;
+	OBD_ALLOC(gf, size);
+	if (!gf)
+		return -ENOMEM;
+
+	if (copy_from_user(gf, gfin, sizeof(*gf)))
+		GOTO(out, rc = -EFAULT);
+	gf->gf_pathlen = pathlen;
+
+	data.ioc_inlbuf1 = (char *)gf;
+	data.ioc_inllen1 = size;
+	rc = obd_iocontrol(OBD_IOC_FID2PATH, obd->obd_self_export,
+			   sizeof(data), &data, NULL);
+	if (rc == 0 && copy_to_user(gfin, gf, size))
+		rc = -EFAULT;
+out:
+	OBD_FREE(gf, size);
+	return rc;
+}
+
 static long server_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
 	struct lustre_sb_info *lsi = s2lsi(file_inode(filp)->i_sb);
@@ -2504,6 +2552,9 @@ static long server_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	struct file *root_filp;
 	struct inode *root_inode;
 	int err = -ENOTTY;
+
+	if (cmd == OBD_IOC_FID2PATH)
+		return server_fid2path(lsi, (void __user *)arg);
 
 	if (cmd == LL_IOC_FID2MDTIDX) {
 		union {
@@ -2569,7 +2620,6 @@ static const struct file_operations server_file_operations = {
 };
 
 #define log2(n) ffz(~(n))
-#define LUSTRE_SUPER_MAGIC 0x0BD00BD1
 
 static int server_fill_super_common(struct super_block *sb)
 {
@@ -2580,7 +2630,7 @@ static int server_fill_super_common(struct super_block *sb)
 
 	sb->s_blocksize = 4096;
 	sb->s_blocksize_bits = log2(sb->s_blocksize);
-	sb->s_magic = LUSTRE_SUPER_MAGIC;
+	sb->s_magic = LL_SERVER_SUPER_MAGIC;
 	sb->s_maxbytes = 0; /* we don't allow file IO on server mountpoints */
 	sb->s_flags |= SB_RDONLY;
 	sb->s_op = &server_ops;

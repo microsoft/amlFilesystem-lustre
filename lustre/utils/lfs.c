@@ -14018,6 +14018,7 @@ static int lfs_fid2path(int argc, char **argv)
 	bool print_link = false;
 	bool print_fid = false;
 	bool print_mnt_dir;
+	bool on_target = false;
 	char *mnt_dir = NULL;
 	int mnt_dir_len = PATH_MAX + 1;
 	int mnt_fd = -1;
@@ -14097,8 +14098,19 @@ static int lfs_fid2path(int argc, char **argv)
 	}
 
 	if (path_or_fsname && *path_or_fsname == '/') {
+		struct statfs sfs;
+
 		print_mnt_dir = true;
 		rc = llapi_search_mounts(path_or_fsname, 0, mnt_dir, NULL);
+		/* an MDT mount: paths start at the filesystem root */
+		if (rc < 0 && statfs(path_or_fsname, &sfs) == 0 &&
+		    sfs.f_type == LL_SERVER_SUPER_MAGIC) {
+			snprintf(mnt_dir, mnt_dir_len + 1, "%s",
+				 path_or_fsname);
+			print_mnt_dir = false;
+			on_target = true;
+			rc = 0;
+		}
 	} else {
 		print_mnt_dir = false;
 		rc = llapi_search_rootpath(mnt_dir, path_or_fsname);
@@ -14111,8 +14123,10 @@ static int lfs_fid2path(int argc, char **argv)
 		goto out;
 	}
 
-	mnt_fd = open(mnt_dir, O_RDONLY | O_DIRECTORY);
+	/* a target mount's root has no ->lookup, so O_DIRECTORY fails */
+	mnt_fd = open(mnt_dir, O_RDONLY | (on_target ? 0 : O_DIRECTORY));
 	if (mnt_fd < 0) {
+		rc = -errno;
 		fprintf(stderr,
 			"%s fid2path: cannot open mount point for '%s': %s\n",
 			progname, path_or_fsname, strerror(-rc));
@@ -14181,7 +14195,7 @@ fid2path:
 				break;
 			}
 
-			if (print_only_fname && !print_link) {
+			if (print_only_fname && !print_link && !on_target) {
 				/* '-n' is passed as option here.
 				 * For all other cases of -c fall back
 				 * to default(else) path as to get the link
@@ -14203,7 +14217,9 @@ fid2path:
 			if (print_fid)
 				printf("%s ", fid_str);
 
-			if (print_link)
+			/* -n -l prints the link number, as on a client */
+			if (print_link ||
+			    (on_target && print_only_fname && print_linkno))
 				printf("%d ", linktmp);
 
 			/* You may think this looks wrong or weird (and it is!)

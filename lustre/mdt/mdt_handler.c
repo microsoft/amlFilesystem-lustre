@@ -8383,18 +8383,37 @@ static int mdt_path_current(struct mdt_thread_info *info,
 			GOTO(out, rc = -ENOENT);
 		}
 
-		if (mdt_object_remote(mdt_obj)) {
+		/* a client continues on the remote MDT itself; a local
+		 * ioctl has no client, so it reads the parent through OSP
+		 */
+		if (mdt_object_remote(mdt_obj) && mdt_info_req(info)) {
 			mdt_object_put(info->mti_env, mdt_obj);
 			GOTO(remote_out, rc = -EREMOTE);
 		}
+		/* no lock is held, so do not trust OSP's cached attrs */
+		if (mdt_object_remote(mdt_obj))
+			mo_invalidate(info->mti_env, mdt_object_child(mdt_obj));
 
 		if (worthchecking) {
 			/* need to know if FID being looked up is encrypted */
 			struct lu_attr la = { 0 };
 			struct dt_object *dt = mdt_obj2dt(mdt_obj);
 
-			if (dt && dt->do_ops && dt->do_ops->do_attr_get)
+			if (dt && dt->do_ops && dt->do_ops->do_attr_get) {
 				dt_attr_get(info->mti_env, dt, &la);
+			} else if (!dt) {
+				/* remote object, only on a local ioctl */
+				struct md_attr *ma = &info->mti_attr2;
+
+				ma->ma_need = 0;
+				rc = mo_attr_get(info->mti_env,
+						 mdt_object_child(mdt_obj), ma);
+				if (rc < 0) {
+					mdt_object_put(info->mti_env, mdt_obj);
+					GOTO(out, rc);
+				}
+				la = ma->ma_attr;
+			}
 			if (la.la_valid & LA_FLAGS &&
 			    la.la_flags & LUSTRE_ENCRYPT_FL) {
 				if (!supported && mdt_info_req(info) &&
@@ -8601,7 +8620,7 @@ static int mdt_fid2path(struct mdt_thread_info *info,
 		RETURN(rc);
 	}
 
-	if (mdt_object_remote(obj))
+	if (mdt_object_remote(obj) && mdt_info_req(info))
 		rc = -EREMOTE;
 	else if (!mdt_object_exists(obj))
 		rc = -ENOENT;
@@ -9047,6 +9066,37 @@ static int mdt_iocontrol(unsigned int cmd, struct obd_export *exp, int len,
 		mti->mti_exp = exp;
 
 		rc = mdt_ioc_version_get(mti, karg);
+		break;
+	}
+	case OBD_IOC_FID2PATH: {
+		/* from a target mount or /dev/obd, no client involved */
+		struct getinfo_fid2path *gf = (void *)data->ioc_inlbuf1;
+		struct mdt_thread_info *mti;
+
+		if (!gf || data->ioc_inllen1 < sizeof(*gf) ||
+		    gf->gf_pathlen != data->ioc_inllen1 - sizeof(*gf))
+			GOTO(out, rc = -EINVAL);
+
+		mti = lu_context_key_get(&env.le_ctx, &mdt_thread_key);
+		memset(mti, 0, sizeof(*mti));
+		mti->mti_env = &env;
+		mti->mti_mdt = mdt;
+		mti->mti_exp = exp;
+
+		/* only MDT0000 knows the root FID */
+		if (fid_is_zero(&mdt->mdt_md_root_fid))
+			lu_root_fid(&mti->mti_tmp_fid2);
+		else
+			mti->mti_tmp_fid2 = mdt->mdt_md_root_fid;
+
+		rc = mdt_fid2path(mti, &mti->mti_tmp_fid2, gf);
+		lu_buf_free(&mti->mti_big_buf);
+		/* as on a client mount, so the caller retries with more room */
+		if (rc == -ENAMETOOLONG)
+			rc = -ERANGE;
+		/* a leading '/' marks encrypted names, which need a client */
+		if (rc == 0 && gf->gf_u.gf_path[0] == '/')
+			rc = -ENODATA;
 		break;
 	}
 	case OBD_IOC_CATLOGLIST: {
