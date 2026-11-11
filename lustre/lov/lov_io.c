@@ -3044,7 +3044,7 @@ lov_ec_read_raw_stripe(const struct lu_env *env, struct lov_io *lio,
 	}
 
 	/* Phase 2: submit all pages in one batch.
-	 * Parity pages are CPT_TRANSIENT, so we must use
+	 * These pages are CPT_TRANSIENT, so we must use
 	 * cl_io_submit_rw + cl_sync_io_wait rather than
 	 * cl_io_submit_sync (which asserts !CPT_TRANSIENT).
 	 */
@@ -3500,6 +3500,44 @@ static bool lov_ec_pos_has_error(enum ec_data_pg_state *all_states,
 	return false;
 }
 
+/* the import is disconnected, and reconnects by itself (not IDLE) */
+static bool lov_ec_imp_reconnecting(struct obd_import *imp)
+{
+	enum lustre_imp_state state = READ_ONCE(imp->imp_state);
+
+	return state != LUSTRE_IMP_FULL && state != LUSTRE_IMP_IDLE &&
+	       state != LUSTRE_IMP_CLOSED &&
+	       !test_bit(IMPF_INVALID, imp->imp_flags) &&
+	       !test_bit(IMPF_DEACTIVE, imp->imp_flags) &&
+	       !test_bit(OBDF_NO_RECOV, imp->imp_obd->obd_flags);
+}
+
+/**
+ * lov_ec_stripe_imp() - get the OSC import of a stripe
+ * @lio:	LOV I/O structure
+ * @lsme:	stripe metadata entry
+ * @stripe:	stripe index in the component
+ *
+ * Return: the import, without a reference, or NULL
+ */
+static struct obd_import *lov_ec_stripe_imp(struct lov_io *lio,
+					    struct lov_stripe_md_entry *lsme,
+					    int stripe)
+{
+	struct lov_object *lov = lio->lis_object;
+	struct lu_tgt_desc *tgt;
+	struct obd_export *exp;
+
+	tgt = lov_tgt(lov_object_dev(lov)->ld_lov,
+		      lsme->lsme_oinfo[stripe]->loi_ost_idx);
+
+	if (!tgt)
+		return NULL;
+	exp = READ_ONCE(tgt->ltd_exp);
+
+	return exp ? class_exp2cliimp(exp) : NULL;
+}
+
 /**
  * lov_ec_read_raw_cached() - read cached data stripes as stored on the OST
  * @env:	 lu_env context
@@ -3520,20 +3558,32 @@ static bool lov_ec_pos_has_error(enum ec_data_pg_state *all_states,
  * a cached page at a position being rebuilt again without decryption, like the
  * parity.  A stripe that is down or cannot be read is left NULL in
  * @raw_folios, which fails the read if a position being rebuilt needs it.
+ * A stripe whose OST is reconnecting restarts the IO, as for a page that
+ * another reader is recovering, which waits for that OST, killably, in
+ * lov_io_iter_fini() once all of its pages are released.  Waiting here
+ * would hold the page locks of the whole recovery group.
+ *
+ * Return:
+ * * %0 when the stripes were read, or failed and are left NULL
+ * * %-ENODATA with io->ci_need_restart set, to wait for an OST
  */
-static void lov_ec_read_raw_cached(const struct lu_env *env,
-				   struct lov_io *lio, int comp_i,
-				   struct lov_stripe_md_entry *lsme,
-				   unsigned long long soff, int pg_start,
-				   int nfolios, unsigned int dcount,
-				   enum ec_data_pg_state *all_states,
-				   struct folio **raw_folios,
-				   struct cl_page **raw_clpages,
-				   struct cl_page_list *plist)
+static int lov_ec_read_raw_cached(const struct lu_env *env,
+				  struct lov_io *lio, int comp_i,
+				  struct lov_stripe_md_entry *lsme,
+				  unsigned long long soff, int pg_start,
+				  int nfolios, unsigned int dcount,
+				  enum ec_data_pg_state *all_states,
+				  struct folio **raw_folios,
+				  struct cl_page **raw_clpages,
+				  struct cl_page_list *plist)
 {
 	struct lov_object *lov = lio->lis_object;
 	struct lov_layout_raid0 *r0 = lov_r0(lov, comp_i);
 	int base_stripe = lov_stripe_number(lov->lo_lsm, comp_i, soff);
+	struct cl_io *io = lio->lis_cl.cis_io;
+	struct obd_import *imp;
+	bool was_full = true;
+	__u32 conn_cnt = 0;
 	int rc;
 	int j;
 	int k;
@@ -3551,16 +3601,37 @@ static void lov_ec_read_raw_cached(const struct lu_env *env,
 		if (j == nfolios)
 			continue;
 
+		imp = lov_ec_stripe_imp(lio, lsme,
+					(base_stripe + k) % r0->lo_nr);
+		if (imp) {
+			conn_cnt = READ_ONCE(imp->imp_conn_cnt);
+			was_full = READ_ONCE(imp->imp_state) ==
+				   LUSTRE_IMP_FULL;
+		}
 		rc = lov_ec_read_raw_stripe(env, lio, comp_i, k, lsme, soff,
 					    pg_start, nfolios,
 					    &raw_folios[k * nfolios],
 					    &raw_clpages[k * nfolios],
 					    plist);
+		/* wait for an OST that is or was reconnecting during the
+		 * reread, but not for an error from a connected OST
+		 */
+		if (rc == -EAGAIN && imp && !io->ci_iocb_nowait &&
+		    (!was_full || lov_ec_imp_reconnecting(imp) ||
+		     READ_ONCE(imp->imp_conn_cnt) != conn_cnt)) {
+			lio->lis_ec_wait_imp = class_import_get(imp);
+			io->ci_switch_ec_io = 1;
+			io->ci_ndelay_tried = 0;
+			io->ci_need_restart = 1;
+			return -ENODATA;
+		}
 		if (rc)
 			CWARN("%s: "DFID": cannot reread stripe %d for recovery: rc = %d\n",
 			      lov2obd(lov_object_dev(lov)->ld_lov)->obd_name,
 			      PFID(lu_object_fid(lov2lu(lov))), k, rc);
 	}
+
+	return 0;
 }
 
 /**
@@ -4113,10 +4184,15 @@ static int lov_io_ec_rd_start(const struct lu_env *env,
 				io->u.ci_ec.ec_recovery_failed = true;
 				GOTO(rg_cleanup, rc = -ENOMEM);
 			}
-			lov_ec_read_raw_cached(env, lio, index, lsme_d, soff,
-					       pg_seq_start, nfolios, dcount,
-					       all_states, raw_folios,
-					       raw_clpages, &plist);
+			rc = lov_ec_read_raw_cached(env, lio, index, lsme_d,
+						    soff, pg_seq_start, nfolios,
+						    dcount, all_states,
+						    raw_folios, raw_clpages,
+						    &plist);
+			if (rc) {
+				io->u.ci_ec.ec_recovery_failed = true;
+				GOTO(rg_cleanup, rc);
+			}
 		}
 
 		/* Batch parity reads if needed. par_folios/par_clpages
@@ -4385,6 +4461,37 @@ lov_io_data_version_end(const struct lu_env *env, const struct cl_io_slice *ios)
 	EXIT;
 }
 
+/**
+ * lov_io_ec_wait_ost() - wait for the OST that EC recovery needs
+ * @lio:	LOV I/O structure of a CIT_EC_RD IO about to restart
+ *
+ * The OST of a stripe that recovery needs was reconnecting.  Wait for it to
+ * reconnect, or to be deactivated or evicted, now that no page or DLM locks
+ * are held, or for the layout to change, which the waiting IO would block.
+ * Not every state change wakes imp_recovery_waitq, so check again each
+ * second.  If the wait is killed, do not restart the IO.
+ *
+ * Context: may sleep (killable)
+ */
+static void lov_io_ec_wait_ost(struct lov_io *lio)
+{
+	struct obd_import *imp = lio->lis_ec_wait_imp;
+	struct lov_object *lov = lio->lis_object;
+	struct cl_io *io = lio->lis_cl.cis_io;
+
+	lio->lis_ec_wait_imp = NULL;
+	while (lov_ec_imp_reconnecting(imp) &&
+	       !test_bit(LO_LAYOUT_INVALID, &lov->lo_obj_flags)) {
+		if (wait_event_killable_timeout(imp->imp_recovery_waitq,
+						!lov_ec_imp_reconnecting(imp),
+						cfs_time_seconds(1)) < 0) {
+			io->ci_need_restart = 0;
+			break;
+		}
+	}
+	class_import_put(imp);
+}
+
 static void lov_io_iter_fini(const struct lu_env *env,
 			     const struct cl_io_slice *ios)
 {
@@ -4401,6 +4508,8 @@ static void lov_io_iter_fini(const struct lu_env *env,
 	LASSERT(rc == 0);
 	while (!list_empty(&lio->lis_active))
 		list_del_init(lio->lis_active.next);
+	if (lio->lis_ec_wait_imp)
+		lov_io_ec_wait_ost(lio);
 	EXIT;
 }
 
