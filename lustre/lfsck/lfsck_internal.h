@@ -886,6 +886,7 @@ struct lfsck_thread_info {
 	struct lu_fid		lti_fid4;
 	struct lu_attr		lti_la;
 	struct lu_attr		lti_la2;
+	struct lu_attr		lti_la3;
 	struct ost_id		lti_oi;
 	struct lustre_ost_attrs lti_loa;
 	struct dt_object_format lti_dof;

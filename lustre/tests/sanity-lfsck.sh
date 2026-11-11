@@ -2065,6 +2065,85 @@ test_15d() {
 }
 run_test 15d "LFSCK don't crash upon dir migration failure"
 
+test_15e() {
+	(( OSTCOUNT >= 2 )) || skip_env "needs >= 2 OSTs"
+	(( MDS1_VERSION >= $(version_code 2.17.63) )) ||
+		skip "need MDS1 >= 2.17.63 to set a missing parent FID"
+
+	echo "#####"
+	echo "The OST-objects of a file never written have no parent FID."
+	echo "The LFSCK should give them the FID of their MDT-object."
+	echo "#####"
+
+	local mdts=$(comma_list $(mdts_nodes))
+	local pfid=$(do_facet mds1 $LCTL get_param -n osp.*.create_pfid \
+		     2>/dev/null | head -n 1)
+	local f lfid ofid repaired
+
+	check_mount_and_prep
+	# an MDT that sends the parent FID of new objects must not do it here
+	if [[ -n "$pfid" ]]; then
+		do_nodes $mdts "$LCTL set_param -n osp.*.create_pfid=0"
+		stack_trap "do_nodes $mdts \
+			$LCTL set_param -n osp.*.create_pfid=$pfid"
+	fi
+	$LFS setstripe -c 2 -i 0 $DIR/$tdir/f0 || error "(0) setstripe f0"
+	$LFS setstripe -E 1M -c 1 -i 1 -E -1 -c 2 $DIR/$tdir/f1 ||
+		error "(0) setstripe f1"
+	[[ -z "$pfid" ]] ||
+		do_nodes $mdts "$LCTL set_param -n osp.*.create_pfid=$pfid"
+	# LFSCK leaves alone the files changed since it started
+	sleep 2
+
+	echo "Trigger layout LFSCK to find out objects with no parent FID"
+	$START_LAYOUT -r || error "(1) Fail to start LFSCK for layout!"
+
+	wait_update_facet $SINGLEMDS \
+			  "$LCTL get_param -n mdd.${MDT_DEV}.lfsck_layout |
+			  awk '/^status/ { print \\\$2 }'" "completed" || {
+		$SHOW_LAYOUT
+		error "(2) unexpected status"
+	}
+
+	repaired=$($SHOW_LAYOUT |
+		   awk '/^repaired_unmatched_pair/ { print $2 }')
+	(( repaired >= 3 )) ||
+		error "(3) Fail to repair objects with no parent FID: $repaired"
+
+	for f in f0 f1; do
+		while read -r lfid ofid; do
+			[[ "$lfid" == "l_fid:" ]] || continue
+			[[ "$($LFS fid2path $MOUNT $ofid)" == \
+			   "$DIR/$tdir/$f" ]] ||
+				error "(4) $ofid does not name $f"
+		done < <($LFS getstripe -y $DIR/$tdir/$f)
+	done
+
+	[[ "$ost1_FSTYPE" == ldiskfs ]] || return 0
+
+	# and the stripe index and component in it
+	local comp ost stripe obj ff
+	for f in f0 f1; do
+		while read -r comp ost stripe ofid; do
+			ost=$((ost + 1))
+			obj=$(ost_fid2_objpath ost$ost $ofid)
+			ff=$(do_facet ost$ost "$DEBUGFS -c -R 'stat $obj' \
+			     $(ostdevname $ost)" 2>/dev/null | grep "parent=")
+			echo "$f $ofid: $ff"
+			[[ "$ff" =~ " stripe=$stripe " ]] ||
+				error "(5) $ofid of $f is not stripe $stripe"
+			(( comp == 0 )) ||
+				[[ "$ff" =~ "component_id=$comp " ]] ||
+				error "(6) $ofid of $f not in component $comp"
+		done < <($LFS getstripe -y $DIR/$tdir/$f | awk '
+			/lcme_id:/ { comp = $3 }
+			/lmm_objects:/ { stripe = 0 }
+			/l_ost_idx:/ { ost = $3 }
+			/l_fid:/ { print comp + 0, ost, stripe++, $2 }')
+	done
+}
+run_test 15e "LFSCK gives OST-objects never written their parent FID"
+
 test_16() {
 	(( $MDS1_VERSION > $(version_code 2.5.55) )) ||
 		skip "MDS older than 2.5.55, LU-3594"

@@ -4185,6 +4185,77 @@ out:
 	return rc;
 }
 
+/*
+ * Is @cfid no longer the object at @ea_off of component @comp_id in the
+ * layout of @parent?  The caller holds the layout lock of @parent.
+ *
+ * Return: 1 if the layout changed, 0 if it did not, negative errno on error
+ */
+static int lfsck_layout_child_moved(const struct lu_env *env,
+				    struct dt_object *parent, __u32 comp_id,
+				    __u32 ea_off, const struct lu_fid *cfid)
+{
+	struct lfsck_thread_info *info = lfsck_env_info(env);
+	struct ost_id *oi = &info->lti_oi;
+	struct lu_fid *tfid = &info->lti_fid2;
+	struct lu_buf *lovea = &info->lti_big_buf;
+	struct lov_mds_md_v1 *lmm;
+	struct lov_ost_data_v1 *objs;
+	__u32 magic;
+	int count;
+	int rc;
+
+	rc = lfsck_layout_get_lovea(env, parent, lovea);
+	if (unlikely(rc == -ENODATA))
+		rc = 0;
+	if (rc <= 0)
+		return rc ?: 1;
+
+	lmm = lovea->lb_buf;
+	magic = le32_to_cpu(lmm->lmm_magic);
+	if (magic == LOV_MAGIC_COMP_V1 || magic == LOV_MAGIC_SEL) {
+		struct lov_comp_md_v1 *lcm = (struct lov_comp_md_v1 *)lmm;
+		struct lov_comp_md_entry_v1 *lcme;
+		__u16 entries = le16_to_cpu(lcm->lcm_entry_count);
+		int i;
+
+		for (i = 0; i < entries; i++) {
+			lcme = &lcm->lcm_entries[i];
+			if (le32_to_cpu(lcme->lcme_id) != comp_id)
+				continue;
+			/* Someone removed the objects of the component. */
+			if (!(le32_to_cpu(lcme->lcme_flags) & LCME_FL_INIT))
+				return 1;
+
+			lmm = lovea->lb_buf + le32_to_cpu(lcme->lcme_offset);
+			magic = le32_to_cpu(lmm->lmm_magic);
+			goto check;
+		}
+
+		/* Someone removed the component. */
+		return 1;
+	}
+
+check:
+	count = le16_to_cpu(lmm->lmm_stripe_count);
+	if (count <= ea_off)
+		return 1;
+
+	if (magic == LOV_MAGIC_V1)
+		objs = &lmm->lmm_objects[ea_off];
+	else if (magic == LOV_MAGIC_V3)
+		objs = &((struct lov_mds_md_v3 *)lmm)->lmm_objects[ea_off];
+	else
+		return 1;
+
+	ostid_le_to_cpu(&objs->l_ost_oi, oi);
+	rc = ostid_to_fid(tfid, oi, le32_to_cpu(objs->l_ost_idx));
+	if (rc)
+		return rc;
+
+	return lu_fid_eq(tfid, cfid) ? 0 : 1;
+}
+
 /**
  * __lfsck_layout_repair_dangling() - Repair the MDT-object with dangling
  *                                    LOV EA reference.
@@ -4298,69 +4369,11 @@ static int __lfsck_layout_repair_dangling(const struct lu_env *env,
 		GOTO(unlock2, rc = 1);
 
 	if (lfsck->li_bookmark_ram.lb_param & LPF_DELAY_CREATE_OSTOBJ) {
-		struct ost_id *oi = &info->lti_oi;
-		struct lu_fid *tfid = &info->lti_fid2;
-		struct lu_buf *lovea = &info->lti_big_buf;
-		struct lov_mds_md_v1 *lmm;
-		struct lov_ost_data_v1 *objs;
-		__u32 magic;
-		int count;
-		int idx2;
-
-		rc = lfsck_layout_get_lovea(env, parent, lovea);
-		if (unlikely(rc == -ENODATA))
-			rc = 0;
-		if (rc <= 0)
-			GOTO(unlock2, rc = rc ?: 1);
-
-		lmm = lovea->lb_buf;
-		magic = le32_to_cpu(lmm->lmm_magic);
-		if (magic == LOV_MAGIC_COMP_V1 || magic == LOV_MAGIC_SEL) {
-			struct lov_comp_md_v1 *lcm = (struct lov_comp_md_v1 *)lmm;
-			struct lov_comp_md_entry_v1 *lcme;
-			__u16 count = le16_to_cpu(lcm->lcm_entry_count);
-			int i;
-
-			for (i = 0; i < count; i++) {
-				lcme = &lcm->lcm_entries[i];
-				if (le32_to_cpu(lcme->lcme_id) == comp_id) {
-					LASSERT(le32_to_cpu(lcme->lcme_flags) &
-						LCME_FL_INIT);
-
-					lmm = lovea->lb_buf +
-						le32_to_cpu(lcme->lcme_offset);
-					magic = le32_to_cpu(lmm->lmm_magic);
-					goto check;
-				}
-			}
-
-			/* Someone removed the component, do nothing. */
-			GOTO(unlock2, rc = 1);
-		}
-
-check:
-		count = le16_to_cpu(lmm->lmm_stripe_count);
 		/* Someone changed the LOV EA, do nothing. */
-		if (count <= ea_off)
-			GOTO(unlock2, rc = 1);
-
-		if (magic == LOV_MAGIC_V1) {
-			objs = &lmm->lmm_objects[ea_off];
-		} else {
-			LASSERT(magic == LOV_MAGIC_V3);
-
-			objs = &((struct lov_mds_md_v3 *)lmm)->\
-							lmm_objects[ea_off];
-		}
-
-		ostid_le_to_cpu(&objs->l_ost_oi, oi);
-		idx2 = le32_to_cpu(objs->l_ost_idx);
-		rc = ostid_to_fid(tfid, oi, idx2);
+		rc = lfsck_layout_child_moved(env, parent, comp_id, ea_off,
+					      cfid);
 		if (rc)
 			GOTO(unlock2, rc);
-		/* Someone changed the LOV EA, do nothing. */
-		if (!lu_fid_eq(tfid, cfid))
-			GOTO(unlock2, rc = 1);
 	}
 
 	rc = dt_create(env, child, la, NULL, dof, handle);
@@ -4474,14 +4487,25 @@ log:
 /* If the OST-object does not recognize the MDT-object as its parent, and
  * there is no other MDT-object claims as its parent, then just trust the
  * given MDT-object as its parent. So update the OST-object filter_fid.
+ *
+ * With @create, the OST-object had no filter_fid when it was checked: the
+ * OST sets one only if it still has none, since a write since then stored
+ * the one it should have, with the layout version of an FLR mirror.  OSP
+ * sends the update after the transaction stops, so such an object is still
+ * counted as repaired.
  */
 static int lfsck_layout_repair_unmatched_pair(const struct lu_env *env,
 					      struct lfsck_component *com,
 					      struct dt_object *parent,
 					      struct lfsck_layout_req *llr,
-					      struct lu_attr *la)
+					      bool create)
 {
 	struct lfsck_thread_info *info = lfsck_env_info(env);
+	/*
+	 * Not lti_la2: lfsck_layout_repair_owner() expects la_ctime there
+	 * to stay 0, to skip the objects of in-flight creates (LU-11862).
+	 */
+	struct lu_attr *la = &info->lti_la3;
 	struct filter_fid *ff = &info->lti_ff;
 	struct dt_object *child  = llr->llr_child;
 	struct dt_device *dev = lfsck_obj2dev(child);
@@ -4493,6 +4517,7 @@ static int lfsck_layout_repair_unmatched_pair(const struct lu_env *env,
 	int rc;
 
 	ENTRY;
+	la->la_uid = la->la_gid = 0;
 	if (com->lc_lfsck->li_bookmark_ram.lb_param & LPF_DRYRUN)
 		GOTO(log, rc = 0);
 
@@ -4510,6 +4535,12 @@ static int lfsck_layout_repair_unmatched_pair(const struct lu_env *env,
 	 */
 	ff->ff_parent.f_stripe_idx = cpu_to_le32(llr->llr_lov_idx);
 
+	/* Someone changed the LOV EA, do nothing. */
+	rc = lfsck_layout_child_moved(env, parent, llr->llr_comp_id,
+				      llr->llr_lov_idx, lfsck_dto2fid(child));
+	if (rc)
+		GOTO(unlock1, rc = rc > 0 ? 0 : rc);
+
 	rc = lfsck_layout_get_lovea(env, parent, tbuf);
 	if (unlikely(rc == -ENODATA))
 		rc = 0;
@@ -4526,8 +4557,8 @@ static int lfsck_layout_repair_unmatched_pair(const struct lu_env *env,
 	if (IS_ERR(handle))
 		GOTO(unlock1, rc = PTR_ERR(handle));
 
-	rc = dt_declare_xattr_set(env, child, NULL, buf, XATTR_NAME_FID, 0,
-				  handle);
+	rc = dt_declare_xattr_set(env, child, NULL, buf, XATTR_NAME_FID,
+				  create ? LU_XATTR_CREATE : 0, handle);
 	if (rc != 0)
 		GOTO(stop, rc);
 
@@ -4535,7 +4566,7 @@ static int lfsck_layout_repair_unmatched_pair(const struct lu_env *env,
 	if (rc != 0)
 		GOTO(stop, rc);
 
-	la->la_valid = LA_UID | LA_GID;
+	la->la_valid = LA_UID | LA_GID | LA_PROJID;
 	rc = dt_declare_attr_set(env, child, la, handle);
 	if (rc != 0)
 		GOTO(stop, rc);
@@ -4548,7 +4579,8 @@ static int lfsck_layout_repair_unmatched_pair(const struct lu_env *env,
 	if (unlikely(lfsck_is_dead_obj(parent)))
 		GOTO(unlock2, rc = 1);
 
-	rc = dt_xattr_set(env, child, buf, XATTR_NAME_FID, 0, handle);
+	rc = dt_xattr_set(env, child, buf, XATTR_NAME_FID,
+			  create ? LU_XATTR_CREATE : 0, handle);
 	if (rc != 0)
 		GOTO(unlock2, rc);
 
@@ -4557,7 +4589,7 @@ static int lfsck_layout_repair_unmatched_pair(const struct lu_env *env,
 	if (rc != 0)
 		GOTO(unlock2, rc);
 
-	la->la_valid = LA_UID | LA_GID;
+	la->la_valid = LA_UID | LA_GID | LA_PROJID;
 	rc = dt_attr_set(env, child, la, handle);
 
 	GOTO(unlock2, rc);
@@ -5186,6 +5218,7 @@ static int lfsck_layout_assistant_handler_p1(const struct lu_env *env,
 	struct lfsck_instance *lfsck = com->lc_lfsck;
 	struct lfsck_bookmark *bk = &lfsck->li_bookmark_ram;
 	enum lfsck_layout_inconsistency_type type = LLIT_NONE;
+	bool fid_create = false;
 	int rc;
 
 	ENTRY;
@@ -5249,8 +5282,30 @@ check_fid:
 	if (rc < 0 && rc != -ENODATA)
 		GOTO(out, rc);
 
-	if (rc == 0 || rc == -ENODATA)
-		GOTO(check_owner, rc = 0);
+	/*
+	 * An OST-object that was never written has no parent FID, so neither
+	 * lfs fid2path nor a scan of the OST can tell which file it belongs
+	 * to.  Give it the FID of the MDT-object that references it.
+	 */
+	if (rc == 0 || rc == -ENODATA) {
+		/*
+		 * The objects of a file changed since this LFSCK started may
+		 * be about to get their parent FID from a write, so leave
+		 * them, as the owner check does for in-flight creates.
+		 */
+		if (pla->la_valid & LA_CTIME &&
+		    pla->la_ctime > lo->ll_time_latest_start)
+			goto check_owner;
+
+		CDEBUG(D_LFSCK,
+		       "%s:"DFID"/"DFID": the child object has no parent FID\n",
+		       lfsck_lfsck2name(lfsck), PFID(&lso->lso_fid),
+		       PFID(lu_object_fid(&child->do_lu)));
+
+		type = LLIT_UNMATCHED_PAIR;
+		fid_create = rc == -ENODATA;
+		goto repair;
+	}
 
 	filter_fid_le_to_cpu(ff, ff, rc);
 	rc = lfsck_layout_check_parent(env, com, lso, ff,
@@ -5310,7 +5365,7 @@ repair:
 		break;
 	case LLIT_UNMATCHED_PAIR:
 		rc = lfsck_layout_repair_unmatched_pair(env, com, parent,
-							llr, pla);
+							llr, fid_create);
 		break;
 	case LLIT_MULTIPLE_REFERENCED:
 		rc = lfsck_layout_repair_multiple_references(env, com, parent,
