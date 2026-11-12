@@ -9625,6 +9625,57 @@ test_56ca() {
 }
 run_test 56ca "'lfs df -v' correctly reports 'R' flag when OST set as Readonly"
 
+test_56cb() {
+	[[ "$ost1_FSTYPE" == zfs ]] || skip "ZFS OST only"
+	remote_ost_nodsh && skip "remote OST with nodsh"
+	(( $OST1_VERSION >= $(version_code 2.17.62.63) )) ||
+		skip "Need OST1 >= 2.17.62.63 to detect non-rotational pools"
+
+	local ost_name=$(ostname_from_index 0)
+	local param="osd-zfs.$ost_name.nonrotational"
+	local vdevs=$(do_facet ost1 "zpool status -P $(zpool_name ost1)" |
+		      awk '$1 ~ /^\// { printf("%s ", $1) }')
+	local files
+	local saved
+	local nonrot
+	local rot
+
+	[[ -n "$vdevs" ]] || error "no vdevs found for ost1"
+	echo "ost1 vdevs: $vdevs"
+	# rotational flags of the block device vdevs, file vdevs have none
+	files=$(do_facet ost1 "for v in $vdevs; do
+		[[ -b \\\$v ]] || continue
+		d=/sys/class/block/\\\$(basename \\\$(readlink -f \\\$v))
+		[[ -e \\\$d/partition ]] && d=\\\$d/..
+		readlink -f \\\$d/queue/rotational
+		done" | sort -u | tr '\n' ' ')
+	if [[ -z "$files" ]]; then
+		# ZFS treats file vdevs as non-rotational
+		nonrot=$(do_facet ost1 $LCTL get_param -n $param)
+		(( nonrot == 1 )) || error "$param=$nonrot with file vdevs"
+		return 0
+	fi
+
+	# sysfs paths have ':' in them, the value is after the last one
+	saved=$(do_facet ost1 "grep -H . $files" |
+		sed -e 's/^\(.*\):\(.*\)$/echo \2 > \1;/' | tr '\n' ' ')
+	stack_trap "do_facet ost1 '$saved'; KEEP_ZPOOL=false stop ost1; \
+		start ost1 $(ostdevname 1) $OST_MOUNT_OPTS"
+
+	# the pool is exported and imported again to read the devices again
+	for rot in 0 1; do
+		do_facet ost1 "echo $rot | tee $files > /dev/null"
+		KEEP_ZPOOL=false stop ost1 || error "stop ost1 failed"
+		start ost1 $(ostdevname 1) $OST_MOUNT_OPTS ||
+			error "start ost1 failed"
+		nonrot=$(do_facet ost1 $LCTL get_param -n $param)
+		echo "rotational=$rot devices: $param=$nonrot"
+		(( nonrot == !rot )) ||
+			error "$param=$nonrot with rotational=$rot devices"
+	done
+}
+run_test 56cb "ZFS OST detects non-rotational devices in its pool"
+
 test_56d() {
 	local mdts=$($LFS df -v -m $MOUNT | wc -l)
 	local osts=$($LFS df -v -o $MOUNT | wc -l)

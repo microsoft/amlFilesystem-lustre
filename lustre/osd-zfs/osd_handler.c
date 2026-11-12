@@ -42,6 +42,7 @@
 #include <sys/dsl_prop.h>
 #include <sys/sa_impl.h>
 #include <sys/txg.h>
+#include <sys/vdev_impl.h>
 
 struct lu_context_key	osd_key;
 
@@ -585,9 +586,6 @@ int osd_statfs(const struct lu_env *env, struct dt_device *d,
 				 OSD_GRANT_FOR_LOCAL_OIDS / osfs->os_bsize,
 				 osfs->os_bavail);
 
-	/* ZFS does not support reporting nonrotional status yet, so return
-	 * flag only if user has set nonrotational.
-	 */
 	osfs->os_state |= osd->od_nonrotational ? OS_STATFS_NONROT : 0;
 
 	RETURN(0);
@@ -1280,8 +1278,6 @@ osd_unlinked_drain(const struct lu_env *env, struct osd_device *osd)
 }
 
 #ifndef HAVE_SPA_GET_MIN_ALLOC_RANGE
-#include <sys/vdev_impl.h>
-
 static void
 spa_get_min_alloc_range(spa_t *spa, uint64_t *min_alloc, uint64_t *max_alloc)
 {
@@ -1314,6 +1310,77 @@ spa_get_min_alloc_range(spa_t *spa, uint64_t *min_alloc, uint64_t *max_alloc)
 #endif /* HAVE_VDEV_OP_MIN_ALLOC */
 }
 #endif /* HAVE_SPA_GET_MIN_ALLOC_RANGE */
+
+/**
+ * osd_vdev_nonrot() - check whether the leaf vdevs under a vdev are SSDs
+ * @vd: vdev to check
+ * @leaves: incremented for each leaf vdev that is checked
+ *
+ * ZFS sets vdev_nonrot of a mirror, RAID-Z or dRAID vdev from its children,
+ * but a dRAID vdev opens its distributed spares in a second pass that sets
+ * it to true again, and older ZFS releases read it from children that were
+ * not open yet.  Check the leaves instead.  A distributed spare has no device
+ * of its own, and a faulted or missing leaf has no valid value, so these are
+ * skipped.  A disk leaf takes the value from its block device, and a file
+ * leaf is always non-rotational.
+ *
+ * Return: false if any leaf vdev checked is rotational
+ */
+static bool osd_vdev_nonrot(vdev_t *vd, int *leaves)
+{
+	int i;
+
+	if (vd->vdev_children == 0) {
+		if (vd->vdev_state <= VDEV_STATE_FAULTED)
+			return true;
+#ifdef VDEV_TYPE_DRAID_SPARE /* ZFS 2.1.0 */
+		if (strcmp(vd->vdev_ops->vdev_op_type,
+			   VDEV_TYPE_DRAID_SPARE) == 0)
+			return true;
+#endif
+		(*leaves)++;
+		return vd->vdev_nonrot;
+	}
+
+	for (i = 0; i < vd->vdev_children; i++)
+		if (!osd_vdev_nonrot(vd->vdev_child[i], leaves))
+			return false;
+
+	return true;
+}
+
+/**
+ * osd_pool_nonrotational() - check whether a pool keeps its data on SSDs
+ * @spa: pool that holds the target
+ *
+ * Bulk file data is allocated from the top-level vdevs of the normal class,
+ * so only the leaf vdevs under those count.
+ *
+ * Return: true if every leaf vdev of the normal class is non-rotational
+ */
+static bool osd_pool_nonrotational(spa_t *spa)
+{
+	vdev_t *rvd = spa->spa_root_vdev;
+	bool nonrot = true;
+	int leaves = 0;
+	int i;
+
+	spa_config_enter(spa, SCL_VDEV, FTAG, RW_READER);
+	for (i = 0; i < rvd->vdev_children && nonrot; i++) {
+		vdev_t *vd = rvd->vdev_child[i];
+
+		/* skip log, special, dedup, hole and removed vdevs */
+		if (vd->vdev_islog || vd->vdev_ishole ||
+		    vd->vdev_alloc_bias != VDEV_BIAS_NONE ||
+		    strcmp(vd->vdev_ops->vdev_op_type, VDEV_TYPE_INDIRECT) == 0)
+			continue;
+
+		nonrot = osd_vdev_nonrot(vd, &leaves);
+	}
+	spa_config_exit(spa, SCL_VDEV, FTAG);
+
+	return nonrot && leaves > 0;
+}
 
 static int osd_mount(const struct lu_env *env,
 		     struct osd_device *o, struct lustre_cfg *cfg)
@@ -1378,6 +1445,7 @@ static int osd_mount(const struct lu_env *env,
 	o->od_max_blksz = spa_maxblocksize(o->od_os->os_spa);
 	spa_get_min_alloc_range(o->od_os->os_spa, &min_alloc, &max_alloc);
 	o->od_min_blksz = max_alloc;
+	o->od_nonrotational = osd_pool_nonrotational(o->od_os->os_spa);
 	o->od_readcache_max_filesize = OSD_MAX_CACHE_SIZE;
 	o->od_fzap_blockshift = OSD_FZAP_BLOCKSHIFT_DEFAULT;
 
@@ -1553,12 +1621,6 @@ static int osd_device_init0(const struct lu_env *env,
 	INIT_LIST_HEAD(&o->od_ios_list);
 	INIT_LIST_HEAD(&o->od_unlinked_free_link);
 	o->od_sync_on_lseek = B_TRUE;
-
-	/* ZFS does not support reporting nonrotional status yet, so this flag
-	 * is only set if explicitly set by the user.
-	 */
-	o->od_nonrotational = 0;
-
 	o->od_fallocate_zero_blocks = osd_fallocate_zero_blocks;
 out:
 	RETURN(rc);
