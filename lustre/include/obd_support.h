@@ -782,6 +782,7 @@ extern bool obd_enable_fname_encoding;
 #define OBD_FAIL_OUT_DROP_PROJID_SET	0x170c
 #define OBD_FAIL_OUT_REPLY_SHORT	0x170d
 #define OBD_FAIL_OUT_UPDATE_NO_MDS	0x170e
+#define OBD_FAIL_UPDATE_LOG_RECREATE	0x170f
 
 /* MIGRATE */
 #define OBD_FAIL_MIGRATE_ENTRIES		0x1801

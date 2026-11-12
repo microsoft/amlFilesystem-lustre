@@ -1118,6 +1118,7 @@ int llog_declare_create(const struct lu_env *env,
 	llog_restore_resource(old_cred);
 	RETURN(rc);
 }
+EXPORT_SYMBOL(llog_declare_create);
 
 int llog_create(const struct lu_env *env, struct llog_handle *handle,
 		struct thandle *th)
@@ -1139,6 +1140,7 @@ int llog_create(const struct lu_env *env, struct llog_handle *handle,
 	llog_restore_resource(old_cred);
 	RETURN(rc);
 }
+EXPORT_SYMBOL(llog_create);
 
 int llog_declare_write_rec(const struct lu_env *env,
 			   struct llog_handle *handle,
@@ -1697,53 +1699,97 @@ out_close:
 }
 EXPORT_SYMBOL(llog_validate);
 
-/* set llog ctime to current, and set LLOG_F_RM_ON_ERR|LLOG_F_MAX_AGE flag in
- * log header. It will be reclaimed when expired (UPDATE_LOG_MAX_AGE old).
+/* Set or clear the LLOG_F_RM_ON_ERR|LLOG_F_MAX_AGE flags in the log header.
+ * Setting them also sets llog ctime to current, so that the log is reclaimed
+ * when expired (UPDATE_LOG_MAX_AGE old).
  */
-int llog_retain(const struct lu_env *env, struct llog_handle *log)
+static int llog_declare_set_retain(const struct lu_env *env,
+				   struct llog_handle *log, bool retain,
+				   struct thandle *th)
 {
-	struct dt_object *dto = log->lgh_obj;
-	struct dt_device *dt;
-	struct lu_attr la = { 0 };
+	struct lu_attr la = { .la_valid = LA_CTIME };
+	int rc;
+
+	rc = llog_declare_write_rec(env, log, &log->lgh_hdr->llh_hdr, -1, th);
+	if (rc || !retain)
+		return rc;
+
+	return dt_declare_attr_set(env, log->lgh_obj, &la, th);
+}
+
+static int llog_trans_set_retain(const struct lu_env *env,
+				 struct llog_handle *log, bool retain,
+				 struct thandle *th)
+{
+	struct lu_attr la = { .la_valid = LA_CTIME };
+	int rc;
+
+	if (retain)
+		log->lgh_hdr->llh_flags |= LLOG_F_MAX_AGE | LLOG_F_RM_ON_ERR;
+	else
+		log->lgh_hdr->llh_flags &= ~(LLOG_F_MAX_AGE | LLOG_F_RM_ON_ERR);
+	rc = llog_write_rec(env, log, &log->lgh_hdr->llh_hdr, NULL,
+			    LLOG_HEADER_IDX, th);
+	if (rc || !retain)
+		return rc;
+
+	la.la_ctime = ktime_get_real_seconds();
+	return dt_attr_set(env, log->lgh_obj, &la, th);
+}
+
+static int llog_set_retain(const struct lu_env *env, struct llog_handle *log,
+			   bool retain)
+{
+	struct dt_device *dt = lu2dt_dev(log->lgh_obj->do_lu.lo_dev);
 	struct thandle *th;
 	int rc;
 
-	la.la_ctime = ktime_get_real_seconds();
-	la.la_valid = LA_CTIME;
-
-	dt = lu2dt_dev(log->lgh_obj->do_lu.lo_dev);
 	if (IS_ERR(dt))
-		RETURN(PTR_ERR(dt));
+		return PTR_ERR(dt);
 
 	th = dt_trans_create(env, dt);
 	if (IS_ERR(th))
 		return PTR_ERR(th);
 
 	th->th_wait_submit = 1;
-	log->lgh_hdr->llh_flags |= LLOG_F_MAX_AGE | LLOG_F_RM_ON_ERR;
-	rc = llog_declare_write_rec(env, log, &log->lgh_hdr->llh_hdr, -1, th);
-	if (rc)
-		goto out_trans;
-
-	rc = dt_declare_attr_set(env, dto, &la, th);
-	if (rc)
-		goto out_trans;
-
-	rc = dt_trans_start_local(env, dt, th);
-	if (rc)
-		goto out_trans;
-
-	rc = llog_write_rec(env, log, &log->lgh_hdr->llh_hdr, NULL,
-			    LLOG_HEADER_IDX, th);
-	if (rc)
-		goto out_trans;
-
-	rc = dt_attr_set(env, dto, &la, th);
-out_trans:
+	rc = llog_declare_set_retain(env, log, retain, th);
+	if (!rc)
+		rc = dt_trans_start_local(env, dt, th);
+	if (!rc)
+		rc = llog_trans_set_retain(env, log, retain, th);
 	dt_trans_stop(env, dt, th);
 
-	CDEBUG(D_OTHER, "retain log "DFID" rc = %d\n",
-	       PLOGID(&log->lgh_id), rc);
+	CDEBUG(D_OTHER, "%s log "DFID" rc = %d\n",
+	       retain ? "retain" : "unretain", PLOGID(&log->lgh_id), rc);
 	return rc;
 }
+
+/* mark @log for reclaim once it is UPDATE_LOG_MAX_AGE old */
+int llog_retain(const struct lu_env *env, struct llog_handle *log)
+{
+	return llog_set_retain(env, log, true);
+}
 EXPORT_SYMBOL(llog_retain);
+
+/* declare llog_trans_retain() of @log in @th */
+int llog_declare_retain(const struct lu_env *env, struct llog_handle *log,
+			struct thandle *th)
+{
+	return llog_declare_set_retain(env, log, true, th);
+}
+EXPORT_SYMBOL(llog_declare_retain);
+
+/* llog_retain() in the caller's transaction @th */
+int llog_trans_retain(const struct lu_env *env, struct llog_handle *log,
+		      struct thandle *th)
+{
+	return llog_trans_set_retain(env, log, true, th);
+}
+EXPORT_SYMBOL(llog_trans_retain);
+
+/* undo llog_retain(): @log is in use again and must not be reclaimed */
+int llog_unretain(const struct lu_env *env, struct llog_handle *log)
+{
+	return llog_set_retain(env, log, false);
+}
+EXPORT_SYMBOL(llog_unretain);

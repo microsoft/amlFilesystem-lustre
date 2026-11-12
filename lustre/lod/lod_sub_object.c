@@ -970,6 +970,28 @@ renew:
 		GOTO(out_close, rc);
 	}
 
+	/* A marked catalog that the catlist still names is in use: older
+	 * versions mark it before installing its replacement, which may
+	 * fail.  Unmark it so the cleanup keeps it; replacing it would lose
+	 * the records logged since.  Its plain llogs stay marked: they hold
+	 * only records from before the aborted recovery and are never
+	 * written again.
+	 */
+	if (!need_put &&
+	    (lgh->lgh_hdr->llh_flags & (LLOG_F_MAX_AGE | LLOG_F_RM_ON_ERR)) ==
+	    (LLOG_F_MAX_AGE | LLOG_F_RM_ON_ERR)) {
+		rc = llog_unretain(env, lgh);
+		if (rc)
+			CWARN("%s: can't unmark update log "DFID": rc = %d\n",
+			      lod2obd(lod)->obd_name, PLOGID(&cid->lci_logid),
+			      rc);
+		else
+			LCONSOLE_INFO("%s: update log "DFID" was cancelled but not replaced, keep using it\n",
+				      lod2obd(lod)->obd_name,
+				      PLOGID(&cid->lci_logid));
+		rc = 0;
+	}
+
 	if (need_put) {
 		rc = llog_osd_put_cat_list(env, dt, index, 1, cid, fid);
 		if (rc) {

@@ -2496,6 +2496,111 @@ out:
 }
 EXPORT_SYMBOL(llog_osd_get_cat_list);
 
+/* Find the catlist @fid on @d, which must be a regular file. */
+static struct dt_object *llog_osd_cat_list_find(const struct lu_env *env,
+						struct dt_device *d,
+						const struct lu_fid *fid)
+{
+	struct llog_thread_info *lgi = llog_info(env);
+	struct dt_object *o;
+	int rc;
+
+	o = dt_locate(env, d, fid);
+	if (IS_ERR(o))
+		return o;
+
+	if (!dt_object_exists(o))
+		GOTO(out, rc = -ENOENT);
+
+	rc = dt_attr_get(env, o, &lgi->lgi_attr);
+	if (rc)
+		GOTO(out, rc);
+
+	if (!S_ISREG(lgi->lgi_attr.la_mode)) {
+		rc = -ENOENT;
+		CERROR("%s: CATALOGS is not a regular file, mode %o: rc = %d\n",
+		       o->do_lu.lo_dev->ld_obd->obd_name,
+		       lgi->lgi_attr.la_mode, rc);
+		GOTO(out, rc);
+	}
+	return o;
+out:
+	dt_object_put(env, o);
+	return ERR_PTR(rc);
+}
+
+/**
+ * llog_osd_declare_put_cat_list() - Declare llog_osd_trans_put_cat_list()
+ * @env: execution environment
+ * @d: corresponding storage device
+ * @idx: position to start from, usually OST/MDT index
+ * @count: how many catalog IDs to write
+ * @fid: LLOG_CATALOGS_OID for CATALOG object
+ * @th: transaction handle
+ *
+ * Return:
+ * * %0 on success
+ * * %negative value on error
+ */
+int llog_osd_declare_put_cat_list(const struct lu_env *env,
+				  struct dt_device *d, int idx, int count,
+				  const struct lu_fid *fid, struct thandle *th)
+{
+	struct lu_buf buf = { .lb_len = sizeof(struct llog_catid) * count };
+	struct dt_object *o;
+	int rc;
+
+	o = llog_osd_cat_list_find(env, d, fid);
+	if (IS_ERR(o))
+		return PTR_ERR(o);
+
+	rc = dt_declare_record_write(env, o, &buf,
+				     idx * sizeof(struct llog_catid), th);
+	dt_object_put(env, o);
+	return rc;
+}
+EXPORT_SYMBOL(llog_osd_declare_put_cat_list);
+
+/**
+ * llog_osd_trans_put_cat_list() - Write catalog IDs to the catlist in the
+ * caller's transaction
+ * @env: execution environment
+ * @d: corresponding storage device
+ * @idx: position to start from, usually OST/MDT index
+ * @count: how many catalog IDs to write
+ * @idarray: the catalog IDs to write
+ * @fid: LLOG_CATALOGS_OID for CATALOG object
+ * @th: transaction handle, declared by llog_osd_declare_put_cat_list()
+ *
+ * Return:
+ * * %0 on success
+ * * %negative value on error
+ */
+int llog_osd_trans_put_cat_list(const struct lu_env *env, struct dt_device *d,
+				int idx, int count, struct llog_catid *idarray,
+				const struct lu_fid *fid, struct thandle *th)
+{
+	struct lu_buf buf = {
+		.lb_buf = idarray,
+		.lb_len = sizeof(*idarray) * count,
+	};
+	loff_t off = idx * sizeof(*idarray);
+	struct dt_object *o;
+	int rc;
+
+	o = dt_locate(env, d, fid);
+	if (IS_ERR(o))
+		return PTR_ERR(o);
+
+	rc = dt_record_write(env, o, &buf, &off, th);
+	if (rc)
+		CDEBUG(D_INODE, "can't write CATALOGS at index %d: rc = %d\n",
+		       idx, rc);
+	dt_object_put(env, o);
+	return rc;
+}
+EXPORT_SYMBOL(llog_osd_trans_put_cat_list);
+
 /**
  * llog_osd_put_cat_list() - Write the special file which contains the list of
  * llog catalogs IDs
@@ -2518,45 +2623,19 @@ int llog_osd_put_cat_list(const struct lu_env *env, struct dt_device *d,
 			  int idx, int count, struct llog_catid *idarray,
 			  const struct lu_fid *fid)
 {
-	struct llog_thread_info	*lgi = llog_info(env);
-	struct dt_object	*o = NULL;
-	struct thandle		*th;
-	int			 rc, size;
+	struct thandle *th;
+	int rc, rc1;
 
 	if (count == 0)
 		RETURN(0);
 
 	LASSERT(d);
 
-	size = sizeof(*idarray) * count;
-	lgi->lgi_off = idx * sizeof(*idarray);
-	lgi->lgi_fid = *fid;
-
-	o = dt_locate(env, d, &lgi->lgi_fid);
-	if (IS_ERR(o))
-		RETURN(PTR_ERR(o));
-
-	if (!dt_object_exists(o))
-		GOTO(out, rc = -ENOENT);
-
-	rc = dt_attr_get(env, o, &lgi->lgi_attr);
-	if (rc)
-		GOTO(out, rc);
-
-	if (!S_ISREG(lgi->lgi_attr.la_mode)) {
-		CERROR("%s: CATALOGS is not a regular file!: mode = %o\n",
-		       o->do_lu.lo_dev->ld_obd->obd_name,
-		       lgi->lgi_attr.la_mode);
-		GOTO(out, rc = -ENOENT);
-	}
-
 	th = dt_trans_create(env, d);
 	if (IS_ERR(th))
-		GOTO(out, rc = PTR_ERR(th));
+		RETURN(PTR_ERR(th));
 
-	lgi->lgi_buf.lb_len = size;
-	lgi->lgi_buf.lb_buf = idarray;
-	rc = dt_declare_record_write(env, o, &lgi->lgi_buf, lgi->lgi_off, th);
+	rc = llog_osd_declare_put_cat_list(env, d, idx, count, fid, th);
 	if (rc)
 		GOTO(out_trans, rc);
 
@@ -2576,14 +2655,14 @@ int llog_osd_put_cat_list(const struct lu_env *env, struct dt_device *d,
 
 	th->th_wait_submit = 1;
 
-	rc = dt_record_write(env, o, &lgi->lgi_buf, &lgi->lgi_off, th);
-	if (rc)
-		CDEBUG(D_INODE, "can't write CATALOGS at index %d: rc = %d\n",
-		       idx, rc);
+	rc = llog_osd_trans_put_cat_list(env, d, idx, count, idarray, fid, th);
 out_trans:
-	dt_trans_stop(env, d, th);
-out:
-	dt_object_put(env, o);
+	/* A remote write is sent when the transaction stops; the caller
+	 * of an update log must know whether the catlist really changed.
+	 */
+	rc1 = dt_trans_stop(env, d, th);
+	if (!rc && rc1 && fid_is_update_log(fid))
+		rc = rc1;
 	RETURN(rc);
 }
 EXPORT_SYMBOL(llog_osd_put_cat_list);

@@ -3696,6 +3696,271 @@ test_100e() {
 }
 run_test 100e "DNE: create striped dir on MDT0 and MDT1, fail MDT0, MDT1"
 
+# Print the FID of MDT0000's update catalog on the MDT of a stopped facet:
+# slot 0 of that MDT's update_log.
+# usage: ulog_cat_100 <facet>
+ulog_cat_100() {
+	local facet=$1
+	local dev=$(mdsdevname ${facet#mds})
+	local ids=($(do_facet $facet "$DEBUGFS -c -R 'cat /update_log' $dev \
+		2>/dev/null | od -A n -t x8 -N 16"))
+
+	(( ${#ids[@]} == 2 )) || return 1
+	printf "[0x%x:0x%x:0x0]\n" $((16#${ids[1]})) $((16#${ids[0]}))
+}
+
+# Print the u32 at byte <offset> of an update log on a stopped facet, or
+# nothing if the log does not exist or has no header.
+# usage: ulog_hdr_100 <facet> <log FID> <offset>
+ulog_hdr_100() {
+	local facet=$1
+	local log=$2
+	local offset=$3
+	local dev=$(mdsdevname ${facet#mds})
+	local val=$(do_facet $facet "$DEBUGFS -c -R \
+		'cat /update_log_dir/$log' $dev 2>/dev/null |
+		od -A n -t x4 -j $offset -N 4 2>/dev/null")
+
+	val=${val// /}
+	[[ -z "$val" ]] || echo $((16#$val))
+}
+
+# Print the llog header flags (llh_flags) of an update log on a stopped
+# facet, or nothing if the log does not exist or has no header.
+# usage: ulog_flags_100 <facet> <log FID>
+ulog_flags_100() {
+	ulog_hdr_100 $1 $2 36
+}
+
+# Print the names of the update logs in /update_log_dir on a stopped facet.
+# usage: ulog_list_100 <facet>
+ulog_list_100() {
+	local facet=$1
+	local dev=$(mdsdevname ${facet#mds})
+
+	do_facet $facet "$DEBUGFS -c -R 'ls -p /update_log_dir' $dev \
+		2>/dev/null" | awk -F/ '$6 ~ /^\[/ { print $6 }'
+}
+
+# Mark an update catalog on a stopped facet the way a cancel does
+# (LLOG_F_MAX_AGE | LLOG_F_RM_ON_ERR), with its ctime <age> seconds ago.
+# usage: ulog_retain_100 <facet> <catalog FID> <age>
+ulog_retain_100() {
+	local facet=$1
+	local cat=$2
+	local age=$3
+	local dev=$(mdsdevname ${facet#mds})
+	local ctime=$(( $(do_facet $facet date +%s) - age ))
+	local f=/update_log_dir/$cat
+
+	# llh_flags is the little-endian u32 at byte 36, 0x0c in byte 37 sets
+	# LLOG_F_RM_ON_ERR (0x400) | LLOG_F_MAX_AGE (0x800)
+	do_facet $facet "$DEBUGFS -w -R 'zap_block -f $f -o 37 -l 1 -p 0x0c 0' \
+		$dev" || error "mark $cat on $facet failed"
+	do_facet $facet "$DEBUGFS -w -R 'set_inode_field $f ctime @$ctime' \
+		$dev" || error "set ctime of $cat on $facet failed"
+}
+
+test_100f() {
+	(( MDSCOUNT >= 2 )) || skip "needs >= 2 MDTs"
+	[[ "$mds1_FSTYPE" == ldiskfs ]] || skip "ldiskfs only test"
+	(( MDS1_VERSION >= $(version_code 2.17.62.63) )) ||
+		skip "need MDS >= 2.17.62.63 for update catalog cancel fix"
+
+	# MDT0000 logs these on MDT0001, so it has a catalog there
+	$LFS mkdir -i 0,1 -c 2 $DIR/$tdir || error "mkdir $tdir failed"
+
+	# a cancel that marked the catalog but failed to replace it
+	stop mds2 || error "stop mds2 failed"
+	local cat=$(ulog_cat_100 mds2)
+
+	[[ -n "$cat" ]] || error "no catalog in slot 0 of MDT0001"
+	ulog_retain_100 mds2 $cat 0
+	start mds2 $(mdsdevname 2) $MDS_MOUNT_OPTS || error "start mds2 failed"
+
+	# MDT0000 reopens the marked catalog here and unmarks it, otherwise
+	# the cleanup at a MDT0001 mount 30 days later deletes it
+	stop mds1 || error "stop mds1 failed"
+	start mds1 $(mdsdevname 1) $MDS_MOUNT_OPTS || error "start mds1 failed"
+	wait_recovery_complete mds1 || error "mds1 recovery failed"
+	clients_up || error "clients_up failed"
+
+	stop mds2 || error "stop mds2 (2) failed"
+	local flags=$(ulog_flags_100 mds2 $cat)
+
+	[[ -n "$flags" ]] || error "catalog $cat was deleted"
+	(( (flags & 0xc00) == 0 )) ||
+		error "catalog $cat marked, flags $(printf %#x $flags)"
+	start mds2 $(mdsdevname 2) $MDS_MOUNT_OPTS ||
+		error "start mds2 (2) failed"
+	wait_recovery_complete mds2 || error "mds2 recovery failed"
+	clients_up || error "clients_up (2) failed"
+
+	# the first update MDT0000 logs on MDT0001 writes its catalog, which
+	# used to crash MDT0001 in dt_record_write() if it was the deleted one
+	local i
+
+	for ((i = 0; i < 20; i++)); do
+		$LFS mkdir -i 0,1 -c 2 $DIR/$tdir/d$i ||
+			error "mkdir $tdir/d$i failed"
+	done
+
+	stop mds2 || error "stop mds2 (3) failed"
+	local new=$(ulog_cat_100 mds2)
+
+	start mds2 $(mdsdevname 2) $MDS_MOUNT_OPTS ||
+		error "start mds2 (3) failed"
+	[[ "$new" == "$cat" ]] || error "slot 0 of MDT0001 is '$new', not $cat"
+}
+run_test 100f "unmark a cancelled update catalog that is still in use"
+
+test_100g() {
+	(( MDSCOUNT >= 2 )) || skip "needs >= 2 MDTs"
+	[[ "$mds1_FSTYPE" == ldiskfs ]] || skip "ldiskfs only test"
+	(( MDS1_VERSION >= $(version_code 2.17.62.63) )) ||
+		skip "need MDS >= 2.17.62.63 for update catalog cancel fix"
+
+	$LFS mkdir -i 0,1 -c 2 $DIR/$tdir || error "mkdir $tdir failed"
+
+	# a marked catalog older than 30 days that slot 0 still names
+	stop mds2 || error "stop mds2 failed"
+	local cat=$(ulog_cat_100 mds2)
+
+	[[ -n "$cat" ]] || error "no catalog in slot 0 of MDT0001"
+	ulog_retain_100 mds2 $cat $((31 * 24 * 3600))
+	start mds2 $(mdsdevname 2) $MDS_MOUNT_OPTS || error "start mds2 failed"
+	wait_recovery_complete mds2 || error "mds2 recovery failed"
+
+	# the cleanup at this mount must keep it: MDT0000 still uses it
+	stop mds2 || error "stop mds2 (2) failed"
+	local flags=$(ulog_flags_100 mds2 $cat)
+
+	start mds2 $(mdsdevname 2) $MDS_MOUNT_OPTS ||
+		error "start mds2 (2) failed"
+	[[ -n "$flags" ]] || error "catalog $cat was deleted"
+
+	clients_up || error "clients_up failed"
+	$LFS mkdir -i 0,1 -c 2 $DIR/$tdir/d0 || error "mkdir $tdir/d0 failed"
+
+	# MDT0000 unmarks it at its next start
+	stop mds1 || error "stop mds1 failed"
+	start mds1 $(mdsdevname 1) $MDS_MOUNT_OPTS || error "start mds1 failed"
+	wait_recovery_complete mds1 || error "mds1 recovery failed"
+	clients_up || error "clients_up (2) failed"
+	$LFS mkdir -i 0,1 -c 2 $DIR/$tdir/d1 || error "mkdir $tdir/d1 failed"
+}
+run_test 100g "keep a cancelled update catalog that is still in use"
+
+test_100h() {
+	(( MDSCOUNT >= 2 )) || skip "needs >= 2 MDTs"
+	[[ "$mds1_FSTYPE" == ldiskfs ]] || skip "ldiskfs only test"
+	(( MDS1_VERSION >= $(version_code 2.17.62.63) )) ||
+		skip "need MDS >= 2.17.62.63 for update catalog cancel fix"
+
+	$LFS mkdir -i 0,1 -c 2 $DIR/$tdir || error "mkdir $tdir failed"
+
+	stop mds1 || error "stop mds1 failed"
+	local cat=$(ulog_cat_100 mds1)
+	local logs=($(ulog_list_100 mds1))
+
+	[[ -n "$cat" ]] || error "no catalog in slot 0 of MDT0000"
+
+	# recovery abort cancels the local update catalog, fail to replace it
+	stack_trap "do_facet mds1 $LCTL set_param fail_loc=0"
+#define OBD_FAIL_UPDATE_LOG_RECREATE	0x170f
+	do_facet mds1 $LCTL set_param fail_loc=0x170f
+	start mds1 $(mdsdevname 1) $MDS_MOUNT_OPTS -o abort_recov ||
+		error "start mds1 with abort_recov failed"
+	wait_recovery_complete mds1 || error "mds1 recovery failed"
+	do_facet mds1 $LCTL set_param fail_loc=0
+
+	# the catalog must stay in use, unmarked
+	stop mds1 || error "stop mds1 (2) failed"
+	local new=$(ulog_cat_100 mds1)
+	local flags=$(ulog_flags_100 mds1 $cat)
+
+	local unused=()
+	local log
+
+	# the failed transaction must not leave a new catalog behind: any new
+	# log that is not a plain llog
+	for log in $(ulog_list_100 mds1); do
+		[[ " ${logs[*]} " != *" $log "* ]] || continue
+		local lflags=$(ulog_flags_100 mds1 $log)
+
+		(( ${lflags:-0} & 0x4 )) || unused+=($log)
+	done
+
+	start mds1 $(mdsdevname 1) $MDS_MOUNT_OPTS ||
+		error "start mds1 (2) failed"
+	wait_recovery_complete mds1 || error "mds1 recovery (2) failed"
+	clients_up || error "clients_up failed"
+	[[ "$new" == "$cat" ]] || error "slot 0 changed from $cat to $new"
+	[[ -n "$flags" ]] || error "catalog $cat was deleted"
+	(( (flags & 0xc00) == 0 )) ||
+		error "catalog $cat marked, flags $(printf %#x $flags)"
+	(( ${#unused[@]} == 0 )) || error "unused catalogs: ${unused[*]}"
+	$LFS mkdir -i 0,1 -c 2 $DIR/$tdir/d0 || error "mkdir $tdir/d0 failed"
+
+	# the abort leaves striped dirs that rm -r can't remove
+	fail_abort_cleanup
+}
+run_test 100h "keep the update catalog if its replacement fails"
+
+test_100i() {
+	(( MDSCOUNT >= 2 )) || skip "needs >= 2 MDTs"
+	[[ "$mds1_FSTYPE" == ldiskfs ]] || skip "ldiskfs only test"
+	(( MDS1_VERSION >= $(version_code 2.17.62.63) )) ||
+		skip "need MDS >= 2.17.62.63 for update catalog cancel fix"
+
+	$LFS mkdir -i 0,1 -c 2 $DIR/$tdir || error "mkdir $tdir failed"
+
+	stop mds1 || error "stop mds1 failed"
+	local cat=$(ulog_cat_100 mds1)
+
+	[[ -n "$cat" ]] || error "no catalog in slot 0 of MDT0000"
+
+	# recovery abort replaces the local update catalog, and the
+	# transaction commits but reports failure, like a remote one whose
+	# reply is lost
+	stack_trap "do_facet mds1 $LCTL set_param fail_loc=0 fail_val=0"
+#define OBD_FAIL_UPDATE_LOG_RECREATE	0x170f
+	do_facet mds1 $LCTL set_param fail_loc=0x170f fail_val=1
+	start mds1 $(mdsdevname 1) $MDS_MOUNT_OPTS -o abort_recov ||
+		error "start mds1 with abort_recov failed"
+	wait_recovery_complete mds1 || error "mds1 recovery failed"
+	do_facet mds1 $LCTL set_param fail_loc=0 fail_val=0
+	clients_up || error "clients_up failed"
+
+	# MDT0000 must log to the catalog the catlist names
+	$LFS mkdir -i 0,1 -c 2 $DIR/$tdir/d0 || error "mkdir $tdir/d0 failed"
+
+	stop mds1 || error "stop mds1 (2) failed"
+	local new=$(ulog_cat_100 mds1)
+	local flags=$(ulog_flags_100 mds1 $cat)
+	local nflags=$(ulog_flags_100 mds1 $new)
+	# llh_count, which counts the header too
+	local count=$(ulog_hdr_100 mds1 $new 24)
+
+	start mds1 $(mdsdevname 1) $MDS_MOUNT_OPTS ||
+		error "start mds1 (2) failed"
+	wait_recovery_complete mds1 || error "mds1 recovery (2) failed"
+	clients_up || error "clients_up (2) failed"
+	echo "old $cat flags ${flags:-none}, new $new flags ${nflags:-none}" \
+		"count ${count:-none}"
+	[[ "$new" != "$cat" ]] || error "slot 0 still names $cat"
+	(( ${count:-0} > 1 )) || error "nothing logged in $new"
+	(( (nflags & 0xc00) == 0 )) ||
+		error "catalog $new marked, flags $(printf %#x $nflags)"
+	[[ -n "$flags" ]] || error "old catalog $cat was deleted"
+	(( (flags & 0xc00) == 0xc00 )) ||
+		error "old catalog $cat not marked, flags $(printf %#x $flags)"
+
+	# the abort leaves striped dirs that rm -r can't remove
+	fail_abort_cleanup
+}
+run_test 100i "use the new update catalog if its replacement committed"
+
 test_101() { #LU-5648
 	mkdir -p $DIR/$tdir/d1
 	mkdir -p $DIR/$tdir/d2

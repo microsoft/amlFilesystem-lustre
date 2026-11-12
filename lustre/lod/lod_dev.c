@@ -327,7 +327,35 @@ static int lod_process_recovery_updates(const struct lu_env *env,
 					cookie, index);
 }
 
-/* retain old catalog, create new catalog and update catlist */
+/*
+ * Check whether slot @index of the catlist @fid on @dt names @logid.
+ *
+ * Return: 1 if it does, 0 if not, negative errno if the catlist can't be read
+ */
+static int lod_sub_catlist_names(const struct lu_env *env,
+				 struct dt_device *dt, int index,
+				 const struct lu_fid *fid,
+				 const struct llog_logid *logid)
+{
+	struct llog_catid cid;
+	int rc;
+
+	rc = llog_osd_get_cat_list(env, dt, index, 1, &cid, fid);
+	if (rc < 0)
+		return rc;
+
+	return memcmp(&cid.lci_logid, logid, sizeof(*logid)) == 0;
+}
+
+/*
+ * Replace the update catalog of @dt with a new one and retain the old one.
+ *
+ * Create the new catalog, write it to the catlist and mark the old one in
+ * one transaction, so that the catlist never names a marked catalog.  A
+ * failed transaction may still be committed (e.g. its reply was lost), so
+ * then use the catalog the catlist names, or stop logging updates for @dt
+ * until the next start if the catlist can't be read.
+ */
 static int lod_sub_recreate_llog(const struct lu_env *env,
 				 struct lod_device *lod, struct dt_device *dt,
 				 int index)
@@ -335,10 +363,13 @@ static int lod_sub_recreate_llog(const struct lu_env *env,
 	struct lod_thread_info *lti = lod_env_info(env);
 	struct llog_ctxt *ctxt;
 	struct llog_handle *lgh;
+	struct llog_handle *old;
 	struct llog_catid *cid = &lti->lti_cid;
 	struct lu_fid *fid = &lti->lti_fid;
 	struct obd_device *obd;
-	int rc;
+	struct thandle *th;
+	bool lost_reply = false;
+	int rc, rc2;
 
 	ENTRY;
 	lu_update_log_fid(fid, index);
@@ -356,64 +387,123 @@ static int lod_sub_recreate_llog(const struct lu_env *env,
 	obd = dt->dd_lu_dev.ld_obd;
 	ctxt = llog_get_context(obd, LLOG_UPDATELOG_ORIG_CTXT);
 	LASSERT(ctxt != NULL);
-	if (ctxt->loc_handle) {
-		/* retain old catalog */
-		llog_retain(env, ctxt->loc_handle);
-		llog_cat_close(env, ctxt->loc_handle);
-		LASSERT(!ctxt->loc_handle);
-	}
+	old = ctxt->loc_handle;
 
 	ctxt->loc_flags |= LLOG_CTXT_FLAG_NORMAL_FID;
 	ctxt->loc_chunk_size = LLOG_MIN_CHUNK_SIZE * 4;
-	rc = llog_open_create(env, ctxt, &lgh, NULL, NULL);
+	rc = llog_open(env, ctxt, &lgh, NULL, NULL, LLOG_OPEN_NEW);
 	if (rc < 0)
 		GOTO(out_put, rc);
 
-	LASSERT(lgh != NULL);
-	rc = llog_init_handle(env, lgh, LLOG_F_IS_CAT, NULL);
-	if (rc != 0)
-		GOTO(out_close, rc);
-
 	cid->lci_logid = lgh->lgh_id;
-	rc = llog_osd_put_cat_list(env, dt, index, 1, cid, fid);
-	if (rc != 0)
-		GOTO(out_close, rc);
+	th = dt_trans_create(env, dt);
+	if (IS_ERR(th))
+		GOTO(out_close, rc = PTR_ERR(th));
 
+	/* commit before any update is logged in the new catalog */
+	th->th_sync = 1;
+	th->th_wait_submit = 1;
+	/* mark the old catalog last: OUT can't undo a write */
+	rc = llog_declare_create(env, lgh, th);
+	if (!rc)
+		rc = llog_osd_declare_put_cat_list(env, dt, index, 1, fid, th);
+	if (!rc && old)
+		rc = llog_declare_retain(env, old, th);
+	if (!rc && CFS_FAIL_CHECK(OBD_FAIL_UPDATE_LOG_RECREATE)) {
+		/* fail_val 1: commit, but report failure */
+		if (cfs_fail_val == 1)
+			lost_reply = true;
+		else
+			rc = -EIO;
+	}
+	if (!rc)
+		rc = dt_trans_start_local(env, dt, th);
+	if (!rc)
+		rc = llog_create(env, lgh, th);
+	if (!rc)
+		rc = llog_osd_trans_put_cat_list(env, dt, index, 1, cid, fid,
+						 th);
+	if (!rc && old)
+		rc = llog_trans_retain(env, old, th);
+	if (rc)
+		th->th_result = rc;
+	rc2 = dt_trans_stop(env, dt, th);
+	if (!rc)
+		rc = rc2;
+	if (!rc && lost_reply)
+		rc = -EIO;
+
+	if (rc) {
+		rc2 = lod_sub_catlist_names(env, dt, index, fid,
+					    &cid->lci_logid);
+		if (rc2 < 0 && old) {
+			CERROR("%s: update llog "DFID" may be replaced, stop logging until restart: rc = %d\n",
+			       obd->obd_name, PLOGID(&old->lgh_id), rc2);
+			GOTO(out_stop, rc);
+		}
+		if (rc2 <= 0) {
+			if (old) {
+				old->lgh_hdr->llh_flags &= ~(LLOG_F_MAX_AGE |
+							     LLOG_F_RM_ON_ERR);
+				CWARN("%s: can't replace update llog "DFID", keep using it: rc = %d\n",
+				      obd->obd_name, PLOGID(&old->lgh_id), rc);
+			}
+			GOTO(out_close, rc);
+		}
+
+		CWARN("%s: update llog "DFID" is in the catlist although its transaction failed: rc = %d\n",
+		      obd->obd_name, PLOGID(&cid->lci_logid), rc);
+		/* the failed transaction may not have marked the old one */
+		if (old)
+			llog_retain(env, old);
+	}
+
+	rc = llog_init_handle(env, lgh, LLOG_F_IS_CAT, NULL);
+	if (rc) {
+		/* the catlist names the new catalog, the old one is marked */
+		CERROR("%s: can't init update llog "DFID", stop logging updates until restart: rc = %d\n",
+		       obd->obd_name, PLOGID(&cid->lci_logid), rc);
+		GOTO(out_stop, rc);
+	}
+
+	if (old) {
+		LCONSOLE_INFO("%s: cancel update llog "DFID"\n",
+			      obd->obd_name, PLOGID(&old->lgh_id));
+		/* set retention on logs to simplify reclamation */
+		llog_process_or_fork(env, old, llog_cat_retain_cb, NULL, NULL,
+				     false);
+		llog_cat_close(env, old);
+	}
 	ctxt->loc_handle = lgh;
 
 	CDEBUG(D_INFO, "%s: recreate catalog "DFID"\n",
 	       obd->obd_name, PLOGID(&cid->lci_logid));
+	GOTO(out_put, rc = 0);
+
+out_stop:
+	if (old)
+		llog_cat_close(env, old);
 out_close:
-	if (rc)
-		llog_cat_close(env, lgh);
+	llog_close(env, lgh);
 out_put:
 	llog_ctxt_put(ctxt);
 	RETURN(rc);
 }
 
-/* retain update catalog and llogs, and create a new catalog */
+/* replace the update catalog of @dt with a new one, retaining the old one */
 static int lod_sub_cancel_llog(const struct lu_env *env,
 			       struct lod_device *lod, struct dt_device *dt,
 			       int index)
 {
 	struct llog_ctxt *ctxt;
-	int rc = 0;
+	int rc;
 
 	ctxt = llog_get_context(dt->dd_lu_dev.ld_obd,
 				LLOG_UPDATELOG_ORIG_CTXT);
 	if (!ctxt)
 		return 0;
 
-	if (ctxt->loc_handle) {
-		LCONSOLE(D_INFO, "%s: cancel update llog "DFID"\n",
-			 dt->dd_lu_dev.ld_obd->obd_name,
-			 PLOGID(&ctxt->loc_handle->lgh_id));
-		/* set retention on logs to simplify reclamation */
-		llog_process_or_fork(env, ctxt->loc_handle, llog_cat_retain_cb,
-				     NULL, NULL, false);
-	}
-	/* retain old catalog and create a new one */
-	lod_sub_recreate_llog(env, lod, dt, index);
+	rc = lod_sub_recreate_llog(env, lod, dt, index);
 	llog_ctxt_put(ctxt);
 	return rc;
 }
@@ -1538,6 +1628,60 @@ out_trans:
 	return rc;
 }
 
+/*
+ * Read the catalog list in this MDT's "update_log": slot N names the update
+ * catalog that MDT N keeps on this MDT. Returns the number of slots, the
+ * caller frees *cids with OBD_FREE_LARGE().
+ */
+static int lod_update_log_catlist(const struct lu_env *env,
+				  struct lod_device *lod,
+				  struct llog_catid **cids)
+{
+	struct lu_fid ulfid;
+	int count;
+	int rc;
+
+	*cids = NULL;
+	lu_update_log_fid(&ulfid,
+			  lu_site2seq(lod2lu_dev(lod)->ld_site)->ss_node_id);
+	count = llog_osd_get_cat_list(env, lod->lod_child, 0, 0, NULL, &ulfid);
+	if (count <= 0)
+		return count;
+
+	OBD_ALLOC_LARGE(*cids, count * sizeof(**cids));
+	if (!*cids)
+		return -ENOMEM;
+
+	rc = llog_osd_get_cat_list(env, lod->lod_child, 0, count, *cids,
+				   &ulfid);
+	if (rc < 0 && rc != -EFAULT) {
+		OBD_FREE_LARGE(*cids, count * sizeof(**cids));
+		*cids = NULL;
+		return rc;
+	}
+
+	return count;
+}
+
+/* return the catlist slot that names @fid, or -1 */
+static int lod_update_log_slot(struct llog_catid *cids, int count,
+			       const struct lu_fid *fid)
+{
+	struct lu_fid cfid;
+	int i;
+
+	for (i = 0; i < count; i++) {
+		if (logid_id(&cids[i].lci_logid) == 0)
+			continue;
+
+		logid_to_fid(&cids[i].lci_logid, &cfid);
+		if (lu_fid_eq(&cfid, fid))
+			return i;
+	}
+
+	return -1;
+}
+
 /* reclaim stale update llogs under "update_log_dir" */
 static int lod_update_log_dir_gc(const struct lu_env *env,
 				 struct lod_device *lod,
@@ -1547,9 +1691,12 @@ static int lod_update_log_dir_gc(const struct lu_env *env,
 	struct lu_buf *buf = &info->lti_linkea_buf;
 	struct lu_dirent *ent = (struct lu_dirent *)info->lti_key;
 	struct lu_fid *fid = &info->lti_fid;
+	struct llog_catid *cids;
 	struct dt_it *it;
 	const struct dt_it_ops *iops;
 	struct dt_object *dto;
+	int ncids;
+	int slot;
 	int rc;
 
 	ENTRY;
@@ -1557,9 +1704,19 @@ static int lod_update_log_dir_gc(const struct lu_env *env,
 	if (unlikely(!dt_try_as_dir(env, dir, true)))
 		RETURN(-ENOTDIR);
 
+	/* a retained catalog still in the catlist may be in use: keep it,
+	 * and reclaim nothing if the catlist can't be read
+	 */
+	ncids = lod_update_log_catlist(env, lod, &cids);
+	if (ncids < 0) {
+		CWARN("%s: can't read update log catalog list, skip reclaim: rc = %d\n",
+		      lod2obd(lod)->obd_name, ncids);
+		RETURN(ncids);
+	}
+
 	lu_buf_alloc(buf, sizeof(struct llog_log_hdr));
 	if (!buf->lb_buf)
-		RETURN(-ENOMEM);
+		GOTO(out_cids, rc = -ENOMEM);
 
 	iops = &dir->do_index_ops->dio_it;
 	it = iops->init(env, dir, LUDA_64BITHASH);
@@ -1592,8 +1749,16 @@ static int lod_update_log_dir_gc(const struct lu_env *env,
 			goto next;
 
 		buf->lb_len = sizeof(struct llog_log_hdr);
-		if (lod_update_log_stale(env, dto, buf) == 1)
-			lod_update_log_gc(env, lod, dir, dto, ent->lde_name);
+		if (lod_update_log_stale(env, dto, buf) == 1) {
+			slot = lod_update_log_slot(cids, ncids, fid);
+			if (slot >= 0)
+				LCONSOLE_WARN("%s: keep retained update log "DFID", still the catalog of MDT%04x\n",
+					      lod2obd(lod)->obd_name, PFID(fid),
+					      slot);
+			else
+				lod_update_log_gc(env, lod, dir, dto,
+						  ent->lde_name);
+		}
 		dt_object_put(env, dto);
 next:
 		rc = iops->next(env, it);
@@ -1604,6 +1769,8 @@ next:
 out:
 	buf->lb_len = sizeof(struct llog_log_hdr);
 	lu_buf_free(buf);
+out_cids:
+	OBD_FREE_LARGE(cids, ncids * sizeof(*cids));
 
 	RETURN(rc > 0 ? 0 : rc);
 }

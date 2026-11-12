@@ -685,8 +685,19 @@ static int out_tx_write_exec(const struct lu_env *env, struct thandle *th,
 		rc = -ENOSPC;
 	} else {
 		dt_write_lock(env, dt_obj, DT_TGT_CHILD);
-		rc = dt_record_write(env, dt_obj, &arg->u.write.buf,
-				     &arg->u.write.pos, th);
+		/* e.g. a stale update log handle: return -ENOENT rather
+		 * than the -EINVAL from dt_record_write()
+		 */
+		if (unlikely(!lu_object_exists(&dt_obj->do_lu))) {
+			rc = -ENOENT;
+			CDEBUG_LIMIT(D_ERROR,
+				     "%s: write to non-existent object "DFID": rc = %d\n",
+				     dt_obd_name(th->th_dev),
+				     PFID(lu_object_fid(&dt_obj->do_lu)), rc);
+		} else {
+			rc = dt_record_write(env, dt_obj, &arg->u.write.buf,
+					     &arg->u.write.pos, th);
+		}
 		dt_write_unlock(env, dt_obj);
 
 		if (rc == 0)
@@ -708,6 +719,18 @@ int out_write_add_exec(const struct lu_env *env, struct dt_object *dt_obj,
 {
 	struct tx_arg	*arg;
 	int		rc;
+
+	/* osd-zfs gives a non-existent object no body ops until its create
+	 * is declared; out_tx_write_exec() checks osd-ldiskfs objects
+	 */
+	if (unlikely(!dt_obj->do_body_ops)) {
+		rc = -ENOENT;
+		CDEBUG_LIMIT(D_ERROR,
+			     "%s: write to non-existent object "DFID": rc = %d\n",
+			     dt_obd_name(th->th_dev),
+			     PFID(lu_object_fid(&dt_obj->do_lu)), rc);
+		return rc;
+	}
 
 	rc = dt_declare_record_write(env, dt_obj, buf, pos, th);
 	if (rc != 0)

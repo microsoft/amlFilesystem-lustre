@@ -91,6 +91,11 @@ int llog_validate(const struct lu_env *env, struct llog_ctxt *ctxt, char *name);
 int llog_read_header(const struct lu_env *env, struct llog_handle *handle,
 		     const struct obd_uuid *uuid);
 int llog_retain(const struct lu_env *env, struct llog_handle *log);
+int llog_declare_retain(const struct lu_env *env, struct llog_handle *log,
+			struct thandle *th);
+int llog_trans_retain(const struct lu_env *env, struct llog_handle *log,
+		      struct thandle *th);
+int llog_unretain(const struct lu_env *env, struct llog_handle *log);
 
 /* llog_process flags */
 #define LLOG_FLAG_NODEAMON 0x0001
@@ -343,6 +348,12 @@ int llog_osd_get_cat_list(const struct lu_env *env, struct dt_device *d,
 int llog_osd_put_cat_list(const struct lu_env *env, struct dt_device *d,
 			  int idx, int count, struct llog_catid *idarray,
 			  const struct lu_fid *fid);
+int llog_osd_declare_put_cat_list(const struct lu_env *env,
+				  struct dt_device *d, int idx, int count,
+				  const struct lu_fid *fid, struct thandle *th);
+int llog_osd_trans_put_cat_list(const struct lu_env *env, struct dt_device *d,
+				int idx, int count, struct llog_catid *idarray,
+				const struct lu_fid *fid, struct thandle *th);
 
 #define LLOG_CTXT_FLAG_UNINITIALIZED     0x00000001
 #define LLOG_CTXT_FLAG_STOP		 0x00000002
