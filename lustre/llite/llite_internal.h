@@ -1077,6 +1077,18 @@ struct ll_sb_info {
 	int			 ll_skid;
 	int			 ll_folio_min;
 	int			 ll_folio_max;
+
+	/* methods of the sb shrinker, see ll_sb_scan_objects() */
+	unsigned long (*ll_super_cache_count)(struct shrinker *shrink,
+					      struct shrink_control *sc);
+	unsigned long (*ll_super_cache_scan)(struct shrinker *shrink,
+					     struct shrink_control *sc);
+	/* max objects one call of the sb shrinker scans, 0 = no limit */
+	unsigned int		 ll_max_shrink;
+	/* objects the sb shrinker may still scan, shared by concurrent
+	 * calls and refilled by each in ll_sb_count_objects()
+	 */
+	atomic_long_t		 ll_shrink_budget;
 };
 
 #define SBI_DEFAULT_HEAT_DECAY_WEIGHT	((80 * 256 + 50) / 100)

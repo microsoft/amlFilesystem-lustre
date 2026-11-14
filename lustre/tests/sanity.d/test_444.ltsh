@@ -1,0 +1,74 @@
+# ---
+# summary: icache reclaim does not block shrinker registration
+# jira: LU-21215
+# description: >
+#   Before Linux 6.7, shrink_slab() holds shrinker_rwsem across each
+#   do_shrink_slab() call, and one call of the superblock shrinker could
+#   evict all cached inodes of the mount.  Slow down the eviction with
+#   the LLITE_SLOW_EVICT fault point, start drop_caches and check that
+#   mounting tmpfs, which registers a shrinker, is not blocked for long
+#   with llite.*.max_shrink set.
+# keywords: [llite, shrinker, many_files]
+# duration: 30
+# modifies: [fail_loc, tunables, mount]
+# observes: []
+# requires:
+#   client_version: 2.17.90.1
+#   reason: llite.*.max_shrink and the LLITE_SLOW_EVICT fault point
+# ...
+
+test_444() {
+	local nfiles=1000
+	local max_shrink=16
+	local max_wait=10
+	local mnt=$TMP/$tdir-tmpfs
+	local old
+
+	[[ $(getconf LONG_BIT) == 64 ]] ||
+		skip "named fail_loc needs a 64-bit kernel"
+
+	# canceling the LOOKUP locks prunes the dentries, so all $nfiles
+	# inodes are left on the inode LRU for one shrinker call to evict
+	test_mkdir $DIR/$tdir || error "mkdir $tdir failed"
+	createmany -o $DIR/$tdir/f- $nfiles || error "createmany failed"
+	stack_trap "unlinkmany $DIR/$tdir/f- $nfiles"
+	cancel_lru_locks mdc
+
+	old=$($LCTL get_param -n llite.*.max_shrink | head -n1)
+	stack_trap "$LCTL set_param -n llite.*.max_shrink=$old"
+	$LCTL set_param -n llite.*.max_shrink=$max_shrink ||
+		error "set max_shrink=$max_shrink failed"
+	mkdir -p $mnt || error "mkdir $mnt failed"
+	stack_trap "rmdir $mnt"
+
+	# evicting each inode takes 100ms
+	$LCTL set_param fail_loc=LLITE_SLOW_EVICT fail_val=100 ||
+		error "set fail_loc=LLITE_SLOW_EVICT failed"
+	echo 2 > /proc/sys/vm/drop_caches &
+	local reclaim_pid=$!
+
+	stack_trap "$LCTL set_param fail_loc=0 fail_val=0; wait $reclaim_pid"
+	# CFS_FAILED is set once the shrinker evicts the first inode
+	wait_update $HOSTNAME "$LCTL get_param -n fail_loc" \
+		$(($(fail_loc_id LLITE_SLOW_EVICT) | 0x40000000)) 30 ||
+		error "no inode eviction started"
+
+	# a new superblock registers its shrinker under shrinker_rwsem, which
+	# the reclaim holds for up to max_shrink evictions (1.6s) at once
+	local start=$SECONDS
+	local elapsed
+
+	mount -t tmpfs -o size=1m none $mnt &
+	local mount_pid=$!
+
+	while kill -0 $mount_pid 2>/dev/null &&
+	      (( SECONDS - start < max_wait )); do
+		sleep 0.5
+	done
+	elapsed=$((SECONDS - start))
+	$LCTL set_param fail_loc=0 fail_val=0
+	wait $mount_pid || error "mount tmpfs on $mnt failed"
+	umount $mnt || error "umount $mnt failed"
+	(( elapsed < max_wait )) ||
+		error "mount waited ${elapsed}s for the Lustre inode reclaim"
+}

@@ -2796,6 +2796,33 @@ AC_DEFUN([LC_HAVE_SHRINKER_ALLOC], [
 ]) # LC_HAVE_SHRINKER_ALLOC
 
 #
+# LC_HAVE_S_SHRINK_AS_A_POINTER
+#
+# Linux commit v6.6-rc4-90-g1720f5dd8d3a
+#   fs: super: dynamically allocate the s_shrink
+#
+# RHEL 9.6 has shrinker_alloc() but keeps s_shrink embedded in
+# struct super_block, so HAVE_SHRINKER_ALLOC does not imply this.
+#
+AC_DEFUN([LC_SRC_HAVE_S_SHRINK_AS_A_POINTER], [
+	LB2_LINUX_TEST_SRC([s_shrink_as_a_pointer], [
+		#include <linux/fs.h>
+	],[
+		struct super_block *sb = NULL;
+		struct shrinker *shrink __attribute__ ((unused));
+
+		shrink = sb->s_shrink;
+	],[-Werror])
+])
+AC_DEFUN([LC_HAVE_S_SHRINK_AS_A_POINTER], [
+	LB2_MSG_LINUX_TEST_RESULT([if 'super_block.s_shrink' is a pointer],
+	[s_shrink_as_a_pointer], [
+		AC_DEFINE(HAVE_S_SHRINK_AS_A_POINTER, 1,
+			['super_block.s_shrink' is a pointer])
+	])
+]) # LC_HAVE_S_SHRINK_AS_A_POINTER
+
+#
 # LC_HAVE_DENTRY_D_CHILDREN
 #
 # Linux commit v6.7-rc1-3-gda549bdd15c2
@@ -4347,6 +4374,7 @@ AC_DEFUN([LC_PROG_LINUX_SRC], [
 	LC_SRC_HAVE_NSPROXY_COUNT_AS_REFCOUNT
 	LC_SRC_HAVE_INODE_GET_MTIME_SEC
 	LC_SRC_HAVE_SHRINKER_ALLOC
+	LC_SRC_HAVE_S_SHRINK_AS_A_POINTER
 
 	# 6.8
 	LC_SRC_HAVE_DENTRY_D_CHILDREN
@@ -4594,6 +4622,7 @@ AC_DEFUN([LC_PROG_LINUX_RESULTS], [
 	LC_HAVE_NSPROXY_COUNT_AS_REFCOUNT
 	LC_HAVE_INODE_GET_MTIME_SEC
 	LC_HAVE_SHRINKER_ALLOC
+	LC_HAVE_S_SHRINK_AS_A_POINTER
 
 	# 6.8
 	LC_HAVE_DENTRY_D_CHILDREN

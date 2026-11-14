@@ -1,0 +1,100 @@
+.TH LLITE.MAX_SHRINK 4 2026-12-16 "Lustre" "Lustre Kernel Interfaces"
+.SH NAME
+llite.max_shrink \- limit dentries and inodes scanned per shrinker call
+.SH SYNOPSIS
+.SY
+.RI "lctl get_param llite." FSNAME *.max_shrink
+.SY
+.RI "lctl set_param llite." FSNAME *.max_shrink= COUNT
+.YS
+.SS PROPERTIES
+.TP
+.B Access Permissions
+.br
+.BR 644 " | " -rw-r--r--
+.TP
+.B Scope
+.br
+Per local filesystem mountpoint.
+.TP
+.B Config
+.br
+.B max_shrink
+is always present for client mountpoints.
+.TP
+.B Default
+.br
+.RB max_shrink= 0
+.TP
+.B Valid Range
+.br
+.RB max_shrink= 0
+.br
+.RB max_shrink= 4294967295
+.SH DESCRIPTION
+The kernel reclaims cached dentries and inodes through the superblock shrinker.
+Each call of the shrinker scans up to twice the number of objects it reports.
+Evicting a Lustre inode can be slow, as it may close an open handle on the MDS.
+Before Linux 6.7, the kernel holds the global shrinker lock during the call.
+On a client with millions of cached inodes, one call can last for minutes,
+e.g. when
+.B /proc/sys/vm/drop_caches
+is written.
+Mounting a filesystem or creating a memory cgroup waits for it meanwhile.
+Services and logins hang, and nodes with
+.B kernel.hung_task_panic
+set can panic.
+.PP
+A non-zero
+.I COUNT
+limits the number of dentries and inodes one call of the shrinker of this
+mountpoint scans, and others can take the lock between the calls.
+The shrinker still reports all cached dentries and inodes, so the kernel
+computes the same number of objects to reclaim as without the limit.
+A call stops after
+.I COUNT
+objects, and the kernel carries the rest over to its next calls.
+The default value
+.B 0
+sets no limit.
+On a 32-bit kernel, a larger value than 2147483647 is set to 2147483647.
+.PP
+A write to
+.B /proc/sys/vm/drop_caches
+stops when a pass over the shrinkers frees fewer objects than a threshold
+that doubles with each pass (since Linux 5.15, and in RHEL 8.10 and 9).
+With a non-zero limit, one write then frees only about
+.I COUNT
+times log2(COUNT) dentries and inodes of this mountpoint, e.g. 11000 for 1024.
+Repeat the write to drop more.
+.PP
+Since Linux 6.7, the shrinkers run without the global lock, and
+.B max_shrink
+has no effect.
+.SH MODULES
+This parameter is in the following modules:
+.EX
+.B llite.*.max_shrink
+.EE
+.SH EXAMPLES
+Limit each shrinker call of all local Lustre mountpoints to 1024 objects:
+.EX
+.RB "client# " "lctl set_param llite.*.max_shrink=1024"
+.EE
+.PP
+Set the limit permanently for all clients of the
+.B testfs
+filesystem:
+.EX
+.RB "mgs# " "lctl set_param -P llite.testfs-*.max_shrink=1024"
+.EE
+.SH AVAILABILITY
+The
+.B llite.max_shrink
+parameter is part of the
+.BR lustre (7)
+filesystem package since release 2.18.0.
+.\" Added in commit v2_17_90-1
+.SH SEE ALSO
+.BR lctl-get_param (8),
+.BR lctl-set_param (8)

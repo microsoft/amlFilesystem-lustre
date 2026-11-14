@@ -2577,6 +2577,36 @@ static ssize_t inode_cache_store(struct kobject *kobj,
 }
 LUSTRE_RW_ATTR(inode_cache);
 
+static ssize_t max_shrink_show(struct kobject *kobj, struct attribute *attr,
+			       char *buf)
+{
+	struct ll_sb_info *sbi = container_of(kobj, struct ll_sb_info,
+					      ll_kset.kobj);
+
+	return scnprintf(buf, PAGE_SIZE, "%u\n", READ_ONCE(sbi->ll_max_shrink));
+}
+
+static ssize_t max_shrink_store(struct kobject *kobj, struct attribute *attr,
+				const char *buffer, size_t count)
+{
+	struct ll_sb_info *sbi = container_of(kobj, struct ll_sb_info,
+					      ll_kset.kobj);
+	unsigned int val;
+	int rc;
+
+	rc = kstrtouint(buffer, 10, &val);
+	if (rc)
+		return rc;
+
+	/* the scan budget is an atomic_long_t, 32 bits on 32-bit kernels */
+	val = min_t(unsigned long, val, LONG_MAX);
+	/* read by the sb shrinker methods without locking */
+	WRITE_ONCE(sbi->ll_max_shrink, val);
+
+	return count;
+}
+LUSTRE_RW_ATTR(max_shrink);
+
 /* an arbitrary but very large maximum value for sanity */
 #define HYBRID_IO_THRESHOLD_BYTES_MAX (2 * 1024 * 1024 * 1024UL) /* 2 GiB */
 static ssize_t hybrid_io_write_threshold_bytes_show(struct kobject *kobj,
@@ -3020,6 +3050,7 @@ static struct attribute *llite_attrs[] = {
 	&lustre_attr_max_read_ahead_per_file_mb.attr,
 	&lustre_attr_max_read_ahead_whole_mb.attr,
 	&lustre_attr_max_read_ahead_async_active.attr,
+	&lustre_attr_max_shrink.attr,
 	&lustre_attr_maxbytes.attr,
 	&lustre_attr_namelen_max.attr,
 	&lustre_attr_opencache_threshold_count.attr,

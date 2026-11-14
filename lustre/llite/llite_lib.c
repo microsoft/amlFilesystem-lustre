@@ -1870,6 +1870,130 @@ void ll_lli_init(struct ll_inode_info *lli)
 	seqlock_init(&lli->lli_page_inv_lock);
 }
 
+#ifndef HAVE_S_SHRINK_AS_A_POINTER
+/**
+ * ll_shrinker_sbi() - get the llite info of the superblock of a shrinker
+ * @shrink: shrinker of the superblock
+ *
+ * sget() registers the shrinker before ll_fill_super() wraps its methods,
+ * so use the superblock only once SB_BORN is set, as super_cache_count()
+ * does.
+ *
+ * Return: llite superblock info, or NULL if the superblock is being mounted
+ */
+static struct ll_sb_info *ll_shrinker_sbi(struct shrinker *shrink)
+{
+	struct super_block *sb = container_of(shrink, struct super_block,
+					      s_shrink);
+
+	if (!(sb->s_flags & SB_BORN))
+		return NULL;
+	smp_rmb(); /* pairs with smp_wmb() before setting SB_BORN */
+
+	return ll_s2sbi(sb);
+}
+
+/**
+ * ll_sb_count_objects() - count the dentries and inodes the VFS may reclaim
+ * @shrink: shrinker of the superblock
+ * @sc: shrinker control
+ *
+ * do_shrink_slab() calls count_objects() before its scan_objects() calls,
+ * so refill the scan budget of ll_sb_scan_objects() here.  The count is not
+ * limited, so the kernel computes the same reclaim target as without
+ * llite.*.max_shrink.
+ *
+ * Return: number of objects, SHRINK_EMPTY if there are none, or 0 until
+ * the superblock is SB_BORN
+ */
+static unsigned long ll_sb_count_objects(struct shrinker *shrink,
+					 struct shrink_control *sc)
+{
+	struct ll_sb_info *sbi = ll_shrinker_sbi(shrink);
+
+	if (!sbi)
+		return 0;
+
+	atomic_long_set(&sbi->ll_shrink_budget, READ_ONCE(sbi->ll_max_shrink));
+
+	return sbi->ll_super_cache_count(shrink, sc);
+}
+
+/**
+ * ll_sb_scan_objects() - reclaim dentries and inodes of the superblock
+ * @shrink: shrinker of the superblock
+ * @sc: shrinker control
+ *
+ * Before Linux 6.7, shrink_slab() holds shrinker_rwsem across
+ * do_shrink_slab(), which may scan twice the count in one call.  Evicting
+ * a large icache at once then blocks shrinker registration and memcg
+ * creation (LU-21215).  Scan at most the budget refilled by
+ * ll_sb_count_objects(), then stop do_shrink_slab(): it carries the rest
+ * of its target over to its next calls in nr_deferred, and shrink_slab()
+ * can release shrinker_rwsem in between.  Concurrent calls share the
+ * budget, each refilling it at its start.  A call without __GFP_FS, for
+ * which super_cache_scan() frees nothing, stops before taking from it.
+ *
+ * Return: number of objects freed, or SHRINK_STOP
+ */
+static unsigned long ll_sb_scan_objects(struct shrinker *shrink,
+					struct shrink_control *sc)
+{
+	struct ll_sb_info *sbi = ll_shrinker_sbi(shrink);
+	unsigned int max;
+	long left;
+	long nr;
+
+	if (!sbi)
+		return SHRINK_STOP;
+
+	max = READ_ONCE(sbi->ll_max_shrink);
+	if (!max)
+		return sbi->ll_super_cache_scan(shrink, sc);
+
+	/*
+	 * super_cache_scan() does nothing without __GFP_FS, so do not take
+	 * the budget from a concurrent __GFP_FS caller on this superblock
+	 */
+	if (!(sc->gfp_mask & __GFP_FS))
+		return SHRINK_STOP;
+
+	nr = min_t(unsigned long, sc->nr_to_scan, max);
+	left = atomic_long_fetch_sub(nr, &sbi->ll_shrink_budget);
+	if (left <= 0)
+		return SHRINK_STOP;
+
+	/* do_shrink_slab() defers the objects not reported as scanned */
+	sc->nr_to_scan = min(nr, left);
+	sc->nr_scanned = sc->nr_to_scan;
+
+	return sbi->ll_super_cache_scan(shrink, sc);
+}
+
+/**
+ * ll_sb_wrap_shrinker() - limit the objects one shrinker call scans
+ * @sb: superblock being mounted
+ *
+ * Wrap the methods of the superblock shrinker for llite.*.max_shrink.  Not
+ * done with the lockless shrinkers of Linux 6.7 (s_shrink is then a
+ * pointer): the limit would bring no benefit there.
+ */
+static void ll_sb_wrap_shrinker(struct super_block *sb)
+{
+	struct ll_sb_info *sbi = ll_s2sbi(sb);
+	struct shrinker *shrink = &sb->s_shrink;
+
+	sbi->ll_super_cache_count = shrink->count_objects;
+	sbi->ll_super_cache_scan = shrink->scan_objects;
+	WRITE_ONCE(shrink->scan_objects, ll_sb_scan_objects);
+	WRITE_ONCE(shrink->count_objects, ll_sb_count_objects);
+}
+#else /* HAVE_S_SHRINK_AS_A_POINTER */
+static void ll_sb_wrap_shrinker(struct super_block *sb)
+{
+}
+#endif /* !HAVE_S_SHRINK_AS_A_POINTER */
+
 #define MAX_STRING_SIZE 128
 
 int ll_fill_super(struct super_block *sb)
@@ -2028,6 +2152,7 @@ int ll_fill_super(struct super_block *sb)
 	if (err < 0)
 		GOTO(out_free_md, err);
 
+	ll_sb_wrap_shrinker(sb);
 	sbi->ll_client_common_fill_super_succeeded = 1;
 
 out_free_md:
@@ -3956,6 +4081,8 @@ void ll_delete_inode(struct inode *inode)
 	struct ll_inode_info *lli = ll_i2info(inode);
 
 	ENTRY;
+
+	CFS_FAIL_TIMEOUT_MS(CFS_FAIL_NAMED(LLITE_SLOW_EVICT), cfs_fail_val);
 
 	if (S_ISREG(inode->i_mode) && lli->lli_clob != NULL) {
 		int rc;
