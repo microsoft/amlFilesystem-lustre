@@ -40782,6 +40782,70 @@ test_442() {
 }
 run_test 442 "truncate vs read/write should not panic"
 
+# Print the free clusters of an ldiskfs target as its buddy cache sees
+# them: unlike statfs, it counts blocks reserved by preallocations as used.
+# usage: ldiskfs_buddy_free <facet> <ldiskfs proc dir>
+ldiskfs_buddy_free() {
+	local facet=$1
+	local proc=$2
+
+	do_facet $facet "cat $proc/mb_groups" |
+		awk -F: '/^#[0-9]/ { split($2, f, " "); n += f[1] }
+			 END { print n }'
+}
+
+test_445() {
+	(( OST1_VERSION >= $(version_code 2.17.62.63) )) ||
+		skip "need OST >= 2.17.62.63 for empty prealloc_table fix"
+	[[ "$ost1_FSTYPE" == ldiskfs ]] || skip "ldiskfs only test"
+	remote_ost_nodsh && skip "remote OST with nodsh"
+
+	local dev=$(ldiskfs_canon \
+		    osd-ldiskfs.$(convert_facet2label ost1).mntdev ost1)
+	local proc=/proc/fs/ldiskfs/$dev
+	local table
+
+	table=$(do_facet ost1 "cat $proc/prealloc_table") ||
+		skip "no $proc/prealloc_table on ost1"
+	stack_trap "do_facet ost1 \"echo '$table' > $proc/prealloc_table\""
+	do_facet ost1 "echo 0 > $proc/prealloc_table" ||
+		error "cannot empty $proc/prealloc_table"
+
+	# do_node logs each command as a DEBUG MARKER line, which would match
+	local pattern="LDISKFS-fs error (device $dev)"
+	local errors="dmesg | grep -v 'DEBUG MARKER' | grep '$pattern'"
+	local nerr=$(do_facet ost1 "$errors | wc -l")
+
+	$LFS setstripe -c 1 -i 0 $DIR/$tfile || error "setstripe $tfile failed"
+	stack_trap "rm -f $DIR/$tfile"
+	dd if=/dev/zero of=$DIR/$tfile bs=1M count=4 conv=fsync ||
+		error "dd 4MB to $tfile failed"
+
+	local free1=$(ldiskfs_buddy_free ost1 $proc)
+
+	# An empty table used to normalize this request to the file size,
+	# trimmed to a group starting after the allocated blocks or at the
+	# start of the request's group: the allocation overlapped fs
+	# metadata, or preallocated the whole group.
+	dd if=/dev/zero of=$DIR/$tfile bs=16k count=1 seek=$((64 * 1024)) \
+		conv=notrunc,fsync || error "dd 16KB at 1GB to $tfile failed"
+
+	local free2=$(ldiskfs_buddy_free ost1 $proc)
+	local health=$(do_facet ost1 "$LCTL get_param -n health_check")
+
+	if (( $(do_facet ost1 "$errors | wc -l") > nerr )); then
+		do_facet ost1 "$errors" | tail -n 3
+		error "ldiskfs errors on ost1 $dev"
+	fi
+	[[ "$health" == healthy ]] || error "ost1 is not healthy: $health"
+
+	# 4 data blocks and maybe an extent block, but no preallocation
+	echo "16KB write used $((free1 - free2)) clusters ($free1 -> $free2)"
+	(( free1 - free2 < 256 )) ||
+		error "16KB write used $((free1 - free2)) clusters"
+}
+run_test 445 "no preallocation with empty ldiskfs prealloc_table"
+
 test_460d() {
 	verify_yaml_available || skip_env "YAML verification not installed"
 	$LCTL get_param -n sptlrpc.page_pools
