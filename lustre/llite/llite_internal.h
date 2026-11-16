@@ -467,27 +467,27 @@ static inline void ll_layout_version_set(struct ll_inode_info *lli, __u32 gen)
 
 enum ll_file_internal_flags {
 	/* File data is modified. */
-	LLIF_DATA_MODIFIED      = 0,
+	LLIF_DATA_MODIFIED,
 	/* File is being restored */
-	LLIF_FILE_RESTORING	= 1,
+	LLIF_FILE_RESTORING,
 	/* Xattr cache is attached to the file */
-	LLIF_XATTR_CACHE	= 2,
+	LLIF_XATTR_CACHE,
 	/* Project inherit */
-	LLIF_PROJECT_INHERIT	= 3,
+	LLIF_PROJECT_INHERIT,
 	/* update atime from MDS even if it's older than local inode atime. */
-	LLIF_UPDATE_ATIME	= 4,
-	/* foreign file/dir can be unlinked unconditionnaly */
-	LLIF_FOREIGN_REMOVABLE	= 5,
+	LLIF_UPDATE_ATIME,
+	/* foreign file/dir can be unlinked unconditionally */
+	LLIF_FOREIGN_REMOVABLE,
 	/* lli_posix_acl reflects the authoritative state (LU-17238) */
-	LLIF_ACL_VALID		= 6,
+	LLIF_ACL_VALID,
 	/* Xattr cache is filled */
-	LLIF_XATTR_CACHE_FILLED	= 7,
+	LLIF_XATTR_CACHE_FILLED,
 	/* ciphertext written with O_CIPHERTEXT, clear text size unknown */
-	LLIF_CIPHERTEXT_WRITTEN	= 8,
+	LLIF_CIPHERTEXT_WRITTEN,
 	/* MDT refused PCC-RO for this file, skip auto attach */
-	LLIF_PCC_RO_REFUSED	= 9,
+	LLIF_PCC_RO_REFUSED,
 	/* layout has parity, large folios are disabled */
-	LLIF_LAYOUT_HAS_PARITY	= 10,
+	LLIF_LAYOUT_HAS_PARITY,
 	/* New flags added to this enum potentially need to be handled in
 	 * ll_inode2ext_flags/ll_set_inode_flags
 	 */
