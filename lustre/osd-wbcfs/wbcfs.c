@@ -295,7 +295,7 @@ struct inode *memfs_create_inode(struct super_block *sb, struct inode *dir,
 	return inode;
 }
 
-static int memfs_mknod(struct mnt_idmap *map, struct inode *dir,
+static int memfs_mknod(ll_idmap_const struct mnt_idmap *map, struct inode *dir,
 		       struct dentry *dentry, umode_t mode, dev_t dev)
 {
 	struct inode *inode;
@@ -313,8 +313,9 @@ static int memfs_mknod(struct mnt_idmap *map, struct inode *dir,
 	RETURN(0);
 }
 
-static inline int do_mkdir(struct mnt_idmap *map, struct inode *dir,
-			   struct dentry *dchild, umode_t mode)
+static inline int do_mkdir(ll_idmap_const struct mnt_idmap *map,
+			   struct inode *dir, struct dentry *dchild,
+			   umode_t mode)
 {
 	int rc;
 
@@ -327,8 +328,9 @@ static inline int do_mkdir(struct mnt_idmap *map, struct inode *dir,
 }
 
 #ifdef HAVE_IOPS_MKDIR_RETURNS_DENTRY
-static struct dentry *memfs_mkdir(struct mnt_idmap *map, struct inode *dir,
-				  struct dentry *dchild, umode_t mode)
+static struct dentry *memfs_mkdir(ll_idmap_const struct mnt_idmap *map,
+				  struct inode *dir, struct dentry *dchild,
+				  umode_t mode)
 {
 	int rc = do_mkdir(map, dir, dchild, mode);
 
@@ -337,7 +339,7 @@ static struct dentry *memfs_mkdir(struct mnt_idmap *map, struct inode *dir,
 	return NULL;
 }
 #elif defined HAVE_USER_NAMESPACE_ARG
-static int memfs_mkdir(struct mnt_idmap *map, struct inode *dir,
+static int memfs_mkdir(ll_idmap_const struct mnt_idmap *map, struct inode *dir,
 		       struct dentry *dchild, umode_t mode)
 {
 	return do_mkdir(map, dir, dchild, mode);
@@ -349,8 +351,9 @@ static int memfs_mkdir(struct inode *dir, struct dentry *dchild, umode_t mode)
 }
 #endif
 
-static int memfs_create_nd(struct mnt_idmap *map, struct inode *dir,
-			   struct dentry *dentry, umode_t mode)
+static int memfs_create_nd(ll_idmap_const struct mnt_idmap *map,
+			   struct inode *dir, struct dentry *dentry,
+			   umode_t mode)
 {
 	return memfs_mknod(map, dir, dentry, mode | S_IFREG, 0);
 }

@@ -2443,7 +2443,7 @@ static const struct super_operations server_ops = {
 /*
  * inode operations for Lustre server mountpoints
  */
-static int server_getattr(struct mnt_idmap *idmap,
+static int server_getattr(ll_idmap_const struct mnt_idmap *idmap,
 			  const struct path *path, struct kstat *stat,
 			  u32 request_mask, unsigned int flags)
 {

@@ -65,7 +65,7 @@ static int xattr_type_filter(struct ll_sb_info *sbi,
 }
 
 static int ll_xattr_set_common(const struct xattr_handler *handler,
-			       struct mnt_idmap *map,
+			       ll_idmap_const struct mnt_idmap *map,
 			       struct dentry *dentry, struct inode *inode,
 			       const char *name, const void *value, size_t size,
 			       int flags)
@@ -382,7 +382,7 @@ static int ll_setstripe_ea(struct dentry *dentry, struct lov_user_md *lump,
 }
 
 static int ll_xattr_set(const struct xattr_handler *handler,
-			struct mnt_idmap *map,
+			ll_idmap_const struct mnt_idmap *map,
 			struct dentry *dentry, struct inode *inode,
 			const char *name, const void *value, size_t size,
 			int flags)

@@ -1520,14 +1520,14 @@ void ll_track_file_opens(struct inode *inode);
 extern void ll_rw_stats_tally(struct ll_sb_info *sbi, pid_t pid,
 			      struct ll_file_data *file, loff_t pos,
 			      size_t count, int rw);
-int ll_getattr(struct mnt_idmap *, const struct path *path,
+int ll_getattr(ll_idmap_const struct mnt_idmap *map, const struct path *path,
 	       struct kstat *stat, u32 request_mask, unsigned int flags);
 int ll_getattr_dentry(struct dentry *de, struct kstat *stat, u32 request_mask,
 		      unsigned int flags, bool foreign);
 #ifdef CONFIG_LUSTRE_FS_POSIX_ACL
 struct posix_acl *ll_get_acl(
 #ifdef HAVE_ACL_WITH_DENTRY
-	struct mnt_idmap *, struct dentry *, int);
+	ll_idmap_const struct mnt_idmap *, struct dentry *, int);
 #elif defined HAVE_GET_ACL_RCU_ARG
 	struct inode *inode, int type, bool rcu);
 #else
@@ -1537,7 +1537,7 @@ struct posix_acl *ll_get_acl(
 struct posix_acl *
 ll_get_inode_acl(struct inode *inode, int type, bool rcu);
 
-int ll_set_acl(struct mnt_idmap *mnt_userns,
+int ll_set_acl(ll_idmap_const struct mnt_idmap *mnt_userns,
 #ifdef HAVE_ACL_WITH_DENTRY
 	       struct dentry *dentry,
 #else
@@ -1569,7 +1569,8 @@ int ll_migrate(struct inode *parent, struct file *file,
 	       struct lmv_user_md *lum, const char *name, __u32 flags);
 int ll_get_fid_by_name(struct inode *parent, const char *name,
 		       int namelen, struct lu_fid *fid, struct inode **inode);
-int ll_inode_permission(struct mnt_idmap *mnt, struct inode *inode, int mask);
+int ll_inode_permission(ll_idmap_const struct mnt_idmap *mnt,
+			struct inode *inode, int mask);
 int ll_ioctl_check_project(struct inode *inode, __u32 xflags, __u32 projid);
 int ll_set_project(struct inode *inode, __u32 xflags, __u32 projid);
 #ifndef HAVE_FILEATTR_GET
@@ -1642,7 +1643,8 @@ int volatile_ref_file(const char *volatile_name, int volatile_len,
 		      struct file **ref_file);
 int ll_setattr_raw(struct dentry *dentry, struct iattr *attr,
 		   enum op_xvalid xvalid, bool hsm_import);
-int ll_setattr(struct mnt_idmap *map, struct dentry *de, struct iattr *attr);
+int ll_setattr(ll_idmap_const struct mnt_idmap *map, struct dentry *de,
+	       struct iattr *attr);
 int ll_statfs(struct dentry *de, struct kstatfs *sfs);
 int ll_statfs_internal(struct ll_sb_info *sbi, struct obd_statfs *osfs,
 		       u32 flags);
@@ -1656,7 +1658,7 @@ void ll_truncate_inode_pages_final(struct inode *inode);
 void ll_delete_inode(struct inode *inode);
 #ifdef HAVE_FILEATTR_GET
 int ll_fileattr_get(struct dentry *dentry, struct file_kattr *fa);
-int ll_fileattr_set(struct mnt_idmap *mnt_userns,
+int ll_fileattr_set(ll_idmap_const struct mnt_idmap *mnt_userns,
 		    struct dentry *dentry, struct file_kattr *fa);
 #endif
 int ll_iocontrol(struct inode *inode, struct file *file,

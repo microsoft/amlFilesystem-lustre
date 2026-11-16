@@ -4167,6 +4167,36 @@ AC_DEFUN([LC_HAVE_SYSTEM_DFL_WQ], [
 ]) # LC_HAVE_SYSTEM_DFL_WQ
 
 #
+# LC_HAVE_CONST_MNT_IDMAP_ARG
+#
+# Linux commit v7.3-rc1-23-gc3150ded7bc0
+#   fs: port ->getattr() to pass const mnt_idmap
+# Linux commit v7.3-rc1-24-ge2f0d6d4569d
+#   fs: port ->setattr() to pass const mnt_idmap
+#
+AC_DEFUN([LC_SRC_HAVE_CONST_MNT_IDMAP_ARG], [
+	LB2_LINUX_TEST_SRC([inode_ops_getattr_has_const_mnt_idmap_argument], [
+		#include <linux/mount.h>
+		#include <linux/fs.h>
+	],[
+		struct inode_operations *iops = NULL;
+		const struct mnt_idmap *idmap = NULL;
+
+		iops->getattr(idmap, NULL, NULL, 0, 0);
+	],[-Werror])
+])
+AC_DEFUN([LC_HAVE_CONST_MNT_IDMAP_ARG], [
+	LB2_MSG_LINUX_TEST_RESULT([if 'inode_operations' members have const mnt_idmap argument],
+	[inode_ops_getattr_has_const_mnt_idmap_argument], [
+		AC_DEFINE(ll_idmap_const, const,
+			[qualifier of the mnt_idmap argument of 'inode_operations' members])
+	],[
+		AC_DEFINE(ll_idmap_const, ,
+			[qualifier of the mnt_idmap argument of 'inode_operations' members])
+	])
+]) # LC_HAVE_CONST_MNT_IDMAP_ARG
+
+#
 # LC_PROG_LINUX
 #
 # Lustre linux kernel checks
@@ -4398,6 +4428,9 @@ AC_DEFUN([LC_PROG_LINUX_SRC], [
 
 	# 7.3
 	LC_SRC_HAVE_IOPS_CREATE_NO_EXCL
+
+	# 7.4
+	LC_SRC_HAVE_CONST_MNT_IDMAP_ARG
 ])
 
 AC_DEFUN([LC_PROG_LINUX_RESULTS], [
@@ -4642,6 +4675,9 @@ AC_DEFUN([LC_PROG_LINUX_RESULTS], [
 
 	# 7.3
 	LC_HAVE_IOPS_CREATE_NO_EXCL
+
+	# 7.4
+	LC_HAVE_CONST_MNT_IDMAP_ARG
 ])
 
 #

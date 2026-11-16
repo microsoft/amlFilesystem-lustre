@@ -2173,7 +2173,7 @@ err_exit:
 	RETURN(err);
 }
 
-static int ll_mknod(struct mnt_idmap *map, struct inode *dir,
+static int ll_mknod(ll_idmap_const struct mnt_idmap *map, struct inode *dir,
 		    struct dentry *dchild, umode_t mode, dev_t rdev)
 {
 	ktime_t kstart = ktime_get();
@@ -2217,7 +2217,7 @@ static int ll_mknod(struct mnt_idmap *map, struct inode *dir,
 /*
  * Plain create. Intent create is handled in atomic_open.
  */
-static int ll_create_nd(struct mnt_idmap *map, struct inode *dir,
+static int ll_create_nd(ll_idmap_const struct mnt_idmap *map, struct inode *dir,
 			struct dentry *dentry, umode_t mode)
 {
 	ktime_t kstart = ktime_get();
@@ -2243,7 +2243,7 @@ static int ll_create_nd(struct mnt_idmap *map, struct inode *dir,
 	return rc;
 }
 
-static int ll_symlink(struct mnt_idmap *map, struct inode *dir,
+static int ll_symlink(ll_idmap_const struct mnt_idmap *map, struct inode *dir,
 		      struct dentry *dchild, const char *oldpath)
 {
 	ktime_t kstart = ktime_get();
@@ -2408,8 +2408,9 @@ out_tally:
 }
 
 #ifdef HAVE_IOPS_MKDIR_RETURNS_DENTRY
-static struct dentry *ll_mkdir(struct mnt_idmap *map, struct inode *dir,
-			       struct dentry *dchild, umode_t mode)
+static struct dentry *ll_mkdir(ll_idmap_const struct mnt_idmap *map,
+			       struct inode *dir, struct dentry *dchild,
+			       umode_t mode)
 {
 	int rc = do_mkdir(dir, dchild, mode);
 
@@ -2418,7 +2419,7 @@ static struct dentry *ll_mkdir(struct mnt_idmap *map, struct inode *dir,
 	return NULL;
 }
 #elif defined HAVE_USER_NAMESPACE_ARG
-static int ll_mkdir(struct mnt_idmap *map, struct inode *dir,
+static int ll_mkdir(ll_idmap_const struct mnt_idmap *map, struct inode *dir,
 		    struct dentry *dchild, umode_t mode)
 {
 	return do_mkdir(dir, dchild, mode);
@@ -2597,7 +2598,7 @@ out:
 	RETURN(rc);
 }
 
-static int ll_rename(struct mnt_idmap *map,
+static int ll_rename(ll_idmap_const struct mnt_idmap *map,
 		     struct inode *src, struct dentry *src_dchild,
 		     struct inode *tgt, struct dentry *tgt_dchild,
 		     unsigned int flags)

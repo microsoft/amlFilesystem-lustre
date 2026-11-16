@@ -188,9 +188,9 @@ static const char *ll_get_link(struct dentry *dentry,
  *
  * Return: 0 on success, -errno on failure
  */
-static int ll_getattr_link(struct mnt_idmap *map, const struct path *path,
-			   struct kstat *stat, u32 request_mask,
-			   unsigned int flags)
+static int ll_getattr_link(ll_idmap_const struct mnt_idmap *map,
+			   const struct path *path, struct kstat *stat,
+			   u32 request_mask, unsigned int flags)
 {
 	struct dentry *dentry = path->dentry;
 	struct inode *inode = d_inode(dentry);

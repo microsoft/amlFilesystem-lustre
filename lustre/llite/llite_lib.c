@@ -3132,7 +3132,8 @@ clear:
 	RETURN(rc);
 }
 
-int ll_setattr(struct mnt_idmap *map, struct dentry *de, struct iattr *attr)
+int ll_setattr(ll_idmap_const struct mnt_idmap *map, struct dentry *de,
+	       struct iattr *attr)
 {
 	int mode = de->d_inode->i_mode;
 	enum op_xvalid xvalid = 0;
@@ -4089,7 +4090,7 @@ int ll_fileattr_get(struct dentry *dentry, struct file_kattr *fa)
 			    &fa->fsx_xflags, &fa->fsx_projid);
 }
 
-int ll_fileattr_set(struct mnt_idmap *mnt_userns,
+int ll_fileattr_set(ll_idmap_const struct mnt_idmap *mnt_userns,
 		    struct dentry *dentry, struct file_kattr *fa)
 {
 	if (fa->fsx_valid)

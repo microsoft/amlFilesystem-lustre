@@ -7511,7 +7511,7 @@ fill_attr:
 	return 0;
 }
 
-int ll_getattr(struct mnt_idmap *map, const struct path *path,
+int ll_getattr(ll_idmap_const struct mnt_idmap *map, const struct path *path,
 	       struct kstat *stat, u32 request_mask, unsigned int flags)
 {
 	return ll_getattr_dentry(path->dentry, stat, request_mask, flags,
@@ -7707,7 +7707,8 @@ out:
 	return rc;
 }
 
-int ll_inode_permission(struct mnt_idmap *idmap, struct inode *inode, int mask)
+int ll_inode_permission(ll_idmap_const struct mnt_idmap *idmap,
+			struct inode *inode, int mask)
 {
 	int rc = 0;
 	struct ll_sb_info *sbi;

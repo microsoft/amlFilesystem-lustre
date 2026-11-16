@@ -94,7 +94,7 @@ struct posix_acl *ll_get_inode_acl(struct inode *inode, int type, bool rcu)
 
 struct posix_acl *ll_get_acl(
 #ifdef HAVE_ACL_WITH_DENTRY
-	struct mnt_idmap *map, struct dentry *dentry, int type)
+	ll_idmap_const struct mnt_idmap *map, struct dentry *dentry, int type)
 #elif defined HAVE_GET_ACL_RCU_ARG
 	struct inode *inode, int type, bool rcu)
 #else
@@ -111,7 +111,7 @@ struct posix_acl *ll_get_acl(
 	return ll_get_acl_common(inode, type, rcu);
 }
 
-int ll_set_acl(struct mnt_idmap *map,
+int ll_set_acl(ll_idmap_const struct mnt_idmap *map,
 #ifdef HAVE_ACL_WITH_DENTRY
 	       struct dentry *dentry,
 #else
