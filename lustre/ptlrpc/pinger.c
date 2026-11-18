@@ -58,16 +58,18 @@ int ptlrpc_obd_ping(struct obd_device *obd)
 
 	ENTRY;
 
-	with_imp_locked(obd, imp, rc) {
+	with_imp_locked(obd, imp, rc)
 		req = ptlrpc_prep_ping(imp);
-		if (IS_ERR(req)) {
-			rc = PTR_ERR(req);
-			continue;
-		}
-		req->rq_send_state = LUSTRE_IMP_FULL;
-		rc = ptlrpc_queue_wait(req);
-		ptlrpc_req_put(req);
-	}
+
+	if (rc)
+		RETURN(rc);
+	if (IS_ERR(req))
+		RETURN(PTR_ERR(req));
+
+	req->rq_send_state = LUSTRE_IMP_FULL;
+	rc = ptlrpc_queue_wait(req);
+	ptlrpc_req_put(req);
+
 	RETURN(rc);
 }
 EXPORT_SYMBOL(ptlrpc_obd_ping);

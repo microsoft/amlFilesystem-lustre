@@ -10256,6 +10256,12 @@ wait_osp_import() {
 	local loctgt=$(facet_svc $facet)
 	local param="osp.$remtgt-os[pc]-${loctgt#*-}.*_server_uuid"
 
+	[[ $expected == *FULL* ]] && {
+		do_rpc_nodes "$(facet_active_host $facet)" \
+			"$LCTL get_param osp.$remtgt-os[pc]-${loctgt#*-}.*ping"
+		clients_up || clients_up
+	}
+
 	wait_nodes_import_state "$(facet_active_host $facet)" \
 			$expected $param ||
 		error "$param: import is not in expected state"
