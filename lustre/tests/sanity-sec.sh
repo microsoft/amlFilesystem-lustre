@@ -14154,6 +14154,9 @@ test_300() {
 	local client1=${clients_arr[0]}
 	local opts
 
+	stack_trap "zconf_umount_clients $client1 $MOUNT || true;
+		zconf_mount_clients $client1 $MOUNT" EXIT
+
 	log "Mount with user_principal=$principal"
 	zconf_umount_clients $client1 $MOUNT || true
 	zconf_mount_clients $client1 $MOUNT "$mount_opts" ||
