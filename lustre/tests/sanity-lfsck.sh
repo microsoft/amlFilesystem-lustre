@@ -7564,6 +7564,61 @@ test_57() {
 }
 run_test 57 "LFSCK marks a parity mirror stale when no object shows parity"
 
+test_64() {
+	local hung=kernel.hung_task
+	local timeout warnings panic
+	local nlines
+	local msgs
+
+	(( MDS1_VERSION >= $(version_code 2.17.62.165) )) ||
+		skip "need MDS >= 2.17.62.165 for idle OI scrub waits"
+	do_facet $SINGLEMDS "sysctl -n ${hung}_timeout_secs" > /dev/null ||
+		skip "no hung task detector on $SINGLEMDS"
+
+	rm -rf $DIR/$tdir
+	test_mkdir -i 0 -c 1 $DIR/$tdir
+	# more inodes than one scrub window (SCRUB_WINDOW_SIZE, 1024), so the
+	# OI scrub runs ahead of the stalled LFSCK and has to wait for it
+	createmany -o $DIR/$tdir/f 2048 || error "(1) createmany failed"
+
+	timeout=$(do_facet $SINGLEMDS "sysctl -n ${hung}_timeout_secs")
+	warnings=$(do_facet $SINGLEMDS "sysctl -n ${hung}_warnings")
+	panic=$(do_facet $SINGLEMDS "sysctl -n ${hung}_panic")
+	# some kernels leave these sysctls empty after boot
+	[ -n "$timeout" ] || timeout=120
+	[ -n "$warnings" ] || warnings=10
+	[ -n "$panic" ] || panic=0
+	stack_trap "do_facet $SINGLEMDS sysctl -q -w \
+		${hung}_timeout_secs=$timeout ${hung}_warnings=$warnings \
+		${hung}_panic=$panic"
+	do_facet $SINGLEMDS sysctl -q -w ${hung}_panic=0 ${hung}_warnings=-1 \
+		${hung}_timeout_secs=3
+	nlines=$(do_facet $SINGLEMDS "dmesg | wc -l")
+
+	#define OBD_FAIL_LFSCK_DELAY1		0x1600
+	do_facet $SINGLEMDS $LCTL set_param fail_val=1 fail_loc=0x1600
+	stack_trap "do_facet $SINGLEMDS $LCTL set_param fail_val=0 fail_loc=0"
+	$START_NAMESPACE -r || error "(2) Fail to start LFSCK for namespace"
+
+	# the OI scrub preloads ahead of LFSCK, then waits for it to catch up
+	# for several hung task check periods
+	sleep 15
+
+	msgs=$(do_facet $SINGLEMDS "dmesg | tail -n +$((nlines + 1))" |
+	       grep "task OI_scrub.*blocked for more than")
+	do_facet $SINGLEMDS $LCTL set_param fail_val=0 fail_loc=0
+
+	wait_update_facet $SINGLEMDS "$LCTL get_param -n \
+		mdd.${MDT_DEV}.lfsck_namespace |
+		awk '/^status/ { print \\\$2 }'" "completed" $LTIME || {
+		$SHOW_NAMESPACE
+		error "(3) unexpected status"
+	}
+
+	[[ -z "$msgs" ]] || error "(4) OI scrub thread reported hung: $msgs"
+}
+run_test 64 "OI scrub waiting for LFSCK is not reported as hung task"
+
 # restore MDS/OST size
 MDSSIZE=${SAVED_MDSSIZE}
 OSTSIZE=${SAVED_OSTSIZE}

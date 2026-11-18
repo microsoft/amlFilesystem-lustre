@@ -53,6 +53,17 @@ void lnet_debugfs_fini(void **statep);
 int debugfs_doint(const struct lnet_debugfs_table *table, int write,
 		  void __user *buffer, size_t *lenp, loff_t *ppos);
 
+/* like wait_var_event(), but TASK_IDLE: an idle kthread waiting here is not
+ * reported by the hung task detector
+ */
+#define wait_var_event_idle(var, condition)				\
+do {									\
+	might_sleep();							\
+	if (condition)							\
+		break;							\
+	___wait_var_event(var, condition, TASK_IDLE, 0, 0, schedule());	\
+} while (0)
+
 #define wait_var_event_warning(var, condition, format, ...)		\
 do {									\
 	int counter = 4;						\
