@@ -429,7 +429,7 @@ Index: linux-5.14.0-284.30.1.el9_2/fs/ext4/mballoc.c
  	ext4_unlock_group(sb, block_group);
  
  	if (sbi->s_log_groups_per_flex) {
-@@ -6794,6 +6894,128 @@ out_return:
+@@ -6794,6 +6894,130 @@ out_return:
  	return ret;
  }
  
@@ -497,7 +497,9 @@ Index: linux-5.14.0-284.30.1.el9_2/fs/ext4/mballoc.c
 +			minblks = sbi->s_fstrim_min_blocks;
 +			if (minblks < discard_granularity)
 +				minblks = discard_granularity;
-+			if (ret >= 0 && !atomic_read(&sbi->s_retry_alloc_pending))
++			if ((sb->s_root || (sb->s_flags & SB_ACTIVE)) &&
++			    !atomic_read(&sbi->s_retry_alloc_pending) &&
++			    ret >= 0)
 +				ret = ext4_trim_all_free(sb, grp->bb_group, 0,
 +					   EXT4_CLUSTERS_PER_GROUP(sb) - 1,
 +					   EXT4_NUM_B2C(sbi, minblks), true);

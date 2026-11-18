@@ -410,7 +410,7 @@ Index: linux-6.12.0-124.40.1.el10_1/fs/ext4/mballoc.c
  	ext4_unlock_group(sb, block_group);
 
  	/*
-@@ -7426,6 +7526,128 @@ ext4_trim_all_free(struct super_block *s
+@@ -7426,6 +7526,130 @@ ext4_trim_all_free(struct super_block *s
  	return ret;
  }
 
@@ -478,7 +478,9 @@ Index: linux-6.12.0-124.40.1.el10_1/fs/ext4/mballoc.c
 +			minblks = sbi->s_fstrim_min_blocks;
 +			if (minblks < discard_granularity)
 +				minblks = discard_granularity;
-+			if (ret >= 0 && !atomic_read(&sbi->s_retry_alloc_pending))
++			if ((sb->s_root || (sb->s_flags & SB_ACTIVE)) &&
++			    !atomic_read(&sbi->s_retry_alloc_pending) &&
++			    ret >= 0)
 +				ret = ext4_trim_all_free(sb, grp->bb_group, 0,
 +					   EXT4_CLUSTERS_PER_GROUP(sb) - 1,
 +					   EXT4_NUM_B2C(sbi, minblks));

@@ -36,3 +36,4 @@ rhel8/ext4-old_ea_inodes_handling_fix.patch
 ubuntu20.04.3/ext4-filename-encode.patch
 rhel8/ext4-encdata.patch
 ubuntu20.04.3/ext4-add-periodic-superblock-update.patch
+rhel8.4/ext4-skip-mb-buddy-load-for-prealloc-at-umount.patch

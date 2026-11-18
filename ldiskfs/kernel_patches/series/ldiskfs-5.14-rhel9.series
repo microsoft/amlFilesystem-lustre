@@ -37,3 +37,4 @@ rhel9/ext4-add-periodic-superblock-update.patch
 rhel9/ext4-add-DISCARD-stats.patch
 rhel9/ext4-add-fstrim-mount-option.patch
 base/ext4-adjust-mmp-wait-time.patch
+rhel8.4/ext4-skip-mb-buddy-load-for-prealloc-at-umount.patch

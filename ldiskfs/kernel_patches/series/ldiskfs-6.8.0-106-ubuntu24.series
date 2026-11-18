@@ -37,3 +37,4 @@ rhel9.1/ext4-enc-flag.patch
 linux-6.6/ext4-encdata.patch
 linux-6.15/ext4-add-IGET_NO_CHECKS-flag.patch
 linux-6.16/ext4-iget-large-reg-size.patch
+rhel9.4/ext4-skip-mb-buddy-load-for-prealloc-at-umount.patch

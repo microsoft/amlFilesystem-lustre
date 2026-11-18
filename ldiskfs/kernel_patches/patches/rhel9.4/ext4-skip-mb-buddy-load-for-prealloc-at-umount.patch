@@ -1,0 +1,87 @@
+LU-20939 ldiskfs: skip mb buddy load for prealloc at umount
+
+When we umount and evict the inodes, we discard the inode preallocations.
+During this process the group mb buddy is updated, which means we
+need to load the buddy.
+
+However if we have many inodes and the group bitmaps have already got
+evicted from memory, loading the buddy means we need to read the
+block bitmaps, creating many small IOs and stall the umount.
+During umount this is unnecessary as the mb buddy info is in memory
+only and will be dropped right after.
+Before evicting inodes both generic_shutdown_super() and osd_umount()
+do sync_fs() so there should be no more block allocations.
+
+Check if we are tearing down the superblock, if so skip loading the
+mb buddy, just discard the prealloc info in
+ext4_discard_preallocations().
+
+Signed-off-by: Li Dongyang <dongyangli@ddn.com>
+
+Index: linux-5.14.0-427.42.1.el9_4/fs/ext4/mballoc.c
+===================================================================
+--- linux-5.14.0-427.42.1.el9_4.orig/fs/ext4/mballoc.c
++++ linux-5.14.0-427.42.1.el9_4/fs/ext4/mballoc.c
+@@ -5822,6 +5822,7 @@ void ext4_discard_preallocations(struct
+ 	struct list_head list;
+ 	struct ext4_buddy e4b;
+ 	struct rb_node *iter;
++	bool is_active = (sb->s_root != NULL) || (sb->s_flags & SB_ACTIVE);
+ 	int err;
+ 
+ 	if (!S_ISREG(inode->i_mode)) {
+@@ -5894,30 +5895,40 @@ repeat:
+ 	write_unlock(&ei->i_prealloc_lock);
+ 
+ 	list_for_each_entry_safe(pa, tmp, &list, u.pa_tmp_list) {
++		struct ext4_group_info *grp;
++
+ 		BUG_ON(pa->pa_type != MB_INODE_PA);
+ 		group = ext4_get_group_number(sb, pa->pa_pstart);
+-
+-		err = ext4_mb_load_buddy_gfp(sb, group, &e4b,
+-					     GFP_NOFS|__GFP_NOFAIL);
+-		if (err)
++		grp = ext4_get_group_info(sb, group);
++		if (!grp)
+ 			return;
+ 
+-		bitmap_bh = ext4_read_block_bitmap(sb, group);
+-		if (IS_ERR(bitmap_bh)) {
+-			err = PTR_ERR(bitmap_bh);
+-			ext4_mb_unload_buddy(&e4b);
+-			continue;
++		if (is_active) {
++			err = ext4_mb_load_buddy_gfp(sb, group, &e4b,
++						     GFP_NOFS|__GFP_NOFAIL);
++			if (err)
++				return;
++
++			bitmap_bh = ext4_read_block_bitmap(sb, group);
++			if (IS_ERR(bitmap_bh)) {
++				err = PTR_ERR(bitmap_bh);
++				ext4_mb_unload_buddy(&e4b);
++				continue;
++			}
+ 		}
+ 
+ 		ext4_lock_group(sb, group);
+-		BUG_ON(e4b.bd_info->bb_prealloc_nr == 0);
+-		e4b.bd_info->bb_prealloc_nr--;
++		BUG_ON(grp->bb_prealloc_nr == 0);
++		grp->bb_prealloc_nr--;
+ 		list_del(&pa->pa_group_list);
+-		ext4_mb_release_inode_pa(&e4b, bitmap_bh, pa);
++		if (is_active)
++			ext4_mb_release_inode_pa(&e4b, bitmap_bh, pa);
+ 		ext4_unlock_group(sb, group);
+ 
+-		ext4_mb_unload_buddy(&e4b);
+-		put_bh(bitmap_bh);
++		if (is_active) {
++			ext4_mb_unload_buddy(&e4b);
++			put_bh(bitmap_bh);
++		}
+ 
+ 		list_del(&pa->u.pa_tmp_list);
+ 		ext4_mb_pa_free(pa);

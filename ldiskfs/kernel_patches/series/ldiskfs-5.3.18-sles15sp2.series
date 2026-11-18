@@ -37,3 +37,4 @@ rhel8/ext4-old_ea_inodes_handling_fix.patch
 ubuntu2004/ext4-filename-encode.patch
 sles15sp3/ext4-encdata.patch
 rhel8/ext4-add-periodic-superblock-update.patch
+rhel8.4/ext4-skip-mb-buddy-load-for-prealloc-at-umount.patch

@@ -38,3 +38,4 @@ rhel9.1/ext4-enc-flag.patch
 rhel9.2/ext4-encdata.patch
 rhel9/ext4-add-periodic-superblock-update.patch
 ubuntu20.04.5/ext4-add-IGET_NO_CHECKS-flag.patch
+rhel8.4/ext4-skip-mb-buddy-load-for-prealloc-at-umount.patch

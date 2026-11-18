@@ -42,3 +42,4 @@ rhel9/ext4-add-DISCARD-stats.patch
 rhel9.4/ext4-add-IGET_NO_CHECKS-flag.patch
 rhel9.2/ext4-add-fstrim-mount-option.patch
 base/ext4-adjust-mmp-wait-time.patch
+rhel9.4/ext4-skip-mb-buddy-load-for-prealloc-at-umount.patch
