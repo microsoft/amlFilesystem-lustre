@@ -7,4 +7,4 @@
 # lustre_compat.h and lustre_crypto.h
 ccflags-y += -I$(src)/../../lustre/include
 
-module_objs := symbols.o misc.o fs/debugfs/inode.o
+module_objs := symbols.o misc.o kernel/params.o fs/debugfs/inode.o

@@ -383,10 +383,9 @@ LB_LINUX_RELEASE
 # request_module() is a macro when CONFIG_MODULES is set, so it does not
 # appear in preprocessed output; check CONFIG_MODULES directly instead.
 AC_DEFUN([LC_MODULE_LOADING], [
-LB_CHECK_CONFIG([MODULES],
-	[AC_DEFINE(HAVE_MODULE_LOADING_SUPPORT, 1,
-		[kernel module loading is possible])],
-	[AC_MSG_WARN([
+LB_CHECK_CONFIG([MODULES], [
+],[
+	AC_MSG_WARN([
 
 Kernel module loading support is highly recommended.
 

@@ -92,7 +92,7 @@ SERVER_ONLY struct obd_type *class_get_type(const char *name)
 
 	rcu_read_lock();
 	type = class_search_type(name);
-#ifdef HAVE_MODULE_LOADING_SUPPORT
+#ifdef CONFIG_MODULES
 	if (!type) {
 		const char *modname = name;
 		bool retry = true;

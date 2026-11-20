@@ -4,16 +4,12 @@
 
 #include <linux/lnet/lnet_rdma.h>
 #include <linux/libcfs/libcfs.h>
-#include <lustre_compat.h>
-
-/* MAX / MIN conflict */
-#include <linux/lnet/lib-lnet.h>
-
-#ifdef HAVE_IS_PCI_P2PDMA_PAGE
 #include <linux/pci.h>
 #include <linux/memremap.h>
 #include <linux/pci-p2pdma.h>
-#endif
+
+/* MAX / MIN conflict */
+#include <linux/lnet/lib-lnet.h>
 
 #define NVFS_HOLD_TIME_MS 1000
 
@@ -388,7 +384,7 @@ lnet_is_rdma_only_page(struct page *page)
 
 	LASSERT(page != NULL);
 
-	if (lustre_is_p2prdma_page(page))
+	if (is_pci_p2pdma_page(page))
 		return true;
 
 	nvfs_ops = nvfs_get_ops();

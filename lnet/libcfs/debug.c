@@ -16,15 +16,14 @@
 # define DEBUG_SUBSYSTEM S_LNET
 
 #include <linux/module.h>
+#include <linux/moduleparam.h>
 #include <linux/ctype.h>
 #include <linux/kthread.h>
 #include <linux/stacktrace.h>
 #include <linux/utsname.h>
 #include <linux/delay.h>
 #include <linux/umh.h>
-#ifdef HAVE_PANIC_NOTIFIER_H
 #include <linux/panic_notifier.h>
-#endif
 
 #include <linux/libcfs/libcfs.h>
 #include "tracefile.h"
@@ -163,26 +162,6 @@ static const struct kernel_param_ops param_ops_console_min_delay = {
 
 module_param(libcfs_console_min_delay, console_min_delay, 0644);
 MODULE_PARM_DESC(libcfs_console_min_delay, "Lustre kernel debug console min delay (jiffies)");
-
-#ifndef HAVE_PARAM_SET_UINT_MINMAX
-static int param_set_uint_minmax(const char *val,
-				 const struct kernel_param *kp,
-				 unsigned int min, unsigned int max)
-{
-	unsigned int num;
-	int ret;
-
-	if (!val)
-		return -EINVAL;
-
-	ret = kstrtouint(val, 0, &num);
-	if (ret < 0 || num < min || num > max)
-		return -EINVAL;
-
-	*((unsigned int *)kp->arg) = num;
-	return 0;
-}
-#endif
 
 static int param_set_uintpos(const char *val,
 			     const struct kernel_param *kp)

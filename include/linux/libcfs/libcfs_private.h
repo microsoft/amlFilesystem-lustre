@@ -115,10 +115,9 @@ do {                                                                    \
 /*
  * Memory
  */
-#ifdef LIBCFS_DEBUG
-
 extern atomic64_t libcfs_kmem;
 
+#ifdef LIBCFS_DEBUG
 # define libcfs_kmem_inc(ptr, size)		\
 do {						\
 	atomic64_add((size), &libcfs_kmem);	\
@@ -135,7 +134,7 @@ do {						\
 #else
 # define libcfs_kmem_inc(ptr, size) do {} while (0)
 # define libcfs_kmem_dec(ptr, size) do {} while (0)
-# define libcfs_kmem_read()	(0)
+# define libcfs_kmem_read()	(0LL)
 #endif /* LIBCFS_DEBUG */
 
 #ifndef LIBCFS_VMALLOC_SIZE

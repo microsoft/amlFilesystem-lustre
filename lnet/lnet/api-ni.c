@@ -2998,12 +2998,13 @@ failed0:
 static const struct lnet_lnd *lnet_load_lnd(u32 lnd_type)
 {
 	const struct lnet_lnd *lnd;
-	int rc = 0;
 
 	mutex_lock(&the_lnet.ln_lnd_mutex);
 	lnd = lnet_find_lnd_by_type(lnd_type);
 	if (!lnd) {
-#ifdef HAVE_MODULE_LOADING_SUPPORT
+#ifdef CONFIG_MODULES
+		int rc;
+
 		mutex_unlock(&the_lnet.ln_lnd_mutex);
 		rc = request_module("%s", libcfs_lnd2modname(lnd_type));
 		mutex_lock(&the_lnet.ln_lnd_mutex);

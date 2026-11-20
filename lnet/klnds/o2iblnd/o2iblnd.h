@@ -42,6 +42,7 @@
 #include <linux/kmod.h>
 #include <linux/sysctl.h>
 #include <linux/pci.h>
+#include <linux/pci-p2pdma.h>
 
 #include <net/sock.h>
 #include <linux/in.h>
@@ -55,7 +56,6 @@
 #endif
 
 #define DEBUG_SUBSYSTEM S_LND
-#include <lustre_compat.h>
 
 #include <linux/libcfs/libcfs.h>
 #include <linux/lnet/lib-lnet.h>
@@ -1258,7 +1258,7 @@ int kiblnd_dma_map_sg(struct kib_hca_dev *hdev, struct kib_tx *tx)
 			int i;
 
 			for_each_sg(sg, s, nents, i) {
-				if (lustre_is_p2prdma_page(sg_page(s))) {
+				if (is_pci_p2pdma_page(sg_page(s))) {
 					has_p2p = true;
 					break;
 				}

@@ -19,6 +19,7 @@
 #endif
 
 #include <linux/lnet/lnet-idl.h>
+#include <linux/lustre/lustre_ver.h>
 
 #define LNET_VERSION LUSTRE_VERSION_STRING
 

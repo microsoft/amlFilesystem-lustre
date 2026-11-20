@@ -22,6 +22,7 @@
 #include <lustre_osc.h>
 #include <linux/folio_batch.h>
 #include <linux/falloc.h>
+#include <linux/pci-p2pdma.h>
 
 #include "osc_internal.h"
 #include <linux/lnet/lnet_rdma.h>
@@ -310,7 +311,7 @@ int osc_dio_submit(const struct lu_env *env, struct cl_io *io,
 		brw_flags |= OBD_BRW_RDMA_ONLY;
 
 	/* Fast-fail P2P pages if route to the OST does not support it */
-	if (lustre_is_p2prdma_page(folio_page(folio, cdp->cdp_pgno[0]))) {
+	if (is_pci_p2pdma_page(folio_page(folio, cdp->cdp_pgno[0]))) {
 		if (cli->cl_import && !cli->cl_import->imp_p2pdma)
 			return -EOPNOTSUPP;
 	}
