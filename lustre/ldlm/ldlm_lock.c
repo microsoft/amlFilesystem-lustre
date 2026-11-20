@@ -61,7 +61,11 @@ static ldlm_policy_local_to_wire_t ldlm_policy_local_to_wire[] = {
 };
 
 /**
- * Converts lock policy from local format to on the wire lock_desc format
+ * ldlm_convert_policy_to_wire() - Converts lock policy from local format to on
+ *                                 the wire lock_desc format
+ * @type: LDLM type
+ * @lpolicy: Lock policy (native format)
+ * @wpolicy: Lock policy (network format) [out]
  */
 void ldlm_convert_policy_to_wire(enum ldlm_type type,
 				 const union ldlm_policy_data *lpolicy,
@@ -75,7 +79,12 @@ void ldlm_convert_policy_to_wire(enum ldlm_type type,
 }
 
 /**
- * Converts lock policy from on the wire lock_desc format to local format
+ * ldlm_convert_policy_to_local() - Converts lock policy from on the wire
+ *                                  lock_desc format to local format
+ * @exp: OBD Export
+ * @type: LDLM type
+ * @wpolicy: Lock policy (network format)
+ * @lpolicy: Lock policy (native format) [out]
  */
 void ldlm_convert_policy_to_local(struct obd_export *exp, enum ldlm_type type,
 				  const union ldlm_wire_policy_data *wpolicy,
@@ -142,6 +151,11 @@ ldlm_reprocessing_policy ldlm_get_reprocessing_policy(struct ldlm_resource *res)
 
 #endif /* CONFIG_LUSTRE_FS_SERVER */
 
+/**
+ * ldlm_register_intent() - Register an intent policy for @ns
+ * @ns: Pointer to the LDLM namespace
+ * @arg: Policy to register for intent
+ */
 void ldlm_register_intent(struct ldlm_namespace *ns, ldlm_res_policy arg)
 {
 	ns->ns_policy = arg;
@@ -150,14 +164,16 @@ EXPORT_SYMBOL(ldlm_register_intent);
 
 /* REFCOUNTED LOCK OBJECTS */
 
-
 /**
- * Get a reference on a lock.
+ * ldlm_lock_get() - Get a reference on a lock.
+ * @lock: LDLM lock
  *
  * Lock refcounts, during creation:
  *   - one special one for allocation, dec'd only once in destroy
  *   - one for being a lock that's in-use
  *   - one for the addref associated with a new lock
+ *
+ * Return: @lock
  */
 struct ldlm_lock *ldlm_lock_get(struct ldlm_lock *lock)
 {
@@ -176,7 +192,8 @@ static void lock_handle_free(struct rcu_head *rcu)
 }
 
 /**
- * Release lock reference.
+ * ldlm_lock_put() - Release lock reference.
+ * @lock: LDLM lock
  *
  * Also frees the lock if it was last reference.
  */
@@ -220,7 +237,7 @@ void ldlm_lock_put(struct ldlm_lock *lock)
 		ldlm_resource_putref(res);
 		lock->l_resource = NULL;
 		if (lock->l_flags & BIT(63))
-			/* Performance testing - bypassing RCU removes overhead */
+			/* Performance testing:bypassing RCU removes overhead */
 			lock_handle_free(&lock->l_handle.h_rcu);
 		else
 			call_rcu(&lock->l_handle.h_rcu, lock_handle_free);
@@ -231,7 +248,13 @@ void ldlm_lock_put(struct ldlm_lock *lock)
 EXPORT_SYMBOL(ldlm_lock_put);
 
 /**
- * Removes LDLM lock \a lock from LRU. Assumes LRU is already locked.
+ * ldlm_lock_remove_from_lru_nolock() - Removes LDLM lock @lock from LRU.
+ *                                      Assumes LRU is already locked.
+ * @lock: LDLM lock to be removed
+ *
+ * Return:
+ * * %0 @lock not found/error
+ * * %1 on success (@lock found and removed)
  */
 int ldlm_lock_remove_from_lru_nolock(struct ldlm_lock *lock)
 {
@@ -247,15 +270,17 @@ int ldlm_lock_remove_from_lru_nolock(struct ldlm_lock *lock)
 }
 
 /**
- * Removes LDLM lock \a lock from LRU. Obtains the LRU lock first.
+ * ldlm_lock_remove_from_lru_check() - Removes LDLM lock @lock from LRU.
+ *                                     Obtains the LRU lock first.
+ * @lock: LDLM lock to be removed from LRU
+ * @last_use: If @last_use is non-zero, it will remove the lock from LRU only
+ *            if it matches @lock's l_last_used.
+ * @reuse: if %True count the removal as an LRU cache hit
  *
- * If \a last_use is non-zero, it will remove the lock from LRU only if
- * it matches lock's l_last_used.
- *
- * \retval 0 if \a last_use is set, the lock is not in LRU list or \a last_use
- *           doesn't match lock's l_last_used;
- *           otherwise, the lock hasn't been in the LRU list.
- * \retval 1 the lock was in LRU list and removed.
+ * Return:
+ * * %0 if @last_use is set, the lock is not in LRU list or @last_use doesn't
+ *   match lock's l_last_used; otherwise, the lock hasn't been in the LRU list.
+ * * %1 the lock was in LRU list and removed.
  */
 int ldlm_lock_remove_from_lru_check(struct ldlm_lock *lock, ktime_t last_use,
 				    bool reuse)
@@ -285,7 +310,7 @@ int ldlm_lock_remove_from_lru_check(struct ldlm_lock *lock, ktime_t last_use,
 	RETURN(rc);
 }
 
-/* Adds LDLM lock \a lock to namespace LRU, unless the lock is excluded from
+/* Adds LDLM lock @lock to namespace LRU, unless the lock is excluded from
  * the LRU. Assumes LRU is already locked.
  */
 void ldlm_lock_add_to_lru_nolock(struct ldlm_lock *lock)
@@ -324,7 +349,7 @@ void ldlm_lock_add_to_lru_nolock(struct ldlm_lock *lock)
 		ns->ns_lock_cache_ops->llco_add_lock(ns, lock);
 }
 
-/* Adds LDLM lock \a lock to namespace LRU, unless the lock is excluded from
+/* Adds LDLM lock @lock to namespace LRU, unless the lock is excluded from
  * the LRU. Obtains necessary LRU locks first
  */
 static void ldlm_lock_add_to_lru(struct ldlm_lock *lock)
@@ -338,8 +363,8 @@ static void ldlm_lock_add_to_lru(struct ldlm_lock *lock)
 	EXIT;
 }
 
-/**
- * Moves LDLM lock \a lock that is already in namespace LRU to the tail of
+/*
+ * Moves LDLM lock @lock that is already in namespace LRU to the tail of
  * the LRU. Performs necessary LRU locking
  */
 void ldlm_lock_touch_in_lru(struct ldlm_lock *lock)
@@ -488,7 +513,7 @@ void ldlm_lock_unpin_lru(struct ldlm_lock *lock)
 }
 EXPORT_SYMBOL(ldlm_lock_unpin_lru);
 
-/**
+/*
  * Helper to destroy a locked lock.
  *
  * Used by ldlm_lock_destroy and ldlm_lock_destroy_nolock
@@ -543,7 +568,10 @@ static int ldlm_lock_destroy_internal(struct ldlm_lock *lock)
 	return 1;
 }
 
-/* Destroys a LDLM lock \a lock. Performs necessary locking first.  */
+/**
+ * ldlm_lock_destroy() - Destroys a LDLM lock @lock. Performs locking first
+ * @lock: LDLM lock to destroy
+ */
 void ldlm_lock_destroy(struct ldlm_lock *lock)
 {
 	int first;
@@ -560,7 +588,10 @@ void ldlm_lock_destroy(struct ldlm_lock *lock)
 	EXIT;
 }
 
-/* Destroys a LDLM lock \a lock that is already locked.  */
+/**
+ * ldlm_lock_destroy_nolock() - Destroys LDLM lock @lock that is already locked.
+ * @lock: LDLM lock to destroy
+ */
 void ldlm_lock_destroy_nolock(struct ldlm_lock *lock)
 {
 	int first;
@@ -577,12 +608,16 @@ void ldlm_lock_destroy_nolock(struct ldlm_lock *lock)
 static const char lock_handle_owner[] = "ldlm";
 
 /**
- *
- * Allocate and initialize new lock structure.
+ * ldlm_lock_new() - Allocate and initialize new lock structure.
+ * @resource: LDLM resource
  *
  * usage: pass in a resource on which you have done ldlm_resource_get
  *        new lock will take over the refcount.
- * returns: lock with refcount 2 - one for current caller and one for remote
+ *
+ * Note on refcount: lock struct returns with refcount 2 - one for current
+ * caller and one for remote
+ *
+ * Return: Pointer to lock struct with refcount 2 or %NULL on error
  */
 static struct ldlm_lock *ldlm_lock_new(struct ldlm_resource *resource)
 {
@@ -646,6 +681,9 @@ static struct ldlm_lock *ldlm_lock_new(struct ldlm_resource *resource)
 	RETURN(lock);
 }
 
+/*
+ * ldlm_lock_new_testing() - Used by lustre/kunit/ldlm_extent.c test.
+ */
 struct ldlm_lock *ldlm_lock_new_testing(struct ldlm_resource *resource)
 {
 	struct ldlm_lock *lock = ldlm_lock_new(resource);
@@ -670,8 +708,9 @@ struct ldlm_lock *ldlm_lock_new_testing(struct ldlm_resource *resource)
 }
 EXPORT_SYMBOL(ldlm_lock_new_testing);
 
-/**
- * Moves LDLM lock \a lock to another resource.
+/*
+ * ldlm_lock_change_resource() - Moves LDLM lock @lock to another resource.
+ *
  * This is used on client when server returns some other lock than requested
  * (typically as a result of intent operation)
  */
@@ -741,13 +780,13 @@ int ldlm_lock_change_resource(struct ldlm_namespace *ns, struct ldlm_lock *lock,
 	RETURN(0);
 }
 
-/** \defgroup ldlm_handles LDLM HANDLES
- * Ways to get hold of locks without any addresses.
- * @{
- */
+/* LDLM HANDLES : Ways to get hold of locks without any addresses. */
 
 /**
- * Fills in handle for LDLM lock \a lock into supplied \a lockh
+ * ldlm_lock2handle() - Fills in handle for LDLM lock @lock into supplied @lockh
+ * @lock: LDLM lock
+ * @lockh:  filled with the lock's handle [out]
+ *
  * Does not take any references.
  */
 void ldlm_lock2handle(const struct ldlm_lock *lock, struct lustre_handle *lockh)
@@ -757,10 +796,14 @@ void ldlm_lock2handle(const struct ldlm_lock *lock, struct lustre_handle *lockh)
 EXPORT_SYMBOL(ldlm_lock2handle);
 
 /**
- * Obtain a lock reference by handle.
+ * __ldlm_handle2lock() - Obtain a lock reference by handle.
+ * @handle: LDLM remote handle of the global lock
+ * @flags: Lock flags to set for @lockh. if @flags is %True atomically get the
+ *         lock and set the flags.
  *
- * if \a flags: atomically get the lock and set the flags.
- *              Return NULL if flag already set
+ * Return:
+ * * %LDLM lock on success
+ * * %NULL if @flag is already set
  */
 struct ldlm_lock *__ldlm_handle2lock(const struct lustre_handle *handle,
 				     __u64 flags)
@@ -817,11 +860,12 @@ struct ldlm_lock *__ldlm_handle2lock(const struct lustre_handle *handle,
 	RETURN(lock);
 }
 EXPORT_SYMBOL(__ldlm_handle2lock);
-/** @} ldlm_handles */
 
 /**
- * Fill in "on the wire" representation for given LDLM lock into supplied
- * lock descriptor \a desc structure.
+ * ldlm_lock2desc() - Fill in "on the wire" representation for given @lock into
+ *                    supplied lock descriptor @desc
+ * @lock: LDLM lock
+ * @desc: Network buffer
  */
 void ldlm_lock2desc(struct ldlm_lock *lock, struct ldlm_lock_desc *desc)
 {
@@ -834,7 +878,11 @@ void ldlm_lock2desc(struct ldlm_lock *lock, struct ldlm_lock_desc *desc)
 }
 
 /**
- * Add a lock to list of conflicting locks to send AST to.
+ * ldlm_add_bl_work_item() - Add a lock to list of conflicting locks to send
+ *                           AST to.
+ * @lock: LDLM lock currently pending
+ * @new: LDLM lock request
+ * @work_list: list of locks to be added to conflicting list to send AST
  *
  * Only add if we have not sent a blocking AST to the lock yet.
  */
@@ -877,11 +925,10 @@ static void ldlm_add_cp_work_item(struct ldlm_lock *lock,
 	}
 }
 
-/**
+/*
  * Aggregator function to add AST work items into a list. Determines
  * what sort of an AST work needs to be done and calls the proper
- * adding function.
- * Must be called with lr_lock held.
+ * adding function.  Must be called with lr_lock held.
  */
 void ldlm_add_ast_work_item(struct ldlm_lock *lock, struct ldlm_lock *new,
 			    struct list_head *work_list)
@@ -896,9 +943,12 @@ void ldlm_add_ast_work_item(struct ldlm_lock *lock, struct ldlm_lock *new,
 }
 
 /**
- * Add specified reader/writer reference to LDLM lock with handle \a lockh.
- * r/w reference type is determined by \a mode
- * Calls ldlm_lock_addref_internal.
+ * ldlm_lock_addref() - Add specified reader/writer reference to LDLM lock with
+ *                      handle @lockh.
+ * @lockh: LDLM lock for which reference to be added
+ * @mode: Lock types
+ *
+ * r/w reference type is determined by @mode. Calls ldlm_lock_addref_internal()
  */
 void ldlm_lock_addref(const struct lustre_handle *lockh, enum ldlm_mode mode)
 {
@@ -911,12 +961,14 @@ void ldlm_lock_addref(const struct lustre_handle *lockh, enum ldlm_mode mode)
 }
 EXPORT_SYMBOL(ldlm_lock_addref);
 
-/**
- * Helper function.
- * Add specified reader/writer reference to LDLM lock \a lock.
- * r/w reference type is determined by \a mode
- * Removes lock from LRU if it is there.
- * Assumes the LDLM lock is already locked.
+/*
+ * ldlm_lock_addref_internal_nolock() - Helper function for lock addref
+ * @lock: LDLM lock for which reference to be added
+ * @mode: Lock types
+ *
+ * Add specified reader/writer reference to LDLM lock @lock. R/W reference type
+ * is determined by @mode Removes lock from LRU if it is there. Assumes the LDLM
+ * lock is already locked.
  */
 void ldlm_lock_addref_internal_nolock(struct ldlm_lock *lock,
 				      enum ldlm_mode mode)
@@ -934,12 +986,15 @@ void ldlm_lock_addref_internal_nolock(struct ldlm_lock *lock,
 }
 
 /**
- * Attempts to add reader/writer reference to a lock with handle \a lockh, and
- * fails if lock is already LDLM_FL_CBPENDING or destroyed.
+ * ldlm_lock_addref_try() - Attempts to add reader/writer reference to a lock
+ *                          with handle @lockh, and fails if lock is already
+ *                          LDLM_FL_CBPENDING or destroyed.
+ * @lockh: LDLM lock for which reference to be added
+ * @mode: Lock types
  *
- * \retval 0 success, lock was addref-ed
- *
- * \retval -EAGAIN lock is being canceled.
+ * Returns:
+ * * %0 success, lock was addref-ed
+ * * %-EAGAIN lock is being canceled.
  */
 int ldlm_lock_addref_try(const struct lustre_handle *lockh, enum ldlm_mode mode)
 {
@@ -963,7 +1018,11 @@ int ldlm_lock_addref_try(const struct lustre_handle *lockh, enum ldlm_mode mode)
 EXPORT_SYMBOL(ldlm_lock_addref_try);
 
 /**
- * Add specified reader/writer reference to LDLM lock \a lock.
+ * ldlm_lock_addref_internal() - Add specified reader/writer reference to
+ *                               LDLM @lock.
+ * @lock: LDLM lock for which reference to be added
+ * @mode: Lock types
+ *
  * Locks LDLM lock and calls ldlm_lock_addref_internal_nolock to do the work.
  * Only called for local locks.
  */
@@ -975,11 +1034,14 @@ void ldlm_lock_addref_internal(struct ldlm_lock *lock, enum ldlm_mode mode)
 }
 
 /**
- * Removes reader/writer reference for LDLM lock \a lock.
- * Assumes LDLM lock is already locked.
- * only called in ldlm_flock_destroy and for local locks.
- * Does NOT add lock to LRU if no r/w references left to accomodate flock locks
- * that cannot be placed in LRU.
+ * ldlm_lock_decref_internal_nolock() - Removes reader/writer reference for
+ *                                      LDLM @lock.
+ * @lock: LDLM lock for which reference to be removed
+ * @mode: Lock types
+ *
+ * Assumes LDLM lock is already locked. Only called in ldlm_flock_destroy and
+ * for local locks. Does NOT add lock to LRU if no r/w references left to
+ * accomodate flock locks that cannot be placed in LRU.
  */
 void ldlm_lock_decref_internal_nolock(struct ldlm_lock *lock,
 				      enum ldlm_mode mode)
@@ -998,12 +1060,15 @@ void ldlm_lock_decref_internal_nolock(struct ldlm_lock *lock,
 }
 
 /**
- * Removes reader/writer reference for LDLM lock \a lock.
- * Locks LDLM lock first.
- * If the lock is determined to be client lock on a client and r/w refcount
- * drops to zero and the lock is not blocked, the lock is added to LRU lock
- * on the namespace.
- * For blocked LDLM locks if r/w count drops to zero, blocking_ast is called.
+ * ldlm_lock_decref_internal() - Removes reader/writer reference for @lock.
+ * @lock: LDLM lock to remove reference
+ * @mode: Lock types
+ *
+ * - Locks LDLM lock first.
+ * - If the lock is determined to be client lock on a client and r/w refcount
+ *   drops to zero and the lock is not blocked, the lock is added to LRU lock
+ *   on the namespace.
+ * - For blocked LDLM locks if r/w count drops to zero, blocking_ast is called.
  */
 void ldlm_lock_decref_internal(struct ldlm_lock *lock, enum ldlm_mode mode)
 {
@@ -1088,7 +1153,10 @@ void ldlm_lock_decref_internal(struct ldlm_lock *lock, enum ldlm_mode mode)
 }
 
 /**
- * Decrease reader/writer refcount for LDLM lock with handle \a lockh
+ * ldlm_lock_decref() - Decrease reader/writer refcount for LDLM lock with
+ *                      handle @lockh
+ * @lockh: LDLM remote handle of the global lock
+ * @mode: Lock types
  */
 void ldlm_lock_decref(const struct lustre_handle *lockh, enum ldlm_mode mode)
 {
@@ -1101,10 +1169,12 @@ void ldlm_lock_decref(const struct lustre_handle *lockh, enum ldlm_mode mode)
 EXPORT_SYMBOL(ldlm_lock_decref);
 
 /**
- * Decrease reader/writer refcount for LDLM lock with handle
- * \a lockh and mark it for subsequent cancellation once r/w refcount
- * drops to zero instead of putting into LRU.
- *
+ * ldlm_lock_decref_and_cancel() - Decrease reader/writer refcount for LDLM
+ *                                 lock with handle @lockh and mark it for
+ *                                 subsequent cancellation once r/w refcount
+ *                                 drops to zero instead of putting into LRU.
+ * @lockh: LDLM remote handle of the global lock
+ * @mode: Lock types
  */
 void ldlm_lock_decref_and_cancel(const struct lustre_handle *lockh,
 				 enum ldlm_mode mode)
@@ -1131,18 +1201,17 @@ struct sl_insert_point {
 };
 
 /**
- * Finds a position to insert the new lock into granted lock list.
+ * search_granted_lock() - Finds a position to insert the new lock into granted
+ *                         lock list.
+ * @queue: the granted list where search acts on;
+ * @req: the lock whose position to be located;
+ * @prev: positions within 3 lists to insert @req to [out]
  *
  * Used for locks eligible for skiplist optimization.
- *
- * Parameters:
- *      queue [input]:  the granted list where search acts on;
- *      req [input]:    the lock whose position to be located;
- *      prev [output]:  positions within 3 lists to insert @req to
- * Return Value:
- *      filled @prev
  * NOTE: called by
  *  - ldlm_grant_lock_with_skiplist
+ *
+ * Returns filled @prev
  */
 static void search_granted_lock(struct list_head *queue,
 				struct ldlm_lock *req,
@@ -1219,9 +1288,8 @@ static void search_granted_lock(struct list_head *queue,
 	EXIT;
 }
 
-/**
- * Add a lock into resource granted list after a position described by
- * \a prev.
+/*
+ * Add a lock into resource granted list after a position described by @prev.
  */
 static void ldlm_granted_list_add_lock(struct ldlm_lock *lock,
 				       struct sl_insert_point *prev)
@@ -1258,9 +1326,8 @@ static void ldlm_granted_list_add_lock(struct ldlm_lock *lock,
 	EXIT;
 }
 
-/**
- * Add a lock to granted list on a resource maintaining skiplist
- * correctness.
+/*
+ * Add a lock to granted list on a resource maintaining skiplist correctness.
  */
 void ldlm_grant_lock_with_skiplist(struct ldlm_lock *lock)
 {
@@ -1273,7 +1340,9 @@ void ldlm_grant_lock_with_skiplist(struct ldlm_lock *lock)
 }
 
 /**
- * Perform lock granting bookkeeping.
+ * ldlm_grant_lock() - Perform lock granting bookkeeping.
+ * @lock: The lock to be granted
+ * @work_list: list of locks to be added after granting
  *
  * Includes putting the lock into granted list and updating lock mode.
  * NOTE: called by
@@ -1322,13 +1391,12 @@ void ldlm_grant_lock(struct ldlm_lock *lock, struct list_head *work_list)
 }
 
 /**
- * Check if the given @lock meets the criteria for a match.
- * A reference on the lock is taken if matched.
+ * lock_matches() - Check if the given @lock meets the criteria for a match.
+ *                  A reference on the lock is taken if matched.
+ * @lock: The lock to be tested against
+ * @vdata: parameters
  *
- * @lock	test-against this lock
- * @data	parameters
- *
- * RETURN	returns true if @lock matches @data, false otherwise
+ * Return: %true if @lock matches @data, %false otherwise
  */
 static bool lock_matches(struct ldlm_lock *lock, void *vdata)
 {
@@ -1443,12 +1511,11 @@ matched:
 }
 
 /**
- * Search for a lock with given parameters in interval trees.
+ * search_itree() - Search for a lock with given parameters in interval trees.
+ * @res: search for a lock in this resource
+ * @data: parameters
  *
- * \param res      search for a lock in this resource
- * \param data	   parameters
- *
- * \retval a referenced lock or NULL.
+ * Return: referenced lock or NULL.
  */
 struct ldlm_lock *search_itree(struct ldlm_resource *res,
 			       struct ldlm_match_data *data)
@@ -1545,12 +1612,11 @@ __u64 ldlm_extent_first_covered(struct ldlm_namespace *ns,
 EXPORT_SYMBOL(ldlm_extent_first_covered);
 
 /**
- * Search for a lock with given properties in a queue.
+ * search_queue() - Search for a lock with given properties in a queue.
+ * @queue: search for a lock in this queue
+ * @data: parameters
  *
- * \param queue    search for a lock in this queue
- * \param data	   parameters
- *
- * \retval a referenced lock or NULL.
+ * Return: referenced lock or NULL.
  */
 static struct ldlm_lock *search_queue(struct list_head *queue,
 				      struct ldlm_match_data *data)
@@ -1566,6 +1632,12 @@ static struct ldlm_lock *search_queue(struct list_head *queue,
 	return NULL;
 }
 
+/**
+ * ldlm_lock_fail_match_locked() - Mark lock as fail to match
+ * @lock: LDLM lock (fail to match)
+ *
+ * Assumes LDLM lock is already locked.
+ */
 void ldlm_lock_fail_match_locked(struct ldlm_lock *lock)
 {
 	if ((lock->l_flags & LDLM_FL_FAIL_NOTIFIED) == 0) {
@@ -1576,10 +1648,12 @@ void ldlm_lock_fail_match_locked(struct ldlm_lock *lock)
 EXPORT_SYMBOL(ldlm_lock_fail_match_locked);
 
 /**
- * Mark lock as "matchable" by OST.
+ * ldlm_lock_allow_match_locked() - Mark lock as "matchable" by OST.
+ * @lock: LDLM lock as match
  *
  * Used to prevent certain races in LOV/OSC where the lock is granted, but LVB
  * is not yet valid.
+ *
  * Assumes LDLM lock is already locked.
  */
 void ldlm_lock_allow_match_locked(struct ldlm_lock *lock)
@@ -1590,8 +1664,10 @@ void ldlm_lock_allow_match_locked(struct ldlm_lock *lock)
 EXPORT_SYMBOL(ldlm_lock_allow_match_locked);
 
 /**
- * Mark lock as "matchable" by OST.
- * Locks the lock and then \see ldlm_lock_allow_match_locked
+ * ldlm_lock_allow_match() - Mark lock as "matchable" by OST.
+ * @lock: LDLM lock as match
+ *
+ * Locks the lock and then see @ldlm_lock_allow_match_locked
  */
 void ldlm_lock_allow_match(struct ldlm_lock *lock)
 {
@@ -1602,10 +1678,19 @@ void ldlm_lock_allow_match(struct ldlm_lock *lock)
 EXPORT_SYMBOL(ldlm_lock_allow_match);
 
 /**
- * Attempt to find a lock with specified properties.
+ * ldlm_lock_match_with_skip() - Attempt to find lock with specified properties.
+ * @ns: Pointer to the LDLM namespace
+ * @flags: Lock flags for the match
+ * @skip_flags: Lock flags to skip while matching
+ * @res_id: Resource identifier
+ * @type: LDLM type
+ * @policy: Lock policy
+ * @mode: Lock types
+ * @match_flags: flags for match
+ * @lockh: matched lock [out]
  *
  * Typically returns a reference to matched lock unless LDLM_FL_TEST_LOCK is
- * set in \a flags
+ * set in @flags
  *
  * Can be called in two ways:
  *
@@ -1637,13 +1722,15 @@ EXPORT_SYMBOL(ldlm_lock_allow_match);
  *    security context, thus the caller will be able to differentiate the case
  *    of a missing covering lock vs a failing security context
  *
- * \retval 1 if it finds an already-existing lock that is compatible; in this
- * case, lockh is filled in with a addref()ed lock
- *
  * We also check security context, and if that fails we simply return 0 (to
  * keep caller code unchanged), the context failure will be discovered by
  * caller sometime later. Upon 0 return caller can use LDLM_MATCH_SKIP_CTX_CHECK
  * to confirm a covering lock is present before blindly asserting.
+ *
+ * Return:
+ * * %ldlm_mode if a compatible lock was found; @lockh is filled in with an
+ * addref()ed lock
+ * * %0 if not match
  */
 enum ldlm_mode ldlm_lock_match_with_skip(struct ldlm_namespace *ns,
 					 __u64 flags, __u64 skip_flags,
@@ -1771,6 +1858,13 @@ out_fail_match:
 }
 EXPORT_SYMBOL(ldlm_lock_match_with_skip);
 
+/**
+ * ldlm_revalidate_lock_handle() - Revalidate lock handle
+ * @lockh: is the remote handle of the global lock
+ * @bits: Inode Lock bits (from l_inodebits.bits), may be NULL
+ *
+ * Return: lock mode
+ */
 enum ldlm_mode ldlm_revalidate_lock_handle(const struct lustre_handle *lockh,
 					   enum mds_ibits_locks *bits)
 {
@@ -1908,8 +2002,18 @@ int ldlm_fill_lvb(struct ldlm_lock *lock, struct req_capsule *pill,
 	RETURN(0);
 }
 
-/* Create and fill in new LDLM lock with specified properties.
- * Returns: a referenced lock
+/**
+ * ldlm_lock_create() - Create & fill in new LDLM lock with specified properties
+ * @ns: Pointer to the LDLM namespace
+ * @res_id: Resource identifier
+ * @type: LDLM type
+ * @mode: Lock types
+ * @cbs: LDLM callback function pointers
+ * @data: Data for lock
+ * @lvb_len: Length of the LVB
+ * @lvb_type: Type of LVB
+ *
+ * Return: referenced lock on success or %ERR_PTR() on failure
  */
 struct ldlm_lock *ldlm_lock_create(struct ldlm_namespace *ns,
 				   const struct ldlm_res_id *res_id,
@@ -1997,7 +2101,12 @@ static enum ldlm_error ldlm_lock_enqueue_helper(struct ldlm_lock *lock,
 #endif
 
 /**
- * Enqueue (request) a lock.
+ * ldlm_lock_enqueue() - Enqueue (request) a lock.
+ * @env: Lustre environment
+ * @ns: Pointer to the LDLM namespace
+ * @lockp: LDLM lock to enqueue [in/out]
+ * @cookie: Cookie from client
+ * @flags: Lock flags for the lock to be enqueued.
  *
  * Does not block. As a result of enqueue the lock would be put
  * into granted or waiting list.
@@ -2005,6 +2114,8 @@ static enum ldlm_error ldlm_lock_enqueue_helper(struct ldlm_lock *lock,
  * If namespace has intent policy sent and the lock has LDLM_FL_HAS_INTENT flag
  * set, skip all the enqueueing and delegate lock processing to intent policy
  * function.
+ *
+ * Return: LDLM states
  */
 enum ldlm_error ldlm_lock_enqueue(const struct lu_env *env,
 				  struct ldlm_namespace *ns,
@@ -2183,10 +2294,19 @@ out:
 
 #if IS_ENABLED(CONFIG_LUSTRE_FS_SERVER)
 /**
- * Iterate through all waiting locks on a given resource queue and attempt to
- * grant them.
+ * ldlm_reprocess_queue() - Iterate through all waiting locks on a given
+ *                          resource queue and attempt to grant them.
+ * @res: LDLM resource
+ * @queue: list of waiting locks
+ * @work_list: list of locks to be added after reprocess
+ * @intention: Intention mode (RESCAN/ENQUEUE/RECOVERY)
+ * @hint: Inode Lock bits
  *
  * Must be called with resource lock held.
+ *
+ * * Return:
+ * * %LDLM_ITER_CONTINUE if  @intention is LDLM_PROCESS_RECOVERY
+ * * %rc or %error if @intention is LDLM_PROCESS_RESCAN
  */
 int ldlm_reprocess_queue(struct ldlm_resource *res, struct list_head *queue,
 			 struct list_head *work_list,
@@ -2253,18 +2373,19 @@ restart:
 }
 
 /**
- * Conflicting locks are detected for a lock to be enqueued, add the lock
+ * ldlm_handle_conflict_lock() - Process list of locks in need of AST being sent
+ * @lock: The lock to be enqueued.
+ * @flags: Lock flags for the lock to be enqueued.
+ * @rpc_list: Conflicting locks list.
+ *
+ * Conflicting locks are detected for a lock to be enqueued, add @lock
  * into waiting list and send blocking ASTs to the conflicting locks.
  *
- * \param[in] lock		The lock to be enqueued.
- * \param[out] flags		Lock flags for the lock to be enqueued.
- * \param[in] rpc_list		Conflicting locks list.
- *
- * \retval -ERESTART:	Some lock was instantly canceled while sending
- *			blocking ASTs, caller needs to re-check conflicting
- *			locks.
- * \retval -EAGAIN:	Lock was destroyed, caller should return error.
- * \reval 0:		Lock is successfully added in waiting list.
+ * Return:
+ * * %-ERESTART Some lock was instantly canceled while sending blocking ASTs,
+ *              caller needs to re-check conflicting locks.
+ * * %-EAGAIN Lock was destroyed, caller should return error.
+ * * %0 Lock is successfully added in waiting list.
  */
 int ldlm_handle_conflict_lock(struct ldlm_lock *lock, __u64 *flags,
 			      struct list_head *rpc_list)
@@ -2327,7 +2448,8 @@ int ldlm_handle_conflict_lock(struct ldlm_lock *lock, __u64 *flags,
 }
 
 /**
- * Discard all AST work items from list.
+ * ldlm_discard_bl_list() - Discard all AST work items from list.
+ * @bl_list: list of blocking AST
  *
  * If for whatever reason we do not want to send ASTs to conflicting locks
  * anymore, disassemble the list with this function.
@@ -2539,11 +2661,18 @@ ldlm_work_cp_ast_lock(struct ptlrpc_request_set *rqset, void *opaq)
 	RETURN(rc);
 }
 
-/**
- * Process list of locks in need of ASTs being sent.
+/*
+ * ldlm_run_ast_work() - Process list of locks in need of ASTs being sent.
+ * @ns: Pointer to the LDLM namespace
+ * @rpc_list: Lock list requiring AST
+ * @ast_type: LDLM AST type
  *
  * Used on server to send multiple ASTs together instead of sending one by
  * one.
+ *
+ * Return:
+ * * %0 on success
+ * * %negative on failure
  */
 int ldlm_run_ast_work(struct ldlm_namespace *ns, struct list_head *rpc_list,
 		      ldlm_desc_ast_t ast_type)
@@ -2605,7 +2734,7 @@ out:
 	return rc;
 }
 
-/**
+/*
  * Try to grant all waiting locks on a resource.
  *
  * Calls ldlm_reprocess_queue on waiting queue.
@@ -2660,6 +2789,11 @@ restart:
 	EXIT;
 }
 
+/**
+ * ldlm_reprocess_all() - Try to grant all waiting locks on a resource.
+ * @res: LDLM resource
+ * @hint: Inode Lock bits
+ */
 void ldlm_reprocess_all(struct ldlm_resource *res, enum mds_ibits_locks hint)
 {
 	__ldlm_reprocess_all(res, LDLM_PROCESS_RESCAN, hint);
@@ -2688,7 +2822,7 @@ void ldlm_reprocess_recovery_done(struct ldlm_namespace *ns)
 	EXIT;
 }
 
-/* Helper to call blocking AST for LDLM lock \a lock in a "cancelling" mode. */
+/* Helper to call blocking AST for LDLM lock @lock in a "cancelling" mode. */
 void ldlm_cancel_callback(struct ldlm_lock *lock)
 {
 	check_res_locked(lock->l_resource);
@@ -2714,7 +2848,7 @@ void ldlm_cancel_callback(struct ldlm_lock *lock)
 	}
 }
 
-/* Remove skiplist-enabled LDLM lock \a req from granted list */
+/* Remove skiplist-enabled LDLM lock @req from granted list */
 void ldlm_unlink_lock_skiplist(struct ldlm_lock *req)
 {
 	if (req->l_resource->lr_type != LDLM_PLAIN &&
@@ -2725,7 +2859,11 @@ void ldlm_unlink_lock_skiplist(struct ldlm_lock *req)
 	list_del_init(&req->l_sl_mode);
 }
 
-/* Attempts to cancel LDLM lock \a lock that has no reader/writer references. */
+/**
+ * ldlm_lock_cancel() - Attempts to cancel LDLM lock @lock that has no
+ *                      reader/writer references.
+ * @lock: LDLM lock which is being cancelled
+ */
 void ldlm_lock_cancel(struct ldlm_lock *lock)
 {
 	struct ldlm_resource *res;
@@ -2817,7 +2955,7 @@ static void ldlm_cancel_lock_for_export(struct obd_export *exp,
 	}
 }
 
-/**
+/*
  * Iterator function for ldlm_export_cancel_locks.
  * Cancels passed locks.
  */
@@ -2838,9 +2976,15 @@ ldlm_cancel_locks_for_export_cb(struct cfs_hash *hs, struct cfs_hash_bd *bd,
 }
 
 /**
- * Cancel all blocked locks for given export.
+ * ldlm_export_cancel_blocked_locks() - Cancel all blocked locks for given
+ *                                      export.
+ * @exp: Export for which blocked locks is being canclled
  *
  * Typically called on client disconnection/eviction
+ *
+ * Return:
+ * * %positive number of locks cancelled
+ * * %negative on failure
  */
 int ldlm_export_cancel_blocked_locks(struct obd_export *exp)
 {
@@ -2887,9 +3031,14 @@ int ldlm_export_cancel_blocked_locks(struct obd_export *exp)
 }
 
 /**
- * Cancel all locks for given export.
+ * ldlm_export_cancel_locks() - Cancel all locks for given export.
+ * @exp: Export for which lock is being canclled
  *
  * Typically called after client disconnection/eviction
+ *
+ * Return:
+ * * %positive number of locks cancelled
+ * * %negative on failure
  */
 int ldlm_export_cancel_locks(struct obd_export *exp)
 {
@@ -2922,7 +3071,9 @@ int ldlm_export_cancel_locks(struct obd_export *exp)
 }
 
 /**
- * Downgrade an PW/EX lock to COS, TXN or CR mode.
+ * ldlm_lock_mode_downgrade() - Downgrade an PW/EX lock to COS, TXN or CR mode.
+ * @lock: Lock to convert
+ * @new_mode: New lock mode
  *
  * A lock mode convertion from PW/EX mode to less conflict mode. The
  * convertion may fail if lock was canceled before downgrade, but it doesn't
@@ -2937,9 +3088,6 @@ int ldlm_export_cancel_locks(struct obd_export *exp)
  * Used by DNE to force commit upon operation dependency.
  *
  * Also used by layout_change to replace EX lock to CR lock.
- *
- * \param lock A lock to convert
- * \param new_mode new lock mode
  */
 void ldlm_lock_mode_downgrade(struct ldlm_lock *lock, enum ldlm_mode new_mode)
 {
@@ -2984,7 +3132,10 @@ void ldlm_lock_mode_downgrade(struct ldlm_lock *lock, enum ldlm_mode new_mode)
 EXPORT_SYMBOL(ldlm_lock_mode_downgrade);
 
 /**
- * Print lock with lock handle \a lockh description into debug log.
+ * ldlm_lock_dump_handle() - Print lock with lock handle @lockh description into
+ *                           debug log.
+ * @level: Debugging masks
+ * @lockh: LDLM remote handle of the global lock
  *
  * Used when printing all locks on a resource for debug purposes.
  */
@@ -3006,8 +3157,12 @@ void ldlm_lock_dump_handle(int level, const struct lustre_handle *lockh)
 EXPORT_SYMBOL(ldlm_lock_dump_handle);
 
 /**
- * Print lock information with custom message into debug log.
- * Helper function.
+ * _ldlm_lock_debug() - Print lock info with custom message into debug log.
+ * @lock: LDLM lock (to which the info is printed)
+ * @msgdata: Custom message
+ * @fmt: Format string (printf)
+ *
+ * Helper function that output debug message about @lock
  */
 void _ldlm_lock_debug(struct ldlm_lock *lock,
 		      struct libcfs_debug_msg_data *msgdata,
