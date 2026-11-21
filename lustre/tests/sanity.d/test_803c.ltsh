@@ -1,0 +1,128 @@
+# ---
+# summary: preserve a reused remote agent during unlink
+# jira: LU-21284
+# keywords: [osd-ldiskfs, dne]
+# requires:
+#   mdtcount: 2
+#   mds1_fstype: ldiskfs
+#   mds1_version: 2.17.62
+# modifies: [fail_loc]
+# observes: []
+# ...
+
+test_803c() {
+	is_rmentry_supported || skip "rm_entry not supported"
+	do_facet mds1 "command -v $DEBUGFS" || skip_env "debugfs not found"
+
+	local dev=$(mdsdevname 1)
+	local features
+
+	features=$(do_facet mds1 "$DEBUGFS -c -R features $dev") ||
+		error "read_features"
+	[[ $features =~ (^|[[:space:]])dirdata($|[[:space:]]) ]] ||
+		skip "needs dirdata"
+
+	mkdir_on_mdt0 $DIR/$tdir || error "mkdir_parent"
+	stack_trap "do_facet mds1 $LCTL set_param fail_loc=0 fail_val=0"
+
+	local backend_dir=ROOT${DIR#"$MOUNT"}/$tdir
+	local op
+
+	for op in rm_entry rm rmdir; do
+		local entry=$DIR/$tdir/$op
+		local victim=$DIR/$tdir/$op.victim
+
+		# The victim has a different remote FID and a local agent.
+		$LFS mkdir -i 1 -c 1 $victim || error "$op: mkdir_victim"
+		if [[ $op == rm ]]; then
+			$LFS mkdir -i 1 -c 1 $DIR/$tdir/source ||
+				error "$op: mkdir_source"
+			touch $DIR/$tdir/source/file ||
+				error "$op: touch_source"
+			ln $DIR/$tdir/source/file $entry ||
+				error "$op: link_entry"
+		else
+			$LFS mkdir -i 1 -c 1 $entry || error "$op: mkdir_entry"
+		fi
+
+		local victim_fid=$($LFS path2fid $victim)
+		local entry_fid=$($LFS path2fid $entry)
+
+		[[ -n $victim_fid && -n $entry_fid &&
+		   $victim_fid != "$entry_fid" ]] || error "$op: distinct_fids"
+		do_facet mds1 sync || error "$op: sync_before"
+
+		local before
+		local ino
+		local links
+
+		before=$(do_facet mds1 \
+			"$DEBUGFS -c -R 'stat $backend_dir/$op.victim' $dev") ||
+			error "$op: stat_agent_before"
+		ino=$(awk '/^Inode:/ { print $2; exit }' <<< "$before")
+		links=$(awk '/^Links:/ { print $2; exit }' <<< "$before")
+		[[ $ino =~ ^[0-9]+$ && $links =~ ^[0-9]+$ ]] ||
+			error "$op: parse_agent_before: $before"
+		(( ino > 0 && links > 0 )) || error "$op: live_agent_before"
+
+		# Also queue the victim inode with the removed entry's FID.
+		do_facet mds1 $LCTL set_param \
+			fail_loc=OSD_AGENT_REUSE,once fail_val=$ino ||
+			error "$op: inject_agent_reuse"
+		case $op in
+		rm_entry) $LFS rm_entry $entry || error "$op: unlink" ;;
+		rm) rm $entry || error "$op: unlink" ;;
+		rmdir) rmdir $entry || error "$op: unlink" ;;
+		esac
+
+		local fail_loc
+
+		fail_loc=$(do_facet mds1 $LCTL get_param -n fail_loc) ||
+			error "$op: read_fail_loc"
+
+		do_facet mds1 $LCTL set_param fail_loc=0 fail_val=0 ||
+			error "$op: reset_fail_loc"
+		# CFS_FAILED proves that the injection ran.
+		(( fail_loc & 0x40000000 )) ||
+			error "$op: agent-reuse injection did not run"
+
+		# rm_entry can leave a positive dentry cached on this client.
+		# Check both names in the same on-disk parent listing.
+		do_facet mds1 sync || error "$op: sync_after"
+		local entries
+
+		entries=$(do_facet mds1 \
+			"$DEBUGFS -c -R 'ls -p $backend_dir' $dev") ||
+			error "$op: read_parent"
+		[[ $entries == *"/$op.victim/"* ]] ||
+			error "$op: victim_missing_from_parent"
+		[[ $entries != *"/$op/"* ]] || error "$op: entry_still_exists"
+
+		local after
+		local after_links
+		local allocated
+
+		after=$(do_facet mds1 \
+			"$DEBUGFS -c -R 'stat <$ino>' $dev") ||
+			error "$op: stat_agent_after"
+		after_links=$(awk '/^Links:/ { print $2; exit }' <<< "$after")
+		[[ $after_links == "$links" ]] ||
+			error "$op: agent_nlink_changed: $after"
+		allocated=$(do_facet mds1 \
+			"$DEBUGFS -R 'testi <$ino>' $dev") ||
+			error "$op: test_agent_bitmap"
+		[[ $allocated == "Inode $ino is marked in use" ]] ||
+			error "$op: agent_freed: $allocated"
+		[[ $($LFS path2fid $victim) == "$victim_fid" ]] ||
+			error "$op: victim_fid_changed"
+
+		# A later unlink with the matching FID must free the agent.
+		rmdir $victim || error "$op: remove_victim"
+		do_facet mds1 sync || error "$op: sync_victim_removal"
+		allocated=$(do_facet mds1 \
+			"$DEBUGFS -R 'testi <$ino>' $dev") ||
+			error "$op: test_removed_agent_bitmap"
+		[[ $allocated == "Inode $ino is not in use" ]] ||
+			error "$op: matching_agent_leaked: $allocated"
+	done
+}

@@ -4544,10 +4544,13 @@ static struct inode *osd_create_local_agent_inode(const struct lu_env *env,
  * is over. Notice it's not any worse in terms of real orphans as regular
  * object destroy doesn't put inodes on the on-disk orphan list. this should
  * be addressed separately
+ *
+ * Save the entry's FID, when available, to avoid deleting an unrelated
+ * inode that reused the inode number (LU-21284).
  */
 static int osd_schedule_agent_inode_removal(const struct lu_env *env,
 					    struct osd_thandle *oh,
-					    __u32 ino)
+					    __u32 ino, const struct lu_fid *fid)
 {
 	struct osd_device *osd = osd_dt_dev(oh->ot_super.th_dev);
 	struct osd_obj_orphan *oor;
@@ -4557,6 +4560,7 @@ static int osd_schedule_agent_inode_removal(const struct lu_env *env,
 		return -ENOMEM;
 
 	oor->oor_ino = ino;
+	oor->oor_fid = *fid;
 	oor->oor_env = (struct lu_env *)env;
 	spin_lock(&osd->od_osfs_lock);
 	list_add(&oor->oor_list, &osd->od_orphan_list);
@@ -4572,13 +4576,17 @@ static int osd_process_scheduled_agent_removals(const struct lu_env *env,
 						struct osd_device *osd)
 {
 	struct osd_thread_info *info = osd_oti_get(env);
+	struct lustre_ost_attrs *loa = &info->oti_ost_attrs;
+	struct lustre_mdt_attrs *lma = &loa->loa_lma;
 	struct osd_obj_orphan *oor, *tmp;
 	struct osd_inode_id id;
 	LIST_HEAD(list);
-	struct inode *inode;
+	struct lu_fid expected_fid;
 	struct lu_fid fid;
+	struct inode *inode;
 	handle_t *jh;
 	__u32 ino;
+	int rc;
 
 	spin_lock(&osd->od_osfs_lock);
 	list_for_each_entry_safe(oor, tmp, &osd->od_orphan_list, oor_list) {
@@ -4590,14 +4598,31 @@ static int osd_process_scheduled_agent_removals(const struct lu_env *env,
 	list_for_each_entry_safe(oor, tmp, &list, oor_list) {
 
 		ino = oor->oor_ino;
+		expected_fid = oor->oor_fid;
 
 		list_del(&oor->oor_list);
 		OBD_FREE_PTR(oor);
 
 		osd_id_gen(&id, ino, OSD_OII_NOGEN);
-		inode = osd_iget_fid(info, osd, &id, &fid, 0);
+		if (fid_is_zero(&expected_fid))
+			inode = osd_iget_fid(info, osd, &id, &fid, 0);
+		else
+			inode = osd_iget(info, osd, &id, 0);
 		if (IS_ERR(inode))
 			continue;
+
+		/* Keep the legacy cleanup when the entry has no FID. */
+		if (!fid_is_zero(&expected_fid)) {
+			/* A stale entry may point to a reused inode. */
+			rc = osd_get_lma(info, inode, &info->oti_obj_dentry,
+					 loa);
+			if (rc || !(lma->lma_incompat & LMAI_AGENT) ||
+			    !lu_fid_eq(&expected_fid, &lma->lma_self_fid)) {
+				iput(inode);
+				continue;
+			}
+			fid = lma->lma_self_fid;
+		}
 
 		if (!osd_remote_fid(env, osd, &fid)) {
 			iput(inode);
@@ -5891,13 +5916,19 @@ static void osd_take_care_of_agent(const struct lu_env *env,
 		 * can't get FID, postpone to the end of the
 		 * transaction when iget() is safe
 		 */
+		fid_zero(fid);
 		schedule = 1;
 	} else {
 		CERROR("%s: can't get FID: rc = %d\n", osd_name(osd), rc);
 	}
-	if (schedule)
+	if (schedule) {
+		/* Simulate a stale entry pointing to a reused agent inode. */
+		if (CFS_FAIL_CHECK(CFS_FAIL_NAMED(OSD_AGENT_REUSE)))
+			osd_schedule_agent_inode_removal(env, oh, cfs_fail_val,
+							fid);
 		osd_schedule_agent_inode_removal(env, oh,
-						 le32_to_cpu(de->inode));
+						 le32_to_cpu(de->inode), fid);
+	}
 }
 
 /**

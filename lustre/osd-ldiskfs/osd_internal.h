@@ -240,6 +240,7 @@ struct osd_otable_it {
 struct osd_obj_orphan {
 	struct list_head oor_list;
 	struct lu_env	*oor_env; /* to identify "own" records */
+	struct lu_fid oor_fid;
 	__u32 oor_ino;
 };
 
