@@ -1229,7 +1229,7 @@ int qmt_dqacq0(const struct lu_env *env, struct qmt_device *qmt,
 		RETURN(-cfs_fail_val);
 
 	if (CFS_FAIL_CHECK(OBD_FAIL_QUOTA_PREACQ) &&
-	   (req_is_preacq(qb_flags) || req_is_rel(qb_flags)))
+	    req_is_preacq(qb_flags))
 		RETURN(-EAGAIN);
 
 	if (qti_lqes_restore_init(env))
@@ -1613,6 +1613,10 @@ static int qmt_dqacq(const struct lu_env *env, struct lu_device *ld,
 		}
 		ldlm_lock_put(lock);
 	}
+
+	if (CFS_FAIL_CHECK(OBD_FAIL_QUOTA_PREACQ) &&
+	    req_is_rel(qbody->qb_flags))
+		RETURN(-EAGAIN);
 
 	/* extract quota information from global index FID packed in the
 	 * request */
