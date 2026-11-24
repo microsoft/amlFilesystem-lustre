@@ -25,6 +25,7 @@ grep -qw distilled_base "$linux_obj/scripts/Makefile.btf" 2>/dev/null ||
 	exit 0
 
 command -v pahole > /dev/null 2>&1 || exit 0
+command -v readelf > /dev/null 2>&1 || exit 0
 
 # distilled base needs pahole 1.28+; skip rather than ship pinned BTF.
 pahole --supported_btf_features 2>/dev/null | grep -qw distilled_base || exit 0
@@ -33,8 +34,16 @@ pahole --supported_btf_features 2>/dev/null | grep -qw distilled_base || exit 0
 command -v llvm-objcopy > /dev/null 2>&1 || \
 	export LLVM_OBJCOPY=${OBJCOPY:-objcopy}
 
-# Best effort: find runs pahole on every .ko regardless, and a module
-# that fails to encode just keeps no BTF -- do not fail the build.
-find "$dir" -name '*.ko' -exec \
-	pahole -J --btf_features=default,distilled_base \
-		--btf_base /sys/kernel/btf/vmlinux {} \; || :
+conf_dir=kconftest.results
+# Best effort: skip configure dirs and modules that already have a .BTF
+# section. A module that fails to encode just keeps no BTF -- do not fail the
+# build
+find "$dir" -name "$conf_dir" -prune -o -name '*.ko' -type f -exec sh -c '
+	for ko do
+		# if we already have BTF section skip
+		readelf -S -W "$ko" 2>/dev/null | grep -q " \.BTF " && continue
+		# embed fresh BTF into ko
+		pahole -J --btf_features=default,distilled_base \
+			--btf_base /sys/kernel/btf/vmlinux "$ko" || :
+	done
+' _ {} + || :
