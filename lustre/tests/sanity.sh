@@ -20552,6 +20552,84 @@ test_123l() {
 }
 run_test 123l "Avoid panic when revalidate a local cached entry"
 
+test_123o_base() {
+	local dir=$DIR/$tdir
+	local fmt=$1
+	local fcnt=2000
+	local prefix
+	local first
+	local count
+	local i
+
+	# Make the lowest numbered name the first readdir entry, so the
+	# first stat() starts readdir order statahead. Retry with another
+	# prefix until enough names follow it.
+	for ((i = 0; i < 10; i++)); do
+		rm -rf $dir
+		test_mkdir $dir
+		prefix=f$i.
+		createmany -m $dir/$prefix$fmt $fcnt > /dev/null ||
+			error "(0) createmany $dir/$prefix$fmt failed"
+		first=$(ls -U $dir | head -n 1)
+		first=$((10#${first#$prefix}))
+		(( fcnt - first >= fcnt / 10 )) && break
+	done
+	(( fcnt - first >= fcnt / 10 )) ||
+		error "(1) first entry $first of $fcnt after $i tries"
+	if (( first > 0 )); then
+		unlinkmany $dir/$prefix$fmt 0 $first ||
+			error "(2) unlinkmany $dir/$prefix$fmt failed"
+	fi
+	[[ "$(ls -U $dir | head -n 1)" == "$prefix$(printf $fmt $first)" ]] ||
+		error "(3) $first is not the first entry"
+	fcnt=$((fcnt - first))
+
+	cancel_lru_locks mdc
+	$LCTL set_param llite.*.statahead_stats=clear
+	sorted_readdir $dir > /dev/null ||
+		error "(4) sorted_readdir $dir failed"
+	wait_update_facet client "pgrep ll_sa" "" 35 ||
+		error "(5) ll_sa statahead thread does not quit in 35s"
+	$LCTL get_param -n llite.*.statahead_stats
+
+	count=$($LCTL get_param -n llite.*.statahead_stats |
+		awk '/list.total:/ {print $2}')
+	(( count == 1 )) || error "(6) list pattern statahead count $count"
+	count=$($LCTL get_param -n llite.*.statahead_stats |
+		awk '/fname.total:/ {print $2}')
+	(( count == 1 )) || error "(7) no switch to fname pattern: $count"
+	count=$($LCTL get_param -n llite.*.statahead_stats |
+		awk '/hit.total:/ {print $2}')
+	(( count > fcnt * 75 / 100 )) ||
+		error "(8) hit total $count is not > 75% of $fcnt"
+}
+
+test_123o() {
+	$LCTL get_param -n mdc.*.connect_flags | grep -q batch_rpc ||
+		skip "Server does not support batch RPC"
+
+	local max
+	local batch_max
+	local enabled
+
+	max=$($LCTL get_param -n llite.*.statahead_max | head -n 1)
+	batch_max=$($LCTL get_param -n llite.*.statahead_batch_max | head -n 1)
+	enabled=$($LCTL get_param -n llite.*.enable_statahead_fname | head -n 1)
+	stack_trap "$LCTL set_param llite.*.statahead_max=$max"
+	stack_trap "$LCTL set_param llite.*.statahead_batch_max=$batch_max"
+	stack_trap "$LCTL set_param llite.*.enable_statahead_fname=$enabled"
+	stack_trap "rm -rf $DIR/$tdir"
+	$LCTL set_param llite.*.enable_statahead_fname=1
+	$LCTL set_param llite.*.statahead_max=1024
+	$LCTL set_param llite.*.statahead_batch_max=1024
+
+	echo "Scan names with a plain number"
+	test_123o_base "%d"
+	echo "Scan names with a zero padded number"
+	test_123o_base "%06d"
+}
+run_test 123o "statahead switches from readdir to file name order"
+
 test_124a() {
 	[ $PARALLEL == "yes" ] && skip "skip parallel run"
 	$LCTL get_param -n mdc.*.connect_flags | grep -q lru_resize ||

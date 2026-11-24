@@ -349,8 +349,13 @@ static void sa_put(struct inode *dir, struct ll_statahead_info *sai,
 			wakeup = true;
 		}
 	} else if (sai) {
-		sai->sai_miss++;
-		sai->sai_consecutive_miss++;
+		/* not a miss of the FNAME walk, which has not started yet */
+		if (READ_ONCE(sai->sai_fname_check) == SA_FNAME_SWITCH) {
+			atomic_inc(&ll_i2sbi(dir)->ll_sa_miss_total);
+		} else {
+			sai->sai_miss++;
+			sai->sai_consecutive_miss++;
+		}
 		wakeup = true;
 	}
 
@@ -1210,7 +1215,8 @@ static int ll_statahead_by_list(struct ll_statahead_info *sai,
 	while (pos != MDS_DIR_END_OFF &&
 	       /* matches smp_store_release() in ll_deauthorize_statahead() */
 	       smp_load_acquire(&sai->sai_task) &&
-	       lli->lli_sa_enabled) {
+	       lli->lli_sa_enabled &&
+	       READ_ONCE(sai->sai_fname_check) != SA_FNAME_SWITCH) {
 		struct lu_dirpage *dp;
 		struct lu_dirent *ent;
 		struct md_op_data *ret;
@@ -1239,7 +1245,8 @@ static int ll_statahead_by_list(struct ll_statahead_info *sai,
 		for (ent = lu_dirent_start(dp);
 		     /* matches smp_store_release() in ll_deauthorize_statahead() */
 		     ent != NULL && smp_load_acquire(&sai->sai_task) &&
-		     !sa_low_hit(sai) && lli->lli_sa_enabled;
+		     !sa_low_hit(sai) && lli->lli_sa_enabled &&
+		     READ_ONCE(sai->sai_fname_check) != SA_FNAME_SWITCH;
 		     ent = lu_dirent_next(ent)) {
 			__u64 hash;
 			int namelen;
@@ -1314,7 +1321,9 @@ static int ll_statahead_by_list(struct ll_statahead_info *sai,
 				}
 				spin_unlock(&lli->lli_agl_lock);
 
-				if (!sa_sent_full(sai))
+				if (!sa_sent_full(sai) ||
+				    READ_ONCE(sai->sai_fname_check) ==
+				    SA_FNAME_SWITCH)
 					break;
 
 				/*
@@ -1332,6 +1341,9 @@ static int ll_statahead_by_list(struct ll_statahead_info *sai,
 				}
 			}
 			__set_current_state(TASK_RUNNING);
+
+			if (READ_ONCE(sai->sai_fname_check) == SA_FNAME_SWITCH)
+				break;
 
 			if (IS_ENCRYPTED(dir)) {
 				struct llcrypt_str de_name =
@@ -1527,6 +1539,42 @@ static int ll_statahead_by_fname(struct ll_statahead_info *sai,
 	RETURN(rc);
 }
 
+/*
+ * The scanner stats in file name order, not in readdir order: drop what the
+ * LIST walk fetched, since it fills the window the FNAME walk needs.
+ */
+static void ll_statahead_list_to_fname(struct ll_statahead_info *sai)
+{
+	struct ll_inode_info *lli = ll_i2info(sai->sai_dentry->d_inode);
+	struct ll_sb_info *sbi = ll_i2sbi(sai->sai_dentry->d_inode);
+	struct sa_entry *entry;
+
+	/* the scan goes on meanwhile, so poll rather than sleep long */
+	ll_statahead_flush_nowait(sai);
+	while (sai->sai_sent != sai->sai_replied)
+		usleep_range(500, 1000);
+
+	spin_lock(&lli->lli_sa_lock);
+	while ((entry = list_first_entry_or_null(&sai->sai_entries,
+						 struct sa_entry, se_list))) {
+		/* an entry in use is killed by the scanner in sa_put() */
+		if (sa_kill_try(sai, entry, true)) {
+			spin_unlock(&lli->lli_sa_lock);
+			usleep_range(500, 1000);
+			spin_lock(&lli->lli_sa_lock);
+		}
+	}
+
+	/* start after the last name the scanner reached meanwhile */
+	WRITE_ONCE(sai->sai_fname_check, SA_FNAME_WALK);
+	spin_unlock(&lli->lli_sa_lock);
+
+	CDEBUG(D_READA, "%s: switch LIST to FNAME statahead: %pd prefix %s index %llu\n",
+	       sbi->ll_fsname, sai->sai_dentry, sai->sai_fname,
+	       sai->sai_fname_index);
+	atomic_inc(&sbi->ll_sa_fname_total);
+}
+
 /* statahead thread main function */
 static int ll_statahead_thread(void *arg)
 {
@@ -1564,6 +1612,11 @@ static int ll_statahead_thread(void *arg)
 	switch (pattern) {
 	case LSA_PATTERN_LIST:
 		rc = ll_statahead_by_list(sai, parent);
+		if (rc == 0 &&
+		    READ_ONCE(sai->sai_fname_check) == SA_FNAME_SWITCH) {
+			ll_statahead_list_to_fname(sai);
+			rc = ll_statahead_by_fname(sai, parent);
+		}
 		break;
 	case LSA_PATTERN_ADVISE:
 		rc = ll_statahead_by_advise(sai, parent);
@@ -2013,6 +2066,72 @@ out_unlock:
 	RETURN(rc);
 }
 
+/*
+ * LIST statahead started because the first stat() was the first dirent. If
+ * the next stat() calls continue the file name numbering of the first one,
+ * and readdir order missed any of them, switch the walk to file name order.
+ */
+static void sa_fname_probe(struct inode *dir, struct ll_statahead_info *sai,
+			   const struct qstr *qstr, bool miss)
+{
+	struct ll_inode_info *lli = ll_i2info(dir);
+	enum sa_fname_check check;
+	unsigned long long num;
+	size_t plen;
+	size_t dlen;
+
+	if (sai->sai_pid != current->pid)
+		return;
+
+	check = READ_ONCE(sai->sai_fname_check);
+	if (check != SA_FNAME_PROBE && check != SA_FNAME_SWITCH)
+		return;
+
+	plen = strlen(sai->sai_fname);
+	if (qstr->len <= plen || memcmp(qstr->name, sai->sai_fname, plen))
+		goto stop;
+
+	dlen = qstr->len - plen;
+	if (kstrtoull(qstr->name + plen, 10, &num))
+		goto stop;
+
+	/* the same name stat()ed again */
+	if (num == sai->sai_fname_index)
+		return;
+
+	/* the name ll_statahead_by_fname() would generate next */
+	if (num != sai->sai_fname_index + 1 ||
+	    dlen != max_t(size_t, sai->sai_fname_zeroed_len,
+			  snprintf(NULL, 0, "%llu", num)))
+		goto stop;
+
+	if (check == SA_FNAME_SWITCH) {
+		spin_lock(&lli->lli_sa_lock);
+		if (sai->sai_fname_check == SA_FNAME_SWITCH)
+			sai->sai_fname_index = num;
+		spin_unlock(&lli->lli_sa_lock);
+		return;
+	}
+
+	sai->sai_fname_index = num;
+	if (miss)
+		sai->sai_fname_probe_miss++;
+	if (--sai->sai_fname_probe > 0)
+		return;
+	if (!sai->sai_fname_probe_miss)
+		goto stop;
+
+	spin_lock(&lli->lli_sa_lock);
+	WRITE_ONCE(sai->sai_fname_check, SA_FNAME_SWITCH);
+	if (sai->sai_task)
+		wake_up_process(sai->sai_task);
+	spin_unlock(&lli->lli_sa_lock);
+	return;
+stop:
+	if (check == SA_FNAME_PROBE)
+		WRITE_ONCE(sai->sai_fname_check, SA_FNAME_NONE);
+}
+
 /**
  * revalidate_statahead_dentry() - revalidate @dentryp from statahead cache
  *
@@ -2090,7 +2209,12 @@ static int revalidate_statahead_dentry(struct inode *dir,
 		atomic_dec(&sai->sai_inuse_count);
 		spin_unlock(&lli->lli_sa_lock);
 		RETURN(-EINVAL);
-	} else if (entry == NULL) {
+	}
+
+	if (sai && READ_ONCE(sai->sai_fname_check) != SA_FNAME_NONE)
+		sa_fname_probe(dir, sai, &(*dentryp)->d_name, !entry);
+
+	if (entry == NULL) {
 		if (lli->lli_sa_pattern & LSA_PATTERN_FNAME)
 			rc = ll_shared_statahead_check(dir, *dentryp, ctx);
 		GOTO(out, rc = rc == 0 ? -EAGAIN : rc);
@@ -2284,7 +2408,7 @@ sa_pattern_fname_detect(struct inode *dir, struct dentry *dchild)
 		while (--i >= 0 && isdigit(name[i]))
 			; /* do nothing */
 		i++;
-		ret = kstrtol(&name[i], 0, &num);
+		ret = kstrtol(&name[i], 10, &num);
 		if (ret)
 			GOTO(out, rc);
 
@@ -2320,6 +2444,36 @@ out:
 	spin_unlock(&lli->lli_sa_lock);
 
 	return rc;
+}
+
+/* split @dname into the FNAME pattern prefix and number */
+static int sa_fname_parse(struct ll_statahead_info *sai,
+			  const struct qstr *dname)
+{
+	const unsigned char *name = dname->name;
+	long num;
+	int rc;
+	int i;
+
+	if (dname->len >= sizeof(sai->sai_fname))
+		return -ERANGE;
+
+	i = dname->len;
+	while (--i >= 0 && isdigit(name[i]))
+		; /* do nothing */
+	i++;
+	rc = kstrtol(&name[i], 10, &num);
+	if (rc)
+		return rc;
+
+	memcpy(sai->sai_fname, dname->name, i);
+	sai->sai_fname[i] = '\0';
+	sai->sai_fname_index = num;
+	/* The front part of the file name is zeroed padding. */
+	if (name[i] == '0')
+		sai->sai_fname_zeroed_len = dname->len - i;
+
+	return 0;
 }
 
 /* detect the statahead pattern. */
@@ -2423,28 +2577,19 @@ static int start_statahead_thread(struct inode *dir, struct dentry *dentry,
 	sai->sai_pid = current->pid;
 
 	if (lli->lli_sa_pattern & LSA_PATTERN_FNAME) {
-		const struct qstr *dname = &dentry->d_name;
-		const unsigned char *name = dname->name;
-		long num;
-		int i;
-
-		if (dname->len >= sizeof(sai->sai_fname))
-			GOTO(out, rc = -ERANGE);
-
-		i = dname->len;
-		while (--i >= 0 && isdigit(name[i]))
-			; /* do nothing */
-		i++;
-		rc = kstrtol(&name[i], 0, &num);
+		rc = sa_fname_parse(sai, &dentry->d_name);
 		if (rc)
 			GOTO(out, rc);
-
-		memcpy(sai->sai_fname, dname->name, i);
-		sai->sai_fname[i] = '\0';
-		sai->sai_fname_index = num;
-		/* The front part of the file name is zeroed padding. */
-		if (name[i] == '0')
-			sai->sai_fname_zeroed_len = dname->len - i;
+	} else if (lli->lli_sa_pattern & LSA_PATTERN_LIST &&
+		   sbi->ll_enable_statahead_fname &&
+		   sa_fname_parse(sai, &dentry->d_name) == 0) {
+		/*
+		 * The first stat() matching the first dirent may be chance:
+		 * check whether the next stat() calls follow the file name
+		 * order instead.
+		 */
+		sai->sai_fname_check = SA_FNAME_PROBE;
+		sai->sai_fname_probe = LSA_FN_LIST_PROBE;
 	}
 
 	/* The workload like directory listing or mdtest unique dir stat() */

@@ -1966,6 +1966,19 @@ void ll_ra_stats_inc(struct inode *inode, enum ra_stat which);
 
 #define LSA_FN_PREDICT_HIT_DEF	2
 #define LSA_FN_MATCH_HIT_DEF	4
+/* stats after the first that decide between LIST and FNAME order */
+#define LSA_FN_LIST_PROBE	2
+
+/* LIST statahead check of whether the scanner uses file name order */
+enum sa_fname_check {
+	SA_FNAME_NONE = 0,
+	/* check the scanner's next stat() calls */
+	SA_FNAME_PROBE,
+	/* switch requested, the scanner updates sai_fname_index */
+	SA_FNAME_SWITCH,
+	/* the statahead thread walks the file names */
+	SA_FNAME_WALK,
+};
 
 /* statahead controller, per process struct, for dir only */
 struct ll_statahead_info {
@@ -2013,6 +2026,10 @@ struct ll_statahead_info {
 	struct lu_batch		*sai_bh;
 	__u32			sai_max_batch_count;
 	__u64			sai_index_end;
+	/* LIST pattern: whether the scanner follows the file name order */
+	enum sa_fname_check	sai_fname_check;
+	__u8			sai_fname_probe;
+	__u8			sai_fname_probe_miss;
 
 	union {
 		/* for ADVISE statahead pattern */
