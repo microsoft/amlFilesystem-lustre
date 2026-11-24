@@ -793,6 +793,7 @@ kiblnd_create_conn(struct kib_peer_ni *peer_ni, struct rdma_cm_id *cmid,
 	INIT_LIST_HEAD(&conn->ibc_list);
 	INIT_LIST_HEAD(&conn->ibc_connd_list);
 	INIT_LIST_HEAD(&conn->ibc_hdev_list);
+	INIT_LIST_HEAD(&conn->ibc_disconnect_list);
 	INIT_LIST_HEAD(&conn->ibc_early_rxs);
 	INIT_LIST_HEAD(&conn->ibc_tx_noops);
 	INIT_LIST_HEAD(&conn->ibc_tx_queue);
@@ -3903,6 +3904,7 @@ kiblnd_base_shutdown(void)
 			LASSERT(0);
 		LASSERT(list_empty(&kiblnd_data.kib_connd_zombies));
 		LASSERT(list_empty(&kiblnd_data.kib_connd_conns));
+		LASSERT(list_empty(&kiblnd_data.kib_connd_disconnecting));
 		LASSERT(list_empty(&kiblnd_data.kib_reconn_list));
 		LASSERT(list_empty(&kiblnd_data.kib_reconn_wait));
 
@@ -4049,6 +4051,7 @@ kiblnd_base_startup(void)
 	init_rwsem(&kiblnd_data.kib_connect_sem);
 	INIT_LIST_HEAD(&kiblnd_data.kib_connd_conns);
 	INIT_LIST_HEAD(&kiblnd_data.kib_connd_zombies);
+	INIT_LIST_HEAD(&kiblnd_data.kib_connd_disconnecting);
 	INIT_LIST_HEAD(&kiblnd_data.kib_reconn_list);
 	INIT_LIST_HEAD(&kiblnd_data.kib_reconn_wait);
 

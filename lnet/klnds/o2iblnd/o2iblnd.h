@@ -502,6 +502,10 @@ struct kib_data {
 	struct list_head	kib_connd_conns;
 	/* connections with zero refcount */
 	struct list_head	kib_connd_zombies;
+	/* disconnected connections waiting for RDMA_CM_EVENT_DISCONNECTED,
+	 * protected by kib_global_lock
+	 */
+	struct list_head	kib_connd_disconnecting;
 	/* connections to reconnect */
 	struct list_head	kib_reconn_list;
 	/* peers wait for reconnection */
@@ -694,6 +698,10 @@ struct kib_conn {
 	/** link chain for kiblnd_check_conns only */
 	struct list_head	ibc_connd_list;
 	struct list_head	ibc_hdev_list;	/* on ibh_conns */
+	/* on kib_connd_disconnecting, protected by kib_global_lock */
+	struct list_head	ibc_disconnect_list;
+	/* when the wait for RDMA_CM_EVENT_DISCONNECTED started */
+	ktime_t			ibc_disconnect_time;
 	/** rxs completed before ESTABLISHED */
 	struct list_head	ibc_early_rxs;
 	/** IBLND_MSG_NOOPs for IBLND_MSG_VERSION_1 */

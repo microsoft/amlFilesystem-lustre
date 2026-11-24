@@ -1,0 +1,69 @@
+# ---
+# summary: Release a conn when the DISCONNECTED event is lost
+# jira: LU-21307
+# description: >
+#   On RoCEv2, rdma_disconnect() cannot send the DREQ after the GID of
+#   the conn is deleted.  Then RDMA_CM_EVENT_DISCONNECTED does not come.
+#   The test drops the event with a fail_loc, because the natural
+#   trigger needs RoCE.  connd must release the conn after the ko2iblnd
+#   timeout, so that "lnetctl lnet unconfigure" completes.
+# keywords: [o2iblnd, lnet]
+# duration: 20
+# start: stopped
+# modifies: [lnet, fail_loc]
+# observes: [debug_log]
+# ...
+
+cleanup_test_321() {
+	# errexit is on again in the EXIT trap
+	set +e
+	$LCTL set_param fail_loc=0
+	echo $1 > /sys/module/ko2iblnd/parameters/timeout
+	cleanup_health_test
+}
+
+test_321() {
+	[[ ${NETTYPE} == o2ib* ]] || skip "Need o2ib NETTYPE"
+
+	setup_health_test false || return $?
+
+	[[ ${LNIDS[0]} == *@o2ib* && ${RNIDS[0]} == *@o2ib* ]] || {
+		cleanup_health_test
+		skip "Need o2ib NIDs"
+	}
+
+	local tparam=/sys/module/ko2iblnd/parameters/timeout
+	local old_timeout=$(cat $tparam)
+	local timeout=10
+
+	stack_trap "cleanup_test_321 $old_timeout"
+	echo $timeout > $tparam || error "Failed to set ko2iblnd timeout"
+
+	do_lnetctl ping ${RNIDS[0]} || error "Failed to ping ${RNIDS[0]}"
+
+	# Lose the DISCONNECTED event of each established conn.  The RDMA
+	# core loses it in the same way when it cannot send the DREQ.
+	$LCTL set_param fail_loc=O2IBLND_DROP_DISCONNECTED ||
+		error "Failed to set fail_loc O2IBLND_DROP_DISCONNECTED"
+
+	$LCTL clear
+	$LNETCTL lnet unconfigure &
+	local pid=$!
+	local deadline=$((SECONDS + timeout + 30))
+
+	while kill -0 $pid 2>/dev/null; do
+		((SECONDS < deadline)) ||
+			error "lnet unconfigure still running after" \
+			      "$((timeout + 30))s"
+		sleep 1
+	done
+	wait $pid
+	local rc=$?
+
+	$LCTL set_param fail_loc=0
+
+	((rc == 0)) || error "lnet unconfigure failed rc = $rc"
+
+	$LCTL dk | grep "no DISCONNECTED event" ||
+		error "connd did not release a conn"
+}

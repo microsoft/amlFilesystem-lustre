@@ -2696,12 +2696,26 @@ kiblnd_peer_connect_failed(struct kib_peer_ni *peer_ni, int active,
 
 /* Drop the ref that @cmid holds on @conn. Only the caller that clears the
  * context drops the ref, so a later CM event cannot drop it again.
+ * The caller holds kib_global_lock exclusively.
  */
+static void
+kiblnd_cm_conn_put_locked(struct rdma_cm_id *cmid, struct kib_conn *conn)
+{
+	if (cmpxchg(&cmid->context, conn, NULL) != conn)
+		return;
+
+	list_del_init(&conn->ibc_disconnect_list);
+	kiblnd_conn_decref(conn);
+}
+
 static void
 kiblnd_cm_conn_put(struct rdma_cm_id *cmid, struct kib_conn *conn)
 {
-	if (cmpxchg(&cmid->context, conn, NULL) == conn)
-		kiblnd_conn_decref(conn);
+	unsigned long flags;
+
+	write_lock_irqsave(&kiblnd_data.kib_global_lock, flags);
+	kiblnd_cm_conn_put_locked(cmid, conn);
+	write_unlock_irqrestore(&kiblnd_data.kib_global_lock, flags);
 }
 
 static void
@@ -2869,7 +2883,7 @@ kiblnd_close_hdev_conns_locked(struct kib_hca_dev *hdev)
 			break;
 		default:
 			kiblnd_close_conn_locked(conn, -ENODEV);
-			kiblnd_cm_conn_put(conn->ibc_cmid, conn);
+			kiblnd_cm_conn_put_locked(conn->ibc_cmid, conn);
 			break;
 		}
 	}
@@ -4263,6 +4277,10 @@ kiblnd_cm_callback(struct rdma_cm_id *cmid, struct rdma_cm_event *event)
 		if (conn == NULL)	/* conn in teardown */
 			return 0;
 
+		if (conn->ibc_state >= IBLND_CONN_ESTABLISHED &&
+		    CFS_FAIL_CHECK(CFS_FAIL_NAMED(O2IBLND_DROP_DISCONNECTED)))
+			return 0;
+
 		if (conn->ibc_state < IBLND_CONN_ESTABLISHED) {
 			CERROR("%s DISCONNECTED cm_id %p conn %p\n",
 				libcfs_nidstr(&conn->ibc_peer->ibp_nid), cmid,
@@ -4460,15 +4478,68 @@ kiblnd_check_conns(int idx)
 	}
 }
 
+/* Release the CM reference of each conn that has waited longer than
+ * kiblnd_timeout() for RDMA_CM_EVENT_DISCONNECTED.  rdma_destroy_id() in
+ * kiblnd_destroy_conn() tears down the cm_id in any state.  connd claims
+ * the ref with the same cmpxchg() as kiblnd_cm_conn_put_locked(), so only
+ * one of them drops it.
+ */
+static void
+kiblnd_check_disconnects(void)
+{
+	s64 timeout_ms = kiblnd_timeout() * MSEC_PER_SEC;
+	struct kib_conn *conn;
+	struct kib_conn *tmp;
+	unsigned long flags;
+	LIST_HEAD(expired);
+
+	write_lock_irqsave(&kiblnd_data.kib_global_lock, flags);
+	list_for_each_entry_safe(conn, tmp,
+				 &kiblnd_data.kib_connd_disconnecting,
+				 ibc_disconnect_list) {
+		if (ktime_ms_delta(ktime_get(), conn->ibc_disconnect_time) <=
+		    timeout_ms)
+			break;
+
+		/* the caller that cleared the context unlinks the conn */
+		if (cmpxchg(&conn->ibc_cmid->context, conn, NULL) == conn)
+			list_move_tail(&conn->ibc_disconnect_list, &expired);
+	}
+	write_unlock_irqrestore(&kiblnd_data.kib_global_lock, flags);
+
+	while ((conn = list_first_entry_or_null(&expired, struct kib_conn,
+						ibc_disconnect_list))) {
+		list_del_init(&conn->ibc_disconnect_list);
+		CNETERR("%s: no DISCONNECTED event after %llds, releasing conn %p cm_id %p: rc = %d\n",
+			libcfs_nidstr(&conn->ibc_peer->ibp_nid),
+			ktime_ms_delta(ktime_get(), conn->ibc_disconnect_time) /
+			MSEC_PER_SEC, conn, conn->ibc_cmid, -ETIMEDOUT);
+		kiblnd_conn_decref(conn);
+	}
+}
+
 static void
 kiblnd_disconnect_conn(struct kib_conn *conn)
 {
+	unsigned long flags;
+
 	LASSERT(!in_interrupt());
 	LASSERT(current == kiblnd_data.kib_connd);
 	LASSERT(conn->ibc_state == IBLND_CONN_CLOSING);
 #ifdef O2IBLND_CONN_STATE_DEBUG
 	kiblnd_dump_conn_dbg(conn);
 #endif
+	/* Wait for RDMA_CM_EVENT_DISCONNECTED for at most kiblnd_timeout(),
+	 * see kiblnd_check_disconnects().
+	 */
+	write_lock_irqsave(&kiblnd_data.kib_global_lock, flags);
+	if (READ_ONCE(conn->ibc_cmid->context) == conn) {
+		conn->ibc_disconnect_time = ktime_get();
+		list_add_tail(&conn->ibc_disconnect_list,
+			      &kiblnd_data.kib_connd_disconnecting);
+	}
+	write_unlock_irqrestore(&kiblnd_data.kib_global_lock, flags);
+
 	rdma_disconnect(conn->ibc_cmid);
 	kiblnd_finalise_conn(conn);
 
@@ -4628,6 +4699,8 @@ kiblnd_connd(void *arg)
 				peer_index = (peer_index + 1) %
 					HASH_SIZE(kiblnd_data.kib_peers);
 			}
+
+			kiblnd_check_disconnects();
 
 			deadline += cfs_time_seconds(p);
 			spin_lock_irqsave(lock, flags);
