@@ -270,12 +270,25 @@ struct lnet_genl_ping_list {
 	unsigned int			lgpl_index;
 	unsigned int			lgpl_list_count;
 	unsigned int			lgpl_failed_count;
+	unsigned int			lgpl_failed_index;
 	signed long			lgpl_timeout;
 	struct lnet_nid			lgpl_src_nid;
+	bool				lgpl_key_sent;
+	bool				lgpl_hdr_sent;
+	bool				lgpl_fail_key_sent;
 	bool				lgpl_urgent;
 
 	GENRADIX(struct lnet_fail_ping)	lgpl_failed;
 	GENRADIX(struct lnet_processid)	lgpl_list;
+};
+
+/* One ping reply may be waiting for space in the next dump skb. */
+struct lnet_genl_ping_dump {
+	struct lnet_genl_ping_list	lgpd_targets;
+	struct lnet_genl_ping_list	lgpd_reply;
+	struct lnet_nid			lgpd_primary_nid;
+	bool				lgpd_mr;
+	bool				lgpd_pending;
 };
 
 static int lnet_ping(struct lnet_processid *id, struct lnet_nid *src_nid,
@@ -3241,6 +3254,19 @@ failed:
 	return rc;
 }
 
+/**
+ * lnet_genl_parse_list() - add one key list, and any nested ones, to @msg
+ * @msg: Netlink message being built
+ * @data: NULL terminated list of key lists
+ * @idx: index in @data of the list to add
+ *
+ * The caller cancels the message on error.
+ *
+ * Return:
+ * * %>=0 - success, index in @data of the last list added
+ * * %-EMSGSIZE - @msg has no room for the whole list
+ * * %-EINVAL, %-ERANGE - a key list is malformed
+ */
 static int lnet_genl_parse_list(struct sk_buff *msg,
 				const struct ln_key_list *data[], u16 idx)
 {
@@ -3261,7 +3287,7 @@ static int lnet_genl_parse_list(struct sk_buff *msg,
 
 	node = nla_nest_start(msg, LN_SCALAR_ATTR_LIST);
 	if (!node)
-		return -ENOBUFS;
+		return -EMSGSIZE;
 
 	for (count = 1; count <= list->lkl_maxattr; count++) {
 		struct nlattr *key = nla_nest_start(msg, count);
@@ -3270,19 +3296,20 @@ static int lnet_genl_parse_list(struct sk_buff *msg,
 		if (!key)
 			return -EMSGSIZE;
 
-		if (count == 1)
-			nla_put_u16(msg, LN_SCALAR_ATTR_LIST_SIZE,
-				    list->lkl_maxattr);
+		if ((count == 1 &&
+		     nla_put_u16(msg, LN_SCALAR_ATTR_LIST_SIZE,
+				 list->lkl_maxattr)) ||
+		    nla_put_u16(msg, LN_SCALAR_ATTR_INDEX, count) ||
+		    (props[count].lkp_value &&
+		     nla_put_string(msg, LN_SCALAR_ATTR_VALUE,
+				    props[count].lkp_value)) ||
+		    (props[count].lkp_key_format &&
+		     nla_put_u16(msg, LN_SCALAR_ATTR_KEY_FORMAT,
+				 props[count].lkp_key_format)) ||
+		    nla_put_u16(msg, LN_SCALAR_ATTR_NLA_TYPE,
+				props[count].lkp_data_type))
+			return -EMSGSIZE;
 
-		nla_put_u16(msg, LN_SCALAR_ATTR_INDEX, count);
-		if (props[count].lkp_value)
-			nla_put_string(msg, LN_SCALAR_ATTR_VALUE,
-				       props[count].lkp_value);
-		if (props[count].lkp_key_format)
-			nla_put_u16(msg, LN_SCALAR_ATTR_KEY_FORMAT,
-				    props[count].lkp_key_format);
-		nla_put_u16(msg, LN_SCALAR_ATTR_NLA_TYPE,
-			    props[count].lkp_data_type);
 		if (props[count].lkp_data_type == NLA_NESTED) {
 			int rc;
 
@@ -3300,6 +3327,24 @@ static int lnet_genl_parse_list(struct sk_buff *msg,
 	return idx;
 }
 
+/**
+ * lnet_genl_send_scalar_list() - add a key table message to @msg
+ * @msg: Netlink message being built
+ * @portid: destination port ID
+ * @seq: sequence number of the request
+ * @family: Generic Netlink family
+ * @version: protocol version requested by userspace
+ * @flags: Netlink message flags
+ * @cmd: Generic Netlink command
+ * @data: NULL terminated list of key lists to describe
+ *
+ * On error, @msg is restored to its original length.
+ *
+ * Return:
+ * * %0 - success
+ * * %-EMSGSIZE - @msg has no room for the whole table
+ * * %-EINVAL, %-ERANGE - no key list given, or one is malformed
+ */
 int lnet_genl_send_scalar_list(struct sk_buff *msg, u32 portid, u32 seq,
 			       const struct genl_family *family,
 			       u8 version, int flags, u8 cmd,
@@ -9170,31 +9215,52 @@ report_err:
 	return rc;
 }
 
-static inline struct lnet_genl_ping_list *
+/**
+ * lnet_ping_dump_ctx() - retrieve the persistent ping dump state
+ * @cb: Netlink dump callback
+ *
+ * Return: ping dump context
+ */
+static inline struct lnet_genl_ping_dump *
 lnet_ping_dump_ctx(struct netlink_callback *cb)
 {
-	return (struct lnet_genl_ping_list *)cb->args[0];
+	return (struct lnet_genl_ping_dump *)cb->args[0];
 }
 
+/**
+ * lnet_ping_show_done() - release ping dump state, including a pending reply
+ * @cb: Netlink dump callback
+ *
+ * Return: 0
+ */
 static int lnet_ping_show_done(struct netlink_callback *cb)
 {
-	struct lnet_genl_ping_list *plist = lnet_ping_dump_ctx(cb);
+	struct lnet_genl_ping_dump *dump = lnet_ping_dump_ctx(cb);
 
-	if (plist) {
-		genradix_free(&plist->lgpl_failed);
-		genradix_free(&plist->lgpl_list);
-		LIBCFS_FREE(plist, sizeof(*plist));
+	if (dump) {
+		genradix_free(&dump->lgpd_reply.lgpl_list);
+		genradix_free(&dump->lgpd_targets.lgpl_failed);
+		genradix_free(&dump->lgpd_targets.lgpl_list);
+		LIBCFS_FREE(dump, sizeof(*dump));
 		cb->args[0] = 0;
 	}
 
 	return 0;
 }
 
-/* LNet ping ->start() handler for GET requests */
+/**
+ * lnet_ping_show_start() - ->start() handler for ping requests
+ * @cb: Netlink dump callback
+ *
+ * Allocate dump state and parse the requested targets and options.
+ *
+ * Return: 0 on success or a negative errno on failure
+ */
 static int lnet_ping_show_start(struct netlink_callback *cb)
 {
 	struct genlmsghdr *gnlh = nlmsg_data(cb->nlh);
 	struct netlink_ext_ack *extack = cb->extack;
+	struct lnet_genl_ping_dump *dump;
 	struct lnet_genl_ping_list *plist;
 	int msg_len = genlmsg_len(gnlh);
 	struct nlattr *params, *top;
@@ -9210,18 +9276,21 @@ static int lnet_ping_show_start(struct netlink_callback *cb)
 		return -ENOENT;
 	}
 
-	LIBCFS_ALLOC(plist, sizeof(*plist));
-	if (!plist) {
+	LIBCFS_ALLOC(dump, sizeof(*dump));
+	if (!dump) {
 		NL_SET_ERR_MSG(extack, "failed to setup ping list");
 		return -ENOMEM;
 	}
+	plist = &dump->lgpd_targets;
+	genradix_init(&dump->lgpd_reply.lgpl_list);
 	genradix_init(&plist->lgpl_list);
+	genradix_init(&plist->lgpl_failed);
 	plist->lgpl_timeout = cfs_time_seconds(DEFAULT_PEER_TIMEOUT);
 	plist->lgpl_src_nid = LNET_ANY_NID;
 	plist->lgpl_urgent = false;
 	plist->lgpl_index = 0;
 	plist->lgpl_list_count = 0;
-	cb->args[0] = (long)plist;
+	cb->args[0] = (long)dump;
 
 	params = genlmsg_data(gnlh);
 	nla_for_each_attr(top, params, msg_len, rem) {
@@ -9391,18 +9460,35 @@ static const struct ln_key_list ping_peer_ni_list = {
 	},
 };
 
+/**
+ * lnet_ping_show_dump() - ->dumpit() handler for ping requests
+ * @msg: Netlink message to fill
+ * @cb: dump state; cb->args[0] holds the context built by ->start()
+ *
+ * Pings the targets in order and adds one entry per reply, then the
+ * failed pings.  When an entry does not fit in @msg, keep the received
+ * reply and retry serialization in the next round without pinging again.
+ *
+ * Return:
+ * * %>0 - length of @msg, call again for more
+ * * %0 - dump complete
+ * * %-EMSGSIZE - a single entry does not fit in an empty @msg
+ * * other negative errno on failure
+ */
 static int lnet_ping_show_dump(struct sk_buff *msg,
 			       struct netlink_callback *cb)
 {
-	struct lnet_genl_ping_list *plist = lnet_ping_dump_ctx(cb);
+	struct lnet_genl_ping_dump *dump = lnet_ping_dump_ctx(cb);
+	struct lnet_genl_ping_list *plist = &dump->lgpd_targets;
+	struct lnet_genl_ping_list *peers = &dump->lgpd_reply;
 	struct genlmsghdr *gnlh = nlmsg_data(cb->nlh);
 	struct netlink_ext_ack *extack = cb->extack;
 	int portid = NETLINK_CB(cb->skb).portid;
 	int seq = cb->nlh->nlmsg_seq;
 	int idx = plist->lgpl_index;
-	int rc = 0, i = 0;
+	int rc = 0, i;
 
-	if (!plist->lgpl_index) {
+	if (!plist->lgpl_key_sent) {
 		const struct ln_key_list *all[] = {
 			&ping_props_list, &ping_peer_ni_list, NULL
 		};
@@ -9415,98 +9501,121 @@ static int lnet_ping_show_dump(struct sk_buff *msg,
 			NL_SET_ERR_MSG(extack, "failed to send key table");
 			GOTO(send_error, rc);
 		}
-
-		genradix_init(&plist->lgpl_failed);
+		plist->lgpl_key_sent = true;
 	}
 
 	while (idx < plist->lgpl_list_count) {
-		struct lnet_nid primary_nid = LNET_ANY_NID;
-		struct lnet_genl_ping_list peers;
 		struct lnet_processid *id;
 		struct nlattr *nid_list;
 		struct lnet_peer *lp;
-		bool mr_flag = false;
 		unsigned int count;
 		void *hdr = NULL;
 
 		id = genradix_ptr(&plist->lgpl_list, idx++);
+		if (dump->lgpd_pending)
+			goto send_reply;
 
 		if (CFS_FAIL_CHECK(CFS_FAIL_TEST_PING_MD))
 			lnet_discover_nid_metadata(id, LNET_TRANSACTION_TIMEOUT_DEFAULT,
 						   NULL);
 
 		rc = lnet_ping(id, &plist->lgpl_src_nid, plist->lgpl_timeout,
-			       &peers, lnet_interfaces_max, plist->lgpl_urgent);
+			       peers, lnet_interfaces_max, plist->lgpl_urgent);
 		if (rc < 0) {
 			struct lnet_fail_ping *fail;
 
+			genradix_free(&peers->lgpl_list);
 			fail = genradix_ptr_alloc(&plist->lgpl_failed,
-						  plist->lgpl_failed_count++,
+						  plist->lgpl_failed_count,
 						  GFP_KERNEL);
 			if (!fail) {
 				NL_SET_ERR_MSG(extack,
 					       "failed to allocate failed NID");
-				GOTO(send_error, rc);
+				GOTO(send_error, rc = -ENOMEM);
 			}
+			plist->lgpl_failed_count++;
 			memset(fail->lfp_msg, '\0', sizeof(fail->lfp_msg));
 			snprintf(fail->lfp_msg, sizeof(fail->lfp_msg),
 				 "failed to ping %s",
 				 libcfs_nidstr(&id->nid));
 			fail->lfp_id = *id;
 			fail->lfp_errno = rc;
-			goto cant_reach;
+			continue;
 		}
+		peers->lgpl_list_count = rc;
 
+		dump->lgpd_primary_nid = LNET_ANY_NID;
+		dump->lgpd_mr = false;
 		mutex_lock(&the_lnet.ln_api_mutex);
 		lp = lnet_find_peer(&id->nid);
 		if (lp) {
-			primary_nid = lp->lp_primary_nid;
-			mr_flag = lnet_peer_is_multi_rail(lp);
+			dump->lgpd_primary_nid = lp->lp_primary_nid;
+			dump->lgpd_mr = lnet_peer_is_multi_rail(lp);
 			lnet_peer_decref_locked(lp);
 		}
 		mutex_unlock(&the_lnet.ln_api_mutex);
-
+		dump->lgpd_pending = true;
+send_reply:
 		hdr = genlmsg_put(msg, portid, seq, &lnet_family,
 				  NLM_F_MULTI, LNET_CMD_PING);
-		if (!hdr) {
-			NL_SET_ERR_MSG(extack, "failed to send values");
-			genlmsg_cancel(msg, hdr);
-			GOTO(send_error, rc = -EMSGSIZE);
-		}
+		if (!hdr)
+			goto msg_full;
 
-		if (i++ == 0)
-			nla_put_string(msg, LNET_PING_ATTR_HDR, "");
+		if (!plist->lgpl_hdr_sent &&
+		    nla_put_string(msg, LNET_PING_ATTR_HDR, ""))
+			goto msg_full;
 
-		nla_put_string(msg, LNET_PING_ATTR_PRIMARY_NID,
-			       libcfs_nidstr(&primary_nid));
-		if (mr_flag)
-			nla_put_flag(msg, LNET_PING_ATTR_MULTIRAIL);
+		if (nla_put_string(msg, LNET_PING_ATTR_PRIMARY_NID,
+				   libcfs_nidstr(&dump->lgpd_primary_nid)) ||
+		    (dump->lgpd_mr &&
+		     nla_put_flag(msg, LNET_PING_ATTR_MULTIRAIL)))
+			goto msg_full;
 
 		nid_list = nla_nest_start(msg, LNET_PING_ATTR_PEER_NI_LIST);
-		for (count = 0; count < rc; count++) {
+		if (!nid_list)
+			goto msg_full;
+		for (count = 0; count < peers->lgpl_list_count; count++) {
 			struct lnet_processid *result;
 			struct nlattr *nid_attr;
 			char *idstr;
 
-			result = genradix_ptr(&peers.lgpl_list, count);
+			result = genradix_ptr(&peers->lgpl_list, count);
 			if (nid_is_lo0(&result->nid))
 				continue;
 
 			nid_attr = nla_nest_start(msg, count + 1);
+			if (!nid_attr)
+				goto msg_full;
 			if (id->pid == LNET_PID_LUSTRE)
 				idstr = libcfs_nidstr(&result->nid);
 			else
 				idstr = libcfs_idstr(result);
-			nla_put_string(msg, LNET_PING_PEER_NI_ATTR_NID, idstr);
+			if (nla_put_string(msg, LNET_PING_PEER_NI_ATTR_NID,
+					   idstr))
+				goto msg_full;
 			nla_nest_end(msg, nid_attr);
 		}
 		nla_nest_end(msg, nid_list);
 		genlmsg_end(msg, hdr);
-cant_reach:
-		genradix_free(&peers.lgpl_list);
+		plist->lgpl_hdr_sent = true;
+		genradix_free(&peers->lgpl_list);
+		dump->lgpd_pending = false;
+		continue;
+msg_full:
+		/* Keep the reply until it can be sent in a fresh skb. */
+		genlmsg_cancel(msg, hdr);
+		plist->lgpl_index = idx - 1;
+		rc = msg->len;
+		if (!rc) {
+			NL_SET_ERR_MSG(extack,
+				       "message too small for a single ping entry");
+			rc = -EMSGSIZE;
+		}
+		GOTO(send_error, rc);
 	}
+	plist->lgpl_index = idx;
 
-	if (plist->lgpl_failed_count) {
+	if (plist->lgpl_failed_count && !plist->lgpl_fail_key_sent) {
 		int flags = NLM_F_CREATE | NLM_F_REPLACE | NLM_F_MULTI;
 		const struct ln_key_list *fail[] = {
 			&ping_err_props_list, NULL
@@ -9515,42 +9624,47 @@ cant_reach:
 		rc = lnet_genl_send_scalar_list(msg, portid, seq, &lnet_family,
 						gnlh->version, flags,
 						LNET_CMD_PING, fail);
+		if (rc == -EMSGSIZE && msg->len)
+			GOTO(send_error, rc = msg->len);
 		if (rc < 0) {
 			NL_SET_ERR_MSG(extack,
 				       "failed to send new key table");
 			GOTO(send_error, rc);
 		}
-
-		for (i = 0; i < plist->lgpl_failed_count; i++) {
-			struct lnet_fail_ping *fail;
-			void *hdr;
-
-			fail = genradix_ptr(&plist->lgpl_failed, i);
-
-			hdr = genlmsg_put(msg, portid, seq, &lnet_family,
-					  NLM_F_MULTI, LNET_CMD_PING);
-			if (!hdr) {
-				NL_SET_ERR_MSG(extack,
-					       "failed to send failed values");
-				genlmsg_cancel(msg, hdr);
-				GOTO(send_error, rc = -EMSGSIZE);
-			}
-
-			if (i == 0)
-				nla_put_string(msg, LNET_ERR_ATTR_HDR, "");
-
-			nla_put_string(msg, LNET_ERR_ATTR_TYPE, "\n");
-			nla_put_s16(msg, LNET_ERR_ATTR_ERRNO,
-				    fail->lfp_errno);
-			nla_put_string(msg, LNET_ERR_ATTR_DESCR,
-				       fail->lfp_msg);
-			genlmsg_end(msg, hdr);
-		}
+		plist->lgpl_fail_key_sent = true;
 	}
-	genradix_free(&plist->lgpl_list);
-	rc = 0; /* don't treat it as an error */
 
-	plist->lgpl_index = idx;
+	for (i = plist->lgpl_failed_index; i < plist->lgpl_failed_count; i++) {
+		struct lnet_fail_ping *fail;
+		void *hdr;
+
+		fail = genradix_ptr(&plist->lgpl_failed, i);
+
+		hdr = genlmsg_put(msg, portid, seq, &lnet_family,
+				  NLM_F_MULTI, LNET_CMD_PING);
+		if (!hdr)
+			goto fail_full;
+
+		if ((i == 0 && nla_put_string(msg, LNET_ERR_ATTR_HDR, "")) ||
+		    nla_put_string(msg, LNET_ERR_ATTR_TYPE, "\n") ||
+		    nla_put_s16(msg, LNET_ERR_ATTR_ERRNO, fail->lfp_errno) ||
+		    nla_put_string(msg, LNET_ERR_ATTR_DESCR, fail->lfp_msg))
+			goto fail_full;
+		genlmsg_end(msg, hdr);
+		continue;
+fail_full:
+		genlmsg_cancel(msg, hdr);
+		plist->lgpl_failed_index = i;
+		rc = msg->len;
+		if (!rc) {
+			NL_SET_ERR_MSG(extack,
+				       "message too small for a single failed ping entry");
+			rc = -EMSGSIZE;
+		}
+		GOTO(send_error, rc);
+	}
+	plist->lgpl_failed_index = i;
+	rc = 0; /* don't treat it as an error */
 send_error:
 	return rc;
 }

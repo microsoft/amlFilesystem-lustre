@@ -6267,6 +6267,57 @@ test_245() {
 }
 run_test 245 "Check read-only params do not appear in export --backup"
 
+test_247() {
+	local num_nis=16
+	local n nid bad_nid bad out got i rc
+	local -a targets=()
+
+	[[ $NETTYPE == tcp* ]] || skip "Need tcp NETTYPE"
+
+	reinit_dlc || return $?
+	for ((i = 1; i <= num_nis; i++)); do
+		add_net "tcp$i" "${INTERFACES[0]}" || return $?
+	done
+	nid=$($LCTL list_nids | grep -m1 '@tcp1$') ||
+		error "Failed to find local tcp1 NID"
+	bad_nid="${nid%@*}@tcp99"
+
+	# Keep the request within 4KiB even for large NIDs. Each reply
+	# carries all 16 NIs, so the replies exceed a 32KiB dump skb
+	# even though the request fits in one message.
+	# Allow 8 bytes per target for the attribute header, NUL and pad.
+	n=$((3072 / (${#nid} + 8)))
+	for ((i = 0; i < n; i++)); do
+		targets+=("$nid")
+	done
+
+	# Check both all-successful and mixed successful/failed dumps.
+	for bad in "" "$bad_nid"; do
+		rc=0
+		if [[ -z $bad ]]; then
+			out=$($LNETCTL ping "${targets[@]}") || rc=$?
+			((rc == 0)) ||
+				error "ping of $n targets failed: rc = $rc"
+		else
+			# No local NI or route exists on tcp99.
+			out=$($LNETCTL ping --timeout 5 "$bad" \
+					"${targets[@]}") || rc=$?
+			((rc != 0)) ||
+				error "ping of $bad unexpectedly succeeded"
+			grep -Fq -- "failed to ping $bad" <<< "$out" ||
+				error "Missing failed ping for $bad"
+			got=$(grep -c '^[[:space:]]*errno:' <<< "$out") || got=0
+			((got == 1)) || error "expected 1 failed ping, got $got"
+		fi
+		got=$(grep -c -- '- primary nid:' <<< "$out") || got=0
+		((got == n)) || error "expected $n ping entries, got $got"
+		got=$(grep -c -- '- nid:' <<< "$out") || got=0
+		((got == n * num_nis)) ||
+			error "expected $((n * num_nis)) peer NIDs, got $got"
+	done
+}
+run_test 247 "ping dump returns all successful and failed entries"
+
 ### Test that linux route is added for each ni
 test_250() {
 	local skip_param
