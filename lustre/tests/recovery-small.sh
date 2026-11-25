@@ -793,11 +793,12 @@ test_19c() {
 	mount_client $DIR2
 	$LCTL set_param ldlm.namespaces.*.early_lock_cancel=0
 
-	mkdir -p $DIR1/$tfile
+	mkdir_on_mdt0 $DIR1/$tfile || error "mkdir $DIR1/$tfile failed"
+	stack_trap "rm -rf $DIR1/$tfile"
 	stat $DIR1/$tfile
 
-#define OBD_FAIL_PTLRPC_CANCEL_RESEND 0x516
-	do_facet mds $LCTL set_param fail_loc=0x80000516
+#define OBD_FAIL_PTLRPC_CANCEL_RESEND 0x517
+	do_facet mds1 $LCTL set_param fail_loc=0x80000517
 
 	touch $DIR2/$tfile/file1 &
 	PID1=$!
@@ -807,6 +808,9 @@ test_19c() {
 	wait $PID1
 	$LCTL set_param ldlm.namespaces.*.early_lock_cancel=1
 	umount_client $DIR2
+
+	local fl=$(do_facet mds1 $LCTL get_param -n fail_loc)
+	(( fl & 0x40000000 )) || error "CANCEL was not dropped, fail_loc=$fl"
 
 	# let the client reconnect
 	sleep 5
