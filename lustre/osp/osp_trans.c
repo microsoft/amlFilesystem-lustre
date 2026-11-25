@@ -37,7 +37,7 @@
  * 1. Local transaction, all of updates of the transaction are in the local MDT.
  * 2. Remote transaction, all of updates of the transaction are in one remote
  * MDT, which only happens in LFSCK now.
- * 3. Distribute transaction, updates for the transaction are in mulitple MDTs.
+ * 3. Distribute transaction, updates for the transaction are in multiple MDTs.
  *
  * Author: Di Wang <di.wang@intel.com>
  * Author: Fan, Yong <fan.yong@intel.com>
@@ -574,7 +574,7 @@ static void osp_trans_stop_cb(const struct lu_env *env,
  * @interpreter: pointer to the interpreter function
  *
  * Return:
- * * %pointer to the asychronous request
+ * * %pointer to the asynchronous request
  * * %NULL if the allocation failed
  */
 static struct osp_update_callback *
@@ -717,7 +717,7 @@ static int osp_update_interpret(const struct lu_env *env,
 		wake_up(oaua->oaua_waitq);
 
 	if (oth != NULL) {
-		/* oth and osp_update_requests will be destoryed in
+		/* oth and osp_update_requests will be destroyed in
 		 * osp_thandle_put */
 		osp_trans_stop_cb(env, oth, rc);
 		osp_thandle_put(env, oth);
@@ -976,7 +976,7 @@ void osp_thandle_destroy(const struct lu_env *env,
  *    then the call will be directed to the osp_trans_create() that
  *    creates the transaction handler and returns it to the caller.
  *
- * 2) If the transcation contains both local and remote updates,
+ * 2) If the transaction contains both local and remote updates,
  *    such as cross MDTs create under DNE mode, then the upper layer
  *    caller will not trigger osp_trans_create(). Instead, it will
  *    call dt_trans_create() on other dt_device, such as LOD that
@@ -1222,7 +1222,7 @@ static int osp_send_update_req(const struct lu_env *env,
 		 * to be recoveryed, it might cause deadlock */
 		osp_set_req_replay(osp, req);
 
-		/* Because this req will be synchronus, i.e. it will be called
+		/* Because this req will be synchronous, i.e. it will be called
 		 * in the same thread, so it will be safe to use current
 		 * env */
 		args->oaua_update_env = env;

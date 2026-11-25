@@ -634,7 +634,7 @@ int lod_sub_declare_attr_set(const struct lu_env *env, struct dt_object *dt,
  * lod_sub_attr_set() - attributes set
  * @env: execution environment
  * @dt: object on which to set attr
- * @attr: attrbutes to be set
+ * @attr: attributes to be set
  * @th: transaction handle
  *
  * Get transaction of next layer, record updates if it belongs to cross-MDT
@@ -746,7 +746,7 @@ int lod_sub_xattr_del(const struct lu_env *env, struct dt_object *dt,
  * @env: execution environment
  * @dt: object to be written
  * @buf: buffer to write which includes an embedded size field
- * @pos: offet in the object to start writing at
+ * @pos: offset in the object to start writing at
  * @th: transaction handle
  *
  * Get transaction of next layer and declare buffer write.
@@ -783,7 +783,7 @@ int lod_sub_declare_write(const struct lu_env *env, struct dt_object *dt,
  * @env: execution environment
  * @dt: object to be written
  * @buf: buffer to write which includes an embedded size field
- * @pos: offet in the object to start writing at
+ * @pos: offset in the object to start writing at
  * @th: transaction handle
  *
  * Get transaction of next layer, records buffer write if it belongs to
@@ -822,7 +822,7 @@ ssize_t lod_sub_write(const struct lu_env *env, struct dt_object *dt,
  * @env: execution environment
  * @dt: object to be written
  * @start: start offset of punch
- * @end: end offet of punch
+ * @end: end offset of punch
  * @th: transaction handle
  *
  * Get transaction of next layer and declare punch.

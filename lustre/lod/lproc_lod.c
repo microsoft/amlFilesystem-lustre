@@ -894,7 +894,7 @@ static ssize_t __qos_maxage_store(struct kobject *kobj, struct attribute *attr,
 	ltd->ltd_lov_desc.ld_qos_maxage = val;
 
 	/*
-	 * propogate the value down to OSPs
+	 * propagate the value down to OSPs
 	 */
 	lustre_cfg_bufs_reset(&bufs, NULL);
 	/* OST OSPs take "osc." parameters, see osp_process_config() */
@@ -1873,7 +1873,7 @@ out:
 }
 
 /**
- * lod_procfs_fini() - Cleanup procfs entries registred for LOD.
+ * lod_procfs_fini() - Cleanup procfs entries registered for LOD.
  * @lod: LOD device
  */
 void lod_procfs_fini(struct lod_device *lod)

@@ -513,7 +513,7 @@ static int lod_sub_cancel_llog(const struct lu_env *env,
  * @arg: pointer to the recovery data
  *
  * Start recovery thread and prepare the sub llog, then it will retrieve
- * the update records from the correpondent MDT and do recovery.
+ * the update records from the correspondent MDT and do recovery.
  *
  * Return:
  * * %0 if recovery succeeds
@@ -709,7 +709,7 @@ void lod_sub_fini_llog(const struct lu_env *env,
 /**
  * lodname2mdt_index() - Extract MDT target index from a device name.
  * @lodname: device name
- * @mdt_index: extracted index (out prameter)
+ * @mdt_index: extracted index (out parameter)
  *
  * A helper function to extract index from the given device name
  * like "fsname-MDTxxxx-mdtlov"
@@ -2439,7 +2439,7 @@ static int lod_lsfs_init(const struct lu_env *env, struct lod_device *d)
 		return rc;
 	}
 
-	/* udpate local OSD cached statfs data */
+	/* update local OSD cached statfs data */
 	spin_lock_init(&d->lod_lsfs_lock);
 	d->lod_lsfs_age = ktime_get_seconds();
 	d->lod_lsfs_total_mb = (sfs.os_blocks * sfs.os_bsize) >> 20;
@@ -2729,7 +2729,7 @@ static void lod_key_fini(const struct lu_context *ctx,
 
 	/*
 	 * allocated in lod_get_lov_ea
-	 * XXX: this is overload, a tread may have such store but used only
+	 * XXX: this is overload, a thread may have such store but used only
 	 * once. Probably better would be pool of such stores per LOD.
 	 */
 	lu_buf_free(&info->lti_ea_buf);

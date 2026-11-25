@@ -796,11 +796,11 @@ static const struct dt_index_operations lod_striped_index_ops = {
  * To simplify striped directory and the consistency verification,
  * we only store the LMV EA header on disk, for both master object
  * and slave objects. When someone wants to know the whole LMV EA,
- * such as client readdir(), we can build the entrie LMV EA on the
+ * such as client readdir(), we can build the entire LMV EA on the
  * MDT side (in RAM) via iterating the sub-directory entries that
  * are contained in the master object of the stripe directory.
  *
- * For the master object of the striped directroy, the valid name
+ * For the master object of the striped directory, the valid name
  * for each shard is composed of the ${shard_FID}:${shard_idx}.
  *
  * There may be holes in the LMV EA if some shards' name entries
@@ -1781,7 +1781,7 @@ static int lod_prep_lmv_md(const struct lu_env *env, struct dt_object *dt,
 }
 
 /**
- * lod_parse_dir_striping() - Create in-core represenation for a striped
+ * lod_parse_dir_striping() - Create in-core representation for a striped
  * directory.
  * @env: execution environment
  * @lo: lod object
@@ -2089,7 +2089,7 @@ static int lod_mdt_alloc_specific(const struct lu_env *env,
 					(lod->lod_remote_mdt_count + 1);
 
 	for (; stripe_idx < stripe_count; stripe_idx++) {
-		/* Try to find next avaible target */
+		/* Try to find next available target */
 		idx = mdt_indices[stripe_idx];
 		for (j = 0; j < lod->lod_remote_mdt_count;
 		     j++, idx = (idx + 1) % (lod->lod_remote_mdt_count + 1)) {
@@ -2180,7 +2180,7 @@ static int lod_mdt_alloc_specific(const struct lu_env *env,
 			mdt_indices[stripe_idx + 1] = (idx + 1) %
 					   (lod->lod_remote_mdt_count + 1);
 		}
-		/* tgt_dt and fid must be ready after search avaible OSP
+		/* tgt_dt and fid must be ready after search available OSP
 		 * in the above loop */
 		LASSERT(tgt_dt != NULL);
 		LASSERT(fid_is_sane(&fid));
@@ -4401,7 +4401,7 @@ static int lod_declare_layout_purge(const struct lu_env *env,
 		RETURN(rc);
 	}
 
-	/* delcare sub objects deletion in the mirror stored in @buf */
+	/* declare sub objects deletion in the mirror stored in @buf */
 	rc = lod_layout_declare_or_purge_mirror(env, dt, buf, th, true);
 	RETURN(rc);
 }
@@ -4768,7 +4768,7 @@ static void embed_pool_to_comp_v1(const struct lov_comp_md_v1 *src,
  * striping (LOVEA_DELETE_VALUES() macro). In the latter case remove existing
  * EA. This striping will be used when regular file is being created in this
  * directory.
- * If current default striping includes a pool but specifed striping
+ * If current default striping includes a pool but specified striping
  * does not - retain the pool if it exists.
  *
  * Return:
@@ -7073,7 +7073,7 @@ again:
 			if (pflr_id(mirror_id, id) == lod_comp->llc_id)
 				break;
 		}
-		/* Found the ununsed ID */
+		/* Found the unused ID */
 		if (i == lo->ldo_comp_cnt)
 			RETURN(pflr_id(mirror_id, id));
 	}
@@ -7283,7 +7283,7 @@ static inline bool lod_obj_is_dom(struct dt_object *dt)
 /*
  * Implementation of dt_object_operations::do_create.
  *
- * If any of preceeding methods (like ->do_declare_create(),
+ * If any of preceding methods (like ->do_declare_create(),
  * ->do_ah_init(), etc) chose to create a striped object,
  * then this method will create the master and the stripes.
  *
@@ -8066,7 +8066,7 @@ struct sel_data {
  *
  * This function does one of a few things to the layout:
  * 1. Extends the component before the current extension space component to
- * allow it to accomodate the requested operation (if space/policy permit that
+ * allow it to accommodate the requested operation (if space/policy permit that
  * component to continue on its current OSTs)
  *
  * 2. If extension of the existing component fails, we do one of two things:
@@ -8216,7 +8216,7 @@ static int lod_sel_handler(const struct lu_env *env,
 			 * be a component we have just instantiated but failed
 			 * to extend. Or even a repeated component we failed
 			 * to prepare a striping for. Do not repeat but instead
-			 * remove the repeated component & force the extention
+			 * remove the repeated component & force the extension
 			 * of the original one */
 			sd->sd_force = 1;
 			if (repeated) {
@@ -10192,7 +10192,7 @@ static int lod_declare_update_write_pending(const struct lu_env *env,
 	LASSERT(!lo->ldo_mirrors[primary].lme_stale);
 
 	/* for LAYOUT_WRITE opc, it has to do the following operations:
-	 * 1. stale overlapping componets from stale mirrors;
+	 * 1. stale overlapping components from stale mirrors;
 	 * 2. instantiate components of the primary mirror;
 	 * 3. transfter layout version to all objects of the primary;
 	 *
@@ -10334,7 +10334,7 @@ static int lod_declare_update_sync_pending(const struct lu_env *env,
 	       PFID(lod_object_fid(lo)), mlc->mlc_opc);
 
 	if (mlc->mlc_opc == MD_LAYOUT_WRITE) {
-		CDEBUG(D_LAYOUT, DFID": cocurrent write to sync pending\n",
+		CDEBUG(D_LAYOUT, DFID": concurrent write to sync pending\n",
 		       PFID(lod_object_fid(lo)));
 
 		lo->ldo_flr_state = LCM_FL_WRITE_PENDING;

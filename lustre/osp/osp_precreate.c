@@ -69,7 +69,7 @@ static void osp_statfs_timer_cb(struct timer_list *data)
 static void osp_pre_update_msfs(struct osp_device *d, struct obd_statfs *msfs);
 
 /*
- * osp_pre_update_status_msfs() - Update currenct precreation status
+ * osp_pre_update_status_msfs() - Update current precreation status
  * @d: OSP device
  * @msfs: statfs data
  * @rc: new precreate status for device @d
@@ -573,7 +573,7 @@ static int osp_precreate_rollover_new_seq(struct lu_env *env,
  *
  * The function calculates the highest possible ID and the number of IDs
  * available in the current sequence OSP is using. The number is limited
- * artifically by the caller (grow param) and the number of IDs available
+ * artificially by the caller (grow param) and the number of IDs available
  * in the sequence by nature. The function doesn't require an external
  * locking.
  *
@@ -655,7 +655,7 @@ static int osp_precreate_send(const struct lu_env *env, struct osp_device *d)
 	}
 
 	/*
-	 * if not connection/initialization is compeleted, ignore
+	 * if not connection/initialization is completed, ignore
 	 */
 	imp = d->opd_obd->u.cli.cl_import;
 	LASSERT(imp);
@@ -700,7 +700,7 @@ static int osp_precreate_send(const struct lu_env *env, struct osp_device *d)
 
 	if (!osp_is_fid_client(d)) {
 		/* Non-FID client will always send seq 0 because of
-		 * compatiblity */
+		 * compatibility */
 		LASSERTF(fid_is_idif(fid), "Invalid fid "DFID"\n", PFID(fid));
 		fid->f_seq = 0;
 	}
@@ -899,7 +899,7 @@ out:
  * @env: LU environment provided by the caller
  * @d: OSP device
  *
- * This function is called in a contex of a dedicated thread handling
+ * This function is called in a context of a dedicated thread handling
  * all the precreation suff. The function waits till local recovery
  * is complete, then identify all the unreferenced objects (orphans)
  * using the highest ID referenced by a local and the highest object
@@ -1244,7 +1244,7 @@ update:
  * The function checks there is no IDIF in use (if the target was
  * added with the older version of Lustre), then requests a new
  * sequence from FLDB using the regular protocol. Then this new
- * sequence is stored on a persisten storage synchronously to prevent
+ * sequence is stored on a persistent storage synchronously to prevent
  * possible object leakage (for the detail see the description for
  * osp_precreate_rollover_new_seq()).
  *
@@ -1695,9 +1695,9 @@ int osp_precreate_reserve(const struct lu_env *env, struct osp_device *d,
  * updates a local storage to remember the highest object ID referenced
  * by the node in the given sequence.
  *
- * A very importan details: this is supposed to be called once the
+ * A very important details: this is supposed to be called once the
  * transaction is started, so on-disk update will be atomic with the
- * data (like LOVEA) refering this object. Then the object won't be leaked:
+ * data (like LOVEA) referring this object. Then the object won't be leaked:
  * either it's referenced by the committed transaction or it's a subject
  * to the orphan cleanup procedure.
  *
@@ -1803,7 +1803,7 @@ int osp_object_truncate(const struct lu_env *env, struct dt_object *dt,
 	 * and if we don't resend, then client will also get -EAGAIN !!
 	 * (see LU-7975 and sanity/test_27F use cases)
 	 * but let's decide not to resend/delay this truncate request to OST
-	 * and allow Client to decide to resend, in a less agressive way from
+	 * and allow Client to decide to resend, in a less aggressive way from
 	 * after_reply(), by returning -EINPROGRESS instead of
 	 * -EAGAIN/-EAGAIN upon return from ptlrpc_queue_wait() at the
 	 * end of this routine

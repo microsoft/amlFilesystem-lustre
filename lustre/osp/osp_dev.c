@@ -256,7 +256,7 @@ static int osp_init_last_objid(const struct lu_env *env, struct osp_device *osp)
 			GOTO(out, rc);
 		/* In case of idif bits 32-48 go to f_seq
 		 * (see osp_init_last_seq). So don't care
-		 * about u64->u32 convertion. */
+		 * about u64->u32 conversion. */
 		fid->f_oid = osp->opd_last_id;
 	}
 
@@ -567,7 +567,7 @@ static int osp_update_init(struct osp_device *osp)
 }
 
 /**
- * osp_update_fini() - Finialize osp_update structure in OSP device
+ * osp_update_fini() - Finalize osp_update structure in OSP device
  * @env: execution environment.
  * @osp: OSP device.
  *
@@ -1286,7 +1286,7 @@ static int osp_init0(const struct lu_env *env, struct osp_device *osp,
 
 		/*
 		 * Initialize synhronization mechanism taking
-		 * care of propogating changes to OST in near
+		 * care of propagating changes to OST in near
 		 * transactional manner.
 		 */
 		rc = osp_sync_init(env, osp);

@@ -1373,7 +1373,7 @@ static struct ldebugfs_vars ldebugfs_osp_md_vars[] = {
 };
 
 static struct attribute *osp_obd_attrs[] = {
-	/* First two for compatiability reasons */
+	/* First two for compatibility reasons */
 	&lustre_attr_lfsck_max_rpcs_in_flight.attr,
 	&lustre_attr_destroys_in_flight.attr,
 	&lustre_attr_active.attr,
@@ -1409,7 +1409,7 @@ static struct attribute *osp_obd_attrs[] = {
 ATTRIBUTE_GROUPS(osp_obd); /* creates osp_obd_groups from osp_obd_attrs */
 
 static struct attribute *osp_md_attrs[] = {
-	/* First two for compatiability reasons */
+	/* First two for compatibility reasons */
 	&lustre_attr_lfsck_max_rpcs_in_flight.attr,
 	&lustre_attr_destroys_in_flight.attr,
 	&lustre_attr_active.attr,

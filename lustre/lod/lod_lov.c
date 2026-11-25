@@ -745,7 +745,7 @@ int lod_fill_mirrors(struct lod_object *lo)
 		int best = -1;
 
 		/*
-		 * if no explicited preferred found, then find a mirror
+		 * if no explicit preferred found, then find a mirror
 		 * with higher number of non-rotational OSTs
 		 * */
 		pref = -1;
@@ -771,7 +771,7 @@ int lod_fill_mirrors(struct lod_object *lo)
  * @env: execution environment for this thread
  * @lo: LOD object
  * @comp_idx: index of ldo_comp_entries
- * @lmm: buffer to cotain the on-disk lov_mds_md
+ * @lmm: buffer to contain the on-disk lov_mds_md
  * @lmm_size: buffer size/lmm size [in|out]
  * @is_dir: generate lov ea for dir or file? For dir case, the stripe info is
  * from the default stripe template, which is collected in @lod_ah_init(),
@@ -966,7 +966,7 @@ static int lod_gen_component_ea_foreign(const struct lu_env *env,
  * lod_generate_lovea_flags() - Generate on-disk lov_mds_md from @lo.
  * @env: execution environment for this thread
  * @lo: LOD object
- * @lmm: buffer to cotain the on-disk lov_mds_md
+ * @lmm: buffer to contain the on-disk lov_mds_md
  * @lmm_size: buffer size/lmm size [in|out]
  * @is_dir: generate lov ea for dir or file? For dir case, the stripe info is
  * from the default stripe template, which is collected in @lod_ah_init(),
@@ -1423,7 +1423,7 @@ int lod_init_comp_foreign(struct lod_layout_component *lod_comp, void *lmm)
 
 	if (!lov_hsm_type_supported(lod_comp->llc_type)) {
 		CDEBUG(D_LAYOUT,
-		       "Unsupport HSM type: %u length: %u flags: %08X\n",
+		       "Unsupported HSM type: %u length: %u flags: %08X\n",
 		       lod_comp->llc_type, lod_comp->llc_length,
 		       le32_to_cpu(lfm->lfm_flags));
 		return -EINVAL;
@@ -2522,7 +2522,7 @@ static __u32 lod_dom_stripesize_limit(const struct lu_env *env,
 			       lod2obd(d)->obd_name, rc);
 			GOTO(out, rc);
 		}
-		/* udpate local OSD cached statfs data */
+		/* update local OSD cached statfs data */
 		spin_lock(&d->lod_lsfs_lock);
 		d->lod_lsfs_total_mb = (sfs.os_blocks * sfs.os_bsize) >> 20;
 		d->lod_lsfs_free_mb = (sfs.os_bfree * sfs.os_bsize) >> 20;
@@ -2553,7 +2553,7 @@ static int lod_dom_stripesize_choose(const struct lu_env *env,
 	dom_mid = mirror_id_of(le32_to_cpu(dom_ent->lcme_id));
 	max_stripe_size = lod_dom_stripesize_limit(env, d);
 
-	/* Check stripe size againts current per-MDT limit */
+	/* Check stripe size against current per-MDT limit */
 	if (stripe_size <= max_stripe_size)
 		return 0;
 

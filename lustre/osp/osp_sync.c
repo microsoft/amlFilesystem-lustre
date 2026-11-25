@@ -396,7 +396,7 @@ static void osp_sync_llog_health_check(struct osp_device *d,
 		d->opd_sync_llog_positive_nr++;
 		d->opd_sync_llog_total_diff += diff;
 	} else {
-		/* llog shrinked, reset the counter */
+		/* llog shrank, reset the counter */
 		d->opd_sync_llog_positive_nr = 0;
 		d->opd_sync_llog_total_diff = 0;
 	}
@@ -540,7 +540,7 @@ int osp_sync_add(const struct lu_env *env, struct osp_object *o,
 /*
  * it's quite obvious we can't maintain all the structures in the memory:
  * while OST is down, MDS can be processing thousands and thousands of unlinks
- * filling persistent llogs and in-core respresentation
+ * filling persistent llogs and in-core representation
  *
  * this doesn't scale at all. so we need basically the following:
  * a) destroy/setattr append llog records
@@ -624,7 +624,7 @@ static int osp_sync_interpret(const struct lu_env *env,
 	if (rc == -ENOENT) {
 		/*
 		 * we tried to destroy object or update attributes,
-		 * but object doesn't exist anymore - cancell llog record
+		 * but object doesn't exist anymore - cancel llog record
 		 */
 		LASSERT(req->rq_transno == 0);
 		LASSERT(list_empty(&jra->jra_committed_link));

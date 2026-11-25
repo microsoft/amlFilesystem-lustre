@@ -1129,7 +1129,7 @@ const struct dt_object_operations osp_md_obj_ops = {
  * @env: execution environment
  * @dt: object to be written
  * @buf: buffer to write which includes an embedded size field
- * @pos: offet in the object to start writing at
+ * @pos: offset in the object to start writing at
  * @th: transaction handle
  *
  * Implementation of dt_body_operations::dbo_declare_write
@@ -1191,7 +1191,7 @@ static int osp_write_interpreter(const struct lu_env *env,
  * @env: execution environment
  * @dt: object to be written
  * @buf: buffer to write which includes an embedded size field
- * @pos: offet in the object to start writing at
+ * @pos: offset in the object to start writing at
  * @th: transaction handle
  *
  * Pack the write object update into the RPC buffer, which will be sent

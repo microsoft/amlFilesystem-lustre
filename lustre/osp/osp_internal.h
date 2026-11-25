@@ -162,7 +162,7 @@ struct osp_device {
 	/* corresponded OST index */
 	int				 opd_index;
 
-	/* corrsponded MDT index, which will be used when connecting to OST
+	/* corresponded MDT index, which will be used when connecting to OST
 	 * for validating the connection (see ofd_parse_connect_data) */
 	int				 opd_group;
 	/* device used to store persistent state (llogs, last ids) */

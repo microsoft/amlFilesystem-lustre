@@ -189,7 +189,7 @@ static void lod_qos_statfs_read(const struct lu_env *env,
 			continue;
 
 		if (tgt->ltd_statfs.os_bavail != avail)
-			/* recalculate weigths */
+			/* recalculate weights */
 			set_bit(LQ_DIRTY, &ltd->ltd_qos.lq_flags);
 	}
 	lod_putref(lod, ltd);
@@ -3716,7 +3716,7 @@ unlock:
  * @stripe_count: count the caller would like to use
  * @overstriping: if overstriping is allowed (overstriping is allowing more
  * stripes than available target)
- * @flags: Indicates if user specifed stripe count is to be used for default
+ * @flags: Indicates if user specified stripe count is to be used for default
  *
  * For new layouts (no initialized components), check the total size of the
  * layout against the maximum EA size from the backing file system.  This
@@ -3821,7 +3821,7 @@ __u16 lod_get_stripe_count(struct lod_device *lod, struct lod_object *lo,
 }
 
 /**
- * lod_use_defined_striping() - Create in-core respresentation for a
+ * lod_use_defined_striping() - Create in-core representation for a
  * fully-defined striping
  * @env: execution environment for this thread
  * @mo: LOD object

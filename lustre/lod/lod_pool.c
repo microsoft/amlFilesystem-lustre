@@ -14,13 +14,13 @@
  *
  * This file provides code related to the Logical Object Device (LOD)
  * handling of OST Pools on the MDT.  Pools are named lists of targets
- * that allow userspace to group targets that share a particlar property
+ * that allow userspace to group targets that share a particular property
  * together so that users or kernel helpers can make decisions about file
  * allocation based on these properties.  For example, pools could be
  * defined based on fault domains (e.g. separate racks of server nodes) so
  * that RAID-1 mirroring could select targets from independent fault
  * domains, or pools could define target performance characteristics so
- * that applicatins could select IOP-optimized storage or stream-optimized
+ * that applications could select IOP-optimized storage or stream-optimized
  * storage for a particular output file.
  *
  * This file handles creation, lookup, and removal of pools themselves, as
