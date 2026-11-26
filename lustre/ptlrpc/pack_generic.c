@@ -2075,6 +2075,22 @@ void lustre_swab_gl_barrier_desc(struct ldlm_gl_barrier_desc *desc)
 EXPORT_SYMBOL(lustre_swab_gl_barrier_desc);
 #endif /* CONFIG_LUSTRE_FS_SERVER */
 
+void lustre_swab_gl_config_desc(struct ldlm_gl_config_desc *desc)
+{
+	__swab32s(&desc->lgcd_op);
+	__swab32s(&desc->lgcd_index);
+	BUILD_BUG_ON(offsetof(typeof(*desc), lgcd_padding) == 0);
+}
+EXPORT_SYMBOL(lustre_swab_gl_config_desc);
+
+void lustre_swab_config_lvb(struct config_lvb *lvb)
+{
+	__swab32s(&lvb->lvb_in_use);
+	__swab32s(&lvb->lvb_index);
+	BUILD_BUG_ON(offsetof(typeof(*lvb), lvb_padding) == 0);
+}
+EXPORT_SYMBOL(lustre_swab_config_lvb);
+
 void lustre_swab_ost_lvb_v1(struct ost_lvb_v1 *lvb)
 {
 	__swab64s(&lvb->lvb_size);

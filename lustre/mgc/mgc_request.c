@@ -1010,6 +1010,79 @@ err_free:
 	RETURN(ERR_PTR(rc));
 }
 
+/*
+ * The MGS asks whether a target removed from the configuration is still set
+ * up on this node, before a new target with the same index can be added.
+ */
+static int mgc_config_glimpse_ast(struct ldlm_lock *lock, void *data)
+{
+	struct ptlrpc_request *req = data;
+	struct ldlm_gl_config_desc *desc;
+	struct config_llog_data *cld;
+	char fsname[MTI_NAME_MAXLEN];
+	struct obd_uuid uuid;
+	struct config_lvb *lvb;
+	const char *type;
+	char *dash;
+	int rc;
+
+	ENTRY;
+	/* the cancel callback drops the lock's cld reference, possibly the
+	 * last one with an umount racing this glimpse, so take one here
+	 */
+	spin_lock(&config_list_lock);
+	cld = lock->l_ast_data;
+	if (cld && !refcount_inc_not_zero(&cld->cld_refcount))
+		cld = NULL;
+	spin_unlock(&config_list_lock);
+	if (!cld)
+		RETURN(-ENODEV);
+	if (cld->cld_stopping)
+		GOTO(out, rc = -ENODEV);
+
+	req_capsule_extend(&req->rq_pill, &RQF_LDLM_GL_CALLBACK_DESC);
+	desc = req_capsule_client_get(&req->rq_pill, &RMF_DLM_GL_DESC);
+	if (!desc)
+		GOTO(out, rc = -EPROTO);
+	if (req_capsule_req_need_swab(&req->rq_pill))
+		lustre_swab_gl_config_desc(desc);
+	switch (desc->lgcd_op) {
+	case LGCD_OST_IN_USE:
+		type = "OST";
+		break;
+	default:
+		GOTO(out, rc = -EOPNOTSUPP);
+	}
+
+	/* the config logs of a filesystem are named "fsname-..." */
+	strscpy(fsname, cld->cld_logname, sizeof(fsname));
+	dash = strrchr(fsname, '-');
+	if (!dash)
+		GOTO(out, rc = -EINVAL);
+	*dash = '\0';
+
+	req_capsule_set_size(&req->rq_pill, &RMF_DLM_LVB, RCL_SERVER,
+			     sizeof(*lvb));
+	rc = req_capsule_server_pack(&req->rq_pill);
+	if (rc)
+		GOTO(out, rc);
+
+	lvb = req_capsule_server_get(&req->rq_pill, &RMF_DLM_LVB);
+	lvb->lvb_index = desc->lgcd_index;
+	lvb->lvb_padding = 0;
+	snprintf(uuid.uuid, sizeof(uuid.uuid), "%s-%s%04x_UUID", fsname, type,
+		 desc->lgcd_index);
+	lvb->lvb_in_use = class_find_client_obd(&uuid, LUSTRE_OSC_NAME, NULL) ||
+			  class_find_client_obd(&uuid, LUSTRE_OSP_NAME, NULL);
+	CDEBUG(D_MGC, "%s: %s%04x %s\n", cld->cld_logname, type,
+	       desc->lgcd_index,
+	       lvb->lvb_in_use ? "still set up" : "not set up");
+out:
+	config_log_put(cld);
+
+	RETURN(rc);
+}
+
 /* based on ll_mdc_blocking_ast */
 static int mgc_blocking_ast(struct ldlm_lock *lock, struct ldlm_lock_desc *desc,
 			    void *data, int flag)
@@ -1917,6 +1990,7 @@ static bool mgc_import_in_recovery(struct obd_import *imp)
 int mgc_process_log(struct obd_device *mgc, struct config_llog_data *cld)
 {
 	struct lustre_handle lockh = { 0 };
+	ldlm_glimpse_callback gl_cb = NULL;
 	__u64 flags = LDLM_FL_NO_LRU;
 	int rc = 0, rcl;
 	bool retry = false;
@@ -1945,11 +2019,14 @@ restart:
 	CDEBUG(D_MGC, "Process log %s-%016lx from %d\n", cld->cld_logname,
 	       cld->cld_cfg.cfg_instance, cld->cld_cfg.cfg_last_idx + 1);
 
+	if (cld_is_barrier(cld))
+		gl_cb = mgc_barrier_glimpse_ast;
+	else if (cld->cld_type == MGS_CFG_T_CONFIG || cld_is_sptlrpc(cld))
+		gl_cb = mgc_config_glimpse_ast;
+
 	/* Get the cfg lock on the llog */
 	rcl = mgc_enqueue(mgc->u.cli.cl_mgc_mgsexp, LDLM_PLAIN, NULL,
-			  LCK_CR, &flags,
-			  cld_is_barrier(cld) ? mgc_barrier_glimpse_ast : NULL,
-			  cld, 0, NULL, &lockh);
+			  LCK_CR, &flags, gl_cb, cld, 0, NULL, &lockh);
 	if (rcl == 0) {
 		/* Get the cld, it will be released in mgc_blocking_ast. */
 		config_log_get(cld);

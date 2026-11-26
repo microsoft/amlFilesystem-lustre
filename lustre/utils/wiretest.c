@@ -4392,6 +4392,40 @@ void lustre_assert_wire_constants(void)
 		 (long long)(int)sizeof(((struct barrier_lvb *)0)->lvb_padding));
 #endif /* HAVE_SERVER_SUPPORT */
 
+	/* Checks for struct ldlm_gl_config_desc */
+	LASSERTF((int)sizeof(struct ldlm_gl_config_desc) == 16, "found %lld\n",
+		 (long long)(int)sizeof(struct ldlm_gl_config_desc));
+	LASSERTF((int)offsetof(struct ldlm_gl_config_desc, lgcd_op) == 0, "found %lld\n",
+		 (long long)(int)offsetof(struct ldlm_gl_config_desc, lgcd_op));
+	LASSERTF((int)sizeof(((struct ldlm_gl_config_desc *)0)->lgcd_op) == 4, "found %lld\n",
+		 (long long)(int)sizeof(((struct ldlm_gl_config_desc *)0)->lgcd_op));
+	LASSERTF((int)offsetof(struct ldlm_gl_config_desc, lgcd_index) == 4, "found %lld\n",
+		 (long long)(int)offsetof(struct ldlm_gl_config_desc, lgcd_index));
+	LASSERTF((int)sizeof(((struct ldlm_gl_config_desc *)0)->lgcd_index) == 4, "found %lld\n",
+		 (long long)(int)sizeof(((struct ldlm_gl_config_desc *)0)->lgcd_index));
+	LASSERTF((int)offsetof(struct ldlm_gl_config_desc, lgcd_padding) == 8, "found %lld\n",
+		 (long long)(int)offsetof(struct ldlm_gl_config_desc, lgcd_padding));
+	LASSERTF((int)sizeof(((struct ldlm_gl_config_desc *)0)->lgcd_padding) == 8, "found %lld\n",
+		 (long long)(int)sizeof(((struct ldlm_gl_config_desc *)0)->lgcd_padding));
+	LASSERTF(LGCD_OST_IN_USE == 1, "found %lld\n",
+		 (long long)LGCD_OST_IN_USE);
+
+	/* Checks for struct config_lvb */
+	LASSERTF((int)sizeof(struct config_lvb) == 16, "found %lld\n",
+		 (long long)(int)sizeof(struct config_lvb));
+	LASSERTF((int)offsetof(struct config_lvb, lvb_in_use) == 0, "found %lld\n",
+		 (long long)(int)offsetof(struct config_lvb, lvb_in_use));
+	LASSERTF((int)sizeof(((struct config_lvb *)0)->lvb_in_use) == 4, "found %lld\n",
+		 (long long)(int)sizeof(((struct config_lvb *)0)->lvb_in_use));
+	LASSERTF((int)offsetof(struct config_lvb, lvb_index) == 4, "found %lld\n",
+		 (long long)(int)offsetof(struct config_lvb, lvb_index));
+	LASSERTF((int)sizeof(((struct config_lvb *)0)->lvb_index) == 4, "found %lld\n",
+		 (long long)(int)sizeof(((struct config_lvb *)0)->lvb_index));
+	LASSERTF((int)offsetof(struct config_lvb, lvb_padding) == 8, "found %lld\n",
+		 (long long)(int)offsetof(struct config_lvb, lvb_padding));
+	LASSERTF((int)sizeof(((struct config_lvb *)0)->lvb_padding) == 8, "found %lld\n",
+		 (long long)(int)sizeof(((struct config_lvb *)0)->lvb_padding));
+
 	/* Checks for struct mgs_send_param */
 	LASSERTF((int)sizeof(struct mgs_send_param) == 1024, "found %lld\n",
 		 (long long)(int)sizeof(struct mgs_send_param));

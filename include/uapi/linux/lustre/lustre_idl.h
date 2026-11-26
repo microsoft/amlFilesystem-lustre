@@ -2731,9 +2731,30 @@ struct ldlm_gl_barrier_desc {
 	__u64	lgbd_padding;
 };
 
+/* glimpse of the config lock: is a target still set up on the node?
+ * One op per target type, so MDT removal can add its own.  A node that does
+ * not know an op replies with an error, which the MGS treats as in use.
+ */
+enum ldlm_gl_config_op {
+	LGCD_OST_IN_USE	= 1,
+};
+
+struct ldlm_gl_config_desc {
+	__u32	lgcd_op;	/* enum ldlm_gl_config_op */
+	__u32	lgcd_index;	/* target index */
+	__u64	lgcd_padding;
+};
+
+struct config_lvb {
+	__u32	lvb_in_use;	/* target still set up */
+	__u32	lvb_index;	/* target index */
+	__u64	lvb_padding;
+};
+
 union ldlm_gl_desc {
 	struct ldlm_gl_lquota_desc	lquota_desc;
 	struct ldlm_gl_barrier_desc	barrier_desc;
+	struct ldlm_gl_config_desc	config_desc;
 };
 
 enum ldlm_intent_flags {

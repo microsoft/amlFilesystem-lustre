@@ -1923,6 +1923,25 @@ static void check_ldlm_barrier_lvb(void)
 }
 #endif /* !HAVE_NATIVE_LINUX_CLIENT */
 
+static void check_ldlm_gl_config_desc(void)
+{
+	BLANK_LINE();
+	CHECK_STRUCT(ldlm_gl_config_desc);
+	CHECK_MEMBER(ldlm_gl_config_desc, lgcd_op);
+	CHECK_MEMBER(ldlm_gl_config_desc, lgcd_index);
+	CHECK_MEMBER(ldlm_gl_config_desc, lgcd_padding);
+	CHECK_VALUE(LGCD_OST_IN_USE);
+}
+
+static void check_config_lvb(void)
+{
+	BLANK_LINE();
+	CHECK_STRUCT(config_lvb);
+	CHECK_MEMBER(config_lvb, lvb_in_use);
+	CHECK_MEMBER(config_lvb, lvb_index);
+	CHECK_MEMBER(config_lvb, lvb_padding);
+}
+
 #if LUSTRE_VERSION_CODE < OBD_OCD_VERSION(2, 18, 53, 0)
 static void
 check_mgs_send_param(void)
@@ -4028,6 +4047,8 @@ main(int argc, char **argv)
 	check_ldlm_barrier_lvb();
 	CHECK_COND_FINISH(CONFIG_LUSTRE_FS_SERVER);
 #endif /* !HAVE_NATIVE_LINUX_CLIENT */
+	check_ldlm_gl_config_desc();
+	check_config_lvb();
 #if LUSTRE_VERSION_CODE < OBD_OCD_VERSION(2, 18, 53, 0)
 	check_mgs_send_param();
 #endif
