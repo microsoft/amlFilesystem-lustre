@@ -13461,10 +13461,14 @@ run_test 60d "test printk console message masking"
 test_60e() {
 	[ $PARALLEL == "yes" ] && skip "skip parallel run"
 	remote_mds_nodsh && skip "remote MDS with nodsh"
+	# fail_loc also fails the changelog llog, so rm returns -EFAULT
+	changelog_users mds1 | grep -q "^cl" &&
+		skip "changelog users registered on MDS"
 
 	touch $DIR/$tfile
 #define OBD_FAIL_MDS_LLOG_CREATE_FAILED2  0x15b
-	do_facet mds1 lctl set_param fail_loc=0x15b
+	stack_trap "do_facet mds1 $LCTL set_param fail_loc=0"
+	do_facet mds1 $LCTL set_param fail_loc=0x15b
 	rm $DIR/$tfile
 }
 run_test 60e "no space while new llog is being created"
