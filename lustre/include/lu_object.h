@@ -1731,6 +1731,7 @@ struct lu_qos {
 	atomic_t		 lq_active_gen;	/* targets becoming active */
 #endif
 	unsigned long		 lq_flags;
+	time64_t		 lq_statfs_age;	/* last statfs of all tgts */
 };
 
 struct lu_tgt_descs {

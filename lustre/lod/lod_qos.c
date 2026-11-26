@@ -193,7 +193,7 @@ static void lod_qos_statfs_read(const struct lu_env *env,
 			set_bit(LQ_DIRTY, &ltd->ltd_qos.lq_flags);
 	}
 	lod_putref(lod, ltd);
-	lod2obd(lod)->obd_osfs_age = ktime_get_seconds();
+	ltd->ltd_qos.lq_statfs_age = ktime_get_seconds();
 }
 
 /**
@@ -209,20 +209,21 @@ static void lod_qos_statfs_read(const struct lu_env *env,
 void lod_qos_statfs_update(const struct lu_env *env, struct lod_device *lod,
 			   struct lu_tgt_descs *ltd)
 {
-	struct obd_device *obd = lod2obd(lod);
+	struct lu_qos *qos = &ltd->ltd_qos;
 	time64_t max_age;
 	ENTRY;
 
 	max_age = ktime_get_seconds() - 2 * ltd->ltd_lov_desc.ld_qos_maxage;
 
-	if (obd->obd_osfs_age > max_age)
+	/* separate for OSTs and MDTs, so updating one doesn't skip the other */
+	if (qos->lq_statfs_age > max_age)
 		/* statfs data are quite recent, don't need to refresh it */
 		RETURN_EXIT;
 
 	if (test_and_set_bit(LQ_SF_PROGRESS, &ltd->ltd_qos.lq_flags))
 		RETURN_EXIT;
 
-	if (obd->obd_osfs_age > max_age) {
+	if (qos->lq_statfs_age > max_age) {
 		/* statfs data are quite recent, don't need to refresh it */
 		clear_bit(LQ_SF_PROGRESS, &ltd->ltd_qos.lq_flags);
 		RETURN_EXIT;

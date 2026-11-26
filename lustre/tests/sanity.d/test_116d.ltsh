@@ -1,0 +1,46 @@
+# ---
+# summary: lod qos_maxage also sets the maxage of the OSPs
+# jira: LU-20914
+# description: >
+#   Setting lod.*.qos_maxage sent "osp.maxage=N" to the OST OSPs, but
+#   they only accept "osc." parameters, so their maxage did not change.
+#   Also qos_maxage showed mdt_qos_maxage.  Check that both tunables
+#   show the new value and the OST (or MDT) OSPs take it.
+# keywords: [lod, osp, qos, statfs]
+# duration: 2
+# requires:
+#   mds1_version: 2.17.62
+#   reason: OST OSP maxage set from lod
+# modifies: [tunables]
+# observes: []
+# ...
+
+test_116d() {
+	local lod=lod.$FSNAME-MDT0000-mdtlov
+	local saved
+	local param
+	local val
+	local vals
+
+	for param in qos_maxage mdt_qos_maxage; do
+		local osp=osp.$FSNAME-OST*-osc-MDT0000.maxage
+
+		if [[ $param == mdt_qos_maxage ]]; then
+			(( MDSCOUNT > 1 )) || continue
+			osp=osp.$FSNAME-MDT*-osp-MDT0000.maxage
+		fi
+
+		saved=$(do_facet mds1 $LCTL get_param -n $lod.$param)
+		val=$((saved + 7))
+		stack_trap "do_facet mds1 $LCTL set_param $lod.$param=$saved"
+		do_facet mds1 $LCTL set_param $lod.$param=$val ||
+			error "set $lod.$param=$val failed"
+		do_facet mds1 $LCTL get_param $lod.$param "$osp"
+		(( $(do_facet mds1 $LCTL get_param -n $lod.$param) == val )) ||
+			error "$lod.$param not set to $val"
+		vals=$(do_facet mds1 $LCTL get_param -n "$osp")
+		[[ -n "$vals" ]] || error "no $osp found"
+		[[ -z "$(grep -vx $val <<< "$vals")" ]] ||
+			error "$osp did not follow $lod.$param=$val"
+	done
+}

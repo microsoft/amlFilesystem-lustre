@@ -637,6 +637,15 @@ static int mdt_statfs(struct tgt_session_info *tsi)
 	tgt_grant_sanity_check(mdt->mdt_lu_dev.ld_obd, __func__);
 	if (mdt->mdt_lut.lut_no_create)
 		osfs->os_state |= OS_STATFS_NOCREATE;
+	if (CFS_FAIL_CHECK_VALUE(OBD_FAIL_MDS_STATFS_LOW,
+				 mdt->mdt_lut.lut_lsd.lsd_osd_index)) {
+		/* report 1/4 of the free blocks, but keep "used" intact */
+		u64 hide = osfs->os_bavail - osfs->os_bavail / 4;
+
+		osfs->os_blocks -= hide;
+		osfs->os_bfree -= hide;
+		osfs->os_bavail -= hide;
+	}
 	CDEBUG(D_CACHE, "%llu blocks: %llu free, %llu avail; "
 	       "%llu objects: %llu free; state %x\n",
 	       osfs->os_blocks, osfs->os_bfree, osfs->os_bavail,

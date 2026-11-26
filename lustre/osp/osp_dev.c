@@ -721,15 +721,15 @@ static int osp_process_config(const struct lu_env *env,
 			 * below could use that. But OSP is the bottom, so
 			 * just ignore it
 			 */
-			CERROR("%s: unknown param %s\n",
-			       (char *)lustre_cfg_string(lcfg, 0),
+			CERROR("%s: ignoring unknown param %s\n",
+			       obd->obd_name,
 			       (char *)lustre_cfg_string(lcfg, 1));
 		}
 		rc = 0;
 		break;
 	default:
-		CERROR("%s: unknown command %u\n",
-		       (char *)lustre_cfg_string(lcfg, 0), lcfg->lcfg_command);
+		CERROR("%s: ignoring unknown command %u\n", obd->obd_name,
+		       lcfg->lcfg_command);
 		rc = 0;
 		break;
 	}

@@ -1,0 +1,87 @@
+# ---
+# summary: MDT statfs is refreshed during file creates
+# jira: LU-20914
+# description: >
+#   LOD kept one statfs age for the OST and MDT tables, so file creates
+#   that refreshed the OST statfs also kept the MDT statfs from being
+#   refreshed, and MDT QoS used stale MDT space.  Make MDT0001 report
+#   1/4 of its free space and check that MDT0000 sees it while files
+#   are created.
+# keywords: [lod, qos, statfs, mdt]
+# duration: 30
+# requires:
+#   mdtcount: 3
+#   mds1_version: 2.17.62
+#   reason: separate OST and MDT statfs age, MDT QoS needs 2 other MDTs
+# modifies: [tunables, fail_loc]
+# observes: [free_space]
+# ...
+
+test_413n() {
+	! remote_mds_nodsh || skip "remote MDS with nodsh"
+
+	local lod=lod.$FSNAME-MDT0000-mdtlov
+	local maxage=$(do_facet mds1 $LCTL get_param -n $lod.qos_maxage)
+	local mdt_maxage=$(do_facet mds1 $LCTL get_param -n \
+			   $lod.mdt_qos_maxage)
+	local rr=$(do_facet mds1 $LCTL get_param -n $lod.mdt_qos_threshold_rr)
+
+	# file creates refresh the OST statfs every 2 * qos_maxage = 2s, while
+	# the MDT statfs is refreshed only every 2 * mdt_qos_maxage = 10s
+	stack_trap "do_facet mds1 $LCTL set_param \
+		$lod.qos_maxage=${maxage%% *} \
+		$lod.mdt_qos_maxage=${mdt_maxage%% *} \
+		$lod.mdt_qos_threshold_rr=${rr%%%}"
+	do_facet mds1 $LCTL set_param $lod.qos_maxage=1 $lod.mdt_qos_maxage=5 \
+		$lod.mdt_qos_threshold_rr=0 || error "set QoS tunables failed"
+
+	test_mkdir -i 0 -c 1 $DIR/$tdir
+	stack_trap "rm -rf $DIR/$tdir"
+
+	# tgt_avail of an MDT is its free space in 64KiB units times its free
+	# inodes in units of 256
+	local kbavail=$($LCTL get_param -n \
+			mdc.$FSNAME-MDT0001-mdc-[^M]*.kbytesavail)
+	local ffree=$($LCTL get_param -n \
+		      mdc.$FSNAME-MDT0001-mdc-[^M]*.filesfree)
+	local want=$(((kbavail >> 6) * (ffree >> 8)))
+	local weights
+	local avail0=0
+	local i
+
+	# without file creates, striped mkdirs on MDT0000 refresh its MDT
+	# statfs, also after an earlier run of this test
+	for ((i = 0; i < 60 && avail0 < want * 3 / 4; i++)); do
+		$LFS mkdir -i -1 -c 2 $DIR/$tdir/s$i || error "mkdir s$i failed"
+		weights=$(do_facet mds1 $LCTL get_param -n $lod.qos_mdt_weights)
+		avail0=$(awk -F'tgt_avail: ' '/mdt_idx: 1,/ { print $2 + 0 }' \
+			 <<< "$weights")
+		(( avail0 >= want * 3 / 4 )) || sleep 0.5
+	done
+	(( avail0 >= want * 3 / 4 )) ||
+		error "MDT0001 tgt_avail $avail0, want $want in $weights"
+
+	# MDT0001 reports only 1/4 of its free space
+	#define OBD_FAIL_MDS_STATFS_LOW		0x2418
+	do_facet mds2 $LCTL set_param fail_loc=0x2418 fail_val=1 ||
+		error "set fail_loc failed"
+
+	# striped mkdirs on MDT0000 need its MDT statfs, which file creates
+	# should not keep from being refreshed
+	local end=$((SECONDS + 25))
+
+	for ((i = 1; SECONDS < end; i++)); do
+		touch $DIR/$tdir/f$i || error "touch f$i failed"
+		$LFS mkdir -i -1 -c 2 $DIR/$tdir/d$i ||
+			error "mkdir d$i failed"
+		sleep 0.5
+	done
+
+	weights=$(do_facet mds1 $LCTL get_param -n $lod.qos_mdt_weights)
+	local avail1=$(awk -F'tgt_avail: ' '/mdt_idx: 1,/ { print $2 + 0 }' \
+		       <<< "$weights")
+
+	echo "MDT0001 tgt_avail $avail0 before, $avail1 with 1/4 free"
+	(( avail1 < avail0 * 2 / 5 )) ||
+		error "MDT0001 statfs not refreshed during file creates"
+}

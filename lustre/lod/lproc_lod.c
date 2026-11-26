@@ -897,7 +897,8 @@ static ssize_t __qos_maxage_store(struct kobject *kobj, struct attribute *attr,
 	 * propogate the value down to OSPs
 	 */
 	lustre_cfg_bufs_reset(&bufs, NULL);
-	snprintf(str, 32, "%smaxage=%u", PARAM_OSP, val);
+	/* OST OSPs take "osc." parameters, see osp_process_config() */
+	snprintf(str, 32, "%smaxage=%u", is_mdt ? PARAM_OSP : PARAM_OSC, val);
 	lustre_cfg_bufs_set_string(&bufs, 1, str);
 	OBD_ALLOC(lcfg, lustre_cfg_len(bufs.lcfg_bufcount, bufs.lcfg_buflen));
 	if (lcfg == NULL)
