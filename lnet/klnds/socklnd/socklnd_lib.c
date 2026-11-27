@@ -57,7 +57,7 @@ ksocknal_lib_send_hdr(struct ksock_conn *conn, struct ksock_tx *tx)
 
 	if (*ksocknal_tunables.ksnd_enable_csum	&&	  /* checksum enabled */
 	    conn->ksnc_proto == &ksocknal_protocol_v2x && /* V2.x connection  */
-	    tx->tx_nob == tx->tx_resid		       && /* frist sending    */
+	    tx->tx_nob == tx->tx_resid		       && /* first sending    */
 	    tx->tx_msg.ksm_csum == 0)			  /* not checksummed  */
 		ksocknal_lib_csum_tx(tx);
 

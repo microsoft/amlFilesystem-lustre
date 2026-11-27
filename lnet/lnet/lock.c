@@ -36,7 +36,7 @@ EXPORT_SYMBOL(cfs_percpt_lock_free);
  * reduce cacheline conflict as possible as we can, that's the
  * reason we always allocate cacheline-aligned memory block.
  *
- * reate cpu-partition lock, see libcfs_private.h for more detail.
+ * Create cpu-partition lock, see libcfs_private.h for more detail.
  *
  * Return Pointer to struct cfs_percpt_lock or %NULL on error
  */

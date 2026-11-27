@@ -162,7 +162,7 @@ int cfs_crypto_hash_digest(enum cfs_crypto_hash_alg hash_alg,
 EXPORT_SYMBOL(cfs_crypto_hash_digest);
 
 /**
- * cfs_crypto_hash_init() - Allocate and initialize desriptor for hash algorithm
+ * cfs_crypto_hash_init() - Allocate and initialize descriptor for hash algorithm
  * @hash_alg: algorithm id (CFS_HASH_ALG_*)
  * @key: initial value/state algorithm, if @key = NULL use default initial value
  * @key_len: length of @key in bytes

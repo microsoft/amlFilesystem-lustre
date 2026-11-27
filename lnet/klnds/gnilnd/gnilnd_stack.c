@@ -332,7 +332,7 @@ kgnilnd_reset_stack(void)
 		kgnilnd_map_phys_fmablk(dev);
 		LASSERTF(rc == 0, "map_phys_fmablk failed for dev %d\n", i);
 		rc = kgnilnd_setup_wildcard_dgram(dev);
-		LASSERTF(rc == 0, "couldnt setup datagrams on dev %d: %d\n",
+		LASSERTF(rc == 0, "couldn't setup datagrams on dev %d: %d\n",
 			i, rc);
 	}
 

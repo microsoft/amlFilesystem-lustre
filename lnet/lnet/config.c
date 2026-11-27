@@ -124,7 +124,7 @@ lnet_net_append_cpts(__u32 *cpts, __u32 ncpts, struct lnet_net *net)
 	bool was_restricted = (net->net_cpts != NULL);
 
 	/*
-	 * no need to go futher since a subset of the NIs already exist on
+	 * no need to go further since a subset of the NIs already exist on
 	 * all CPTs
 	 */
 	if (net->net_ncpts == LNET_CPT_NUMBER)
@@ -207,8 +207,8 @@ lnet_net_remove_cpts(__u32 *cpts, __u32 ncpts, struct lnet_net *net)
 	 * list based on the remaining NIs.
 	 *
 	 * If the NI being removed exist on a subset of the CPTs then we
-	 * alo rebuild the Net CPT list based on the remaining NIs, which
-	 * should resutl in the expected Net CPT list.
+	 * also rebuild the Net CPT list based on the remaining NIs, which
+	 * should result in the expected Net CPT list.
 	 */
 
 	/*
@@ -252,7 +252,7 @@ lnet_net_remove_cpts(__u32 *cpts, __u32 ncpts, struct lnet_net *net)
 			 * the net cpts and set it to NULL. This
 			 * way we can keep on going but less
 			 * efficiently, since memory accesses might be
-			 * accross CPT lines.
+			 * across CPT lines.
 			 */
 			if (net->net_cpts != NULL) {
 				CFS_FREE_PTR_ARRAY(net->net_cpts,
@@ -361,7 +361,7 @@ lnet_net_alloc(__u32 net_id, struct list_head *net_list)
 
 	net->net_sel_priority = LNET_MAX_SELECTION_PRIORITY;
 
-	/* initialize global paramters to undefiend */
+	/* initialize global parameters to undefined */
 	net->net_tunables.lct_peer_timeout = -1;
 	net->net_tunables.lct_max_tx_credits = -1;
 	net->net_tunables.lct_peer_tx_credits = -1;
@@ -808,7 +808,7 @@ lnet_parse_networks(struct list_head *netlist, const char *networks)
 		}
 
 		/*
-		 * All network paramaters are now known.
+		 * All network parameters are now known.
 		 */
 		nnets++;
 
@@ -873,7 +873,7 @@ lnet_parse_networks(struct list_head *netlist, const char *networks)
 			}
 
 			/*
-			 * End of single interface specificaton,
+			 * End of single interface specification,
 			 * advance to the start of the next one, if
 			 * any.
 			 */

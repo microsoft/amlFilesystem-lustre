@@ -796,7 +796,7 @@ kgnilnd_complete_closed_conn(kgn_conn_t *conn)
 		 kgnilnd_conn_state2str(conn));
 
 	LASSERT(list_empty(&conn->gnc_hashlist));
-	/* We shouldnt be on the delay list, the conn can
+	/* We shouldn't be on the delay list, the conn can
 	 * get added to this list during a retransmit, and retransmits
 	 * only occur within scheduler threads.
 	 */
@@ -980,7 +980,7 @@ kgnilnd_set_conn_params(kgn_dgram_t *dgram)
 		goto cleanup_out;
 	}
 
-	/* log this for help in debuggin SMSG buffer re-use */
+	/* log this for help in debugging SMSG buffer re-use */
 	CDEBUG(D_NET, "conn %p src %s dst %s smsg %p acquired"
 		" local cqid %u SMSG %p->%u hndl %#llx.%#llx"
 		" remote cqid %u SMSG %p->%u hndl %#llx.%#llx\n",
@@ -1493,7 +1493,7 @@ kgnilnd_cancel_peer_connect_locked(kgn_peer_t *peer, struct list_head *zombies)
 	 * reconnect attempts, so try to find the dgram and cancel the TX
 	 * anyways. If we are in the process of posting DONT do anything;
 	 * once it fails or succeeds we can nuke the connect attempt.
-	 * We have no idea where in kgnilnd_post_dgram we are so we cant
+	 * We have no idea where in kgnilnd_post_dgram we are so we can't
 	 * attempt to cancel until the function is done.
 	 */
 
@@ -1633,9 +1633,10 @@ kgnilnd_del_conn_or_peer(kgn_net_t *net, lnet_nid_t nid, int command,
 	kgnilnd_txlist_done(&zombies, error);
 
 	/* This function does not return until the commands it initiated have completed,
-	 * since they have to work there way through the other threads. In the case of shutdown
+	 * since they have to work their way through the other threads.
+	 * In the case of shutdown
 	 * threads are not woken up until after this call is initiated so we cannot wait, we just
-	 * need to return. The same applies for stack reset we shouldnt wait as the reset thread
+	 * need to return. The same applies for stack reset we shouldn't wait as the reset thread
 	 * handles closing.
 	 */
 

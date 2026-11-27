@@ -184,7 +184,7 @@ struct kfilnd_dev *kfilnd_dev_alloc(struct lnet_ni *ni,
 		goto err_put_dom;
 	}
 
-	/* Create a scalable endpont to represent the device. */
+	/* Create a scalable endpoint to represent the device. */
 	rc = kfi_scalable_ep(dev->dom->domain, dev_info, &dev->kfd_sep, dev);
 	if (rc) {
 		CERROR("Could not create scalable endpoint, rc = %d\n", rc);

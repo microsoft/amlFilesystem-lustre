@@ -1885,7 +1885,7 @@ kiblnd_fail_fmr_poolset(struct kib_fmr_poolset *fps, struct list_head *zombies)
 {
 	struct kib_fmr_pool *fpo;
 
-	if (fps->fps_net == NULL) /* intialized? */
+	if (fps->fps_net == NULL) /* initialized? */
 		return;
 
 	spin_lock(&fps->fps_lock);
@@ -2331,7 +2331,7 @@ kiblnd_fail_poolset(struct kib_poolset *ps, struct list_head *zombies)
 {
 	struct kib_pool *po;
 
-	if (ps->ps_net == NULL) /* intialized? */
+	if (ps->ps_net == NULL) /* initialized? */
 		return;
 
 	spin_lock(&ps->ps_lock);

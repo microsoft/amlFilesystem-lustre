@@ -1298,7 +1298,7 @@ failed_0:
 void
 ksocknal_close_conn_locked(struct ksock_conn *conn, int error)
 {
-	/* This just does the immmediate housekeeping, and queues the
+	/* This just does the immediate housekeeping, and queues the
 	 * connection for the reaper to terminate.
 	 * Caller holds ksnd_global_lock exclusively in irq context
 	 */
@@ -2359,7 +2359,7 @@ ksocknal_base_startup(void)
 		int nthrs;
 
 		/* make sure not to allocate more threads than there are
-		 * cores/CPUs in teh CPT
+		 * cores/CPUs in the CPT
 		 */
 		nthrs = cfs_cpt_weight(lnet_cpt_table(), i);
 		if (*ksocknal_tunables.ksnd_nscheds > 0) {

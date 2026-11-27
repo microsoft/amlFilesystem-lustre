@@ -91,7 +91,7 @@ lnet_peer_tables_destroy(void)
 
 	cfs_percpt_for_each(ptable, i, the_lnet.ln_peer_tables) {
 		hash = ptable->pt_hash;
-		if (!hash) /* not intialized */
+		if (!hash) /* not initialized */
 			break;
 
 		LASSERT(list_empty(&ptable->pt_zombie_list));
@@ -1116,7 +1116,7 @@ lnet_peer_is_pref_rtr_locked(struct lnet_peer_ni *lpni,
 {
 	struct lnet_nid_list *ne;
 
-	CDEBUG(D_NET, "%s: rtr pref emtpy: %d\n",
+	CDEBUG(D_NET, "%s: rtr pref empty: %d\n",
 	       libcfs_nidstr(&lpni->lpni_nid),
 	       list_empty(&lpni->lpni_rtr_pref_nids));
 
@@ -2658,7 +2658,7 @@ lnet_peerni_by_nid_locked(struct lnet_nid *nid,
 	mutex_lock(&the_lnet.ln_api_mutex);
 	/*
 	 * the_lnet.ln_state is only modified under the ln_api_lock, so a single
-	 * check here is sufficent.
+	 * check here is sufficient.
 	 */
 	if (the_lnet.ln_state == LNET_STATE_RUNNING)
 		lpni = lnet_peer_ni_traffic_add(nid, pref);
@@ -4498,7 +4498,7 @@ static int lnet_peer_discovery_wait_for_work(void)
  * resend list. The message resend list will be checked by
  * the discovery thread when it wakes up, and will resend messages. These
  * messages can still be sendable in the case the lpni which was the initial
- * cause of the message re-queue was transfered to another peer.
+ * cause of the message re-queue was transferred to another peer.
  *
  * It is possible that LNet could be shutdown while we're iterating
  * through the list. lnet_shudown_lndnets() will attempt to access the
@@ -4801,7 +4801,7 @@ int lnet_get_peer_ni_info(__u32 peer_index, __u64 *nid,
 	lncpt = cfs_percpt_number(the_lnet.ln_peer_tables);
 
 	/* if the cpt number to be examined is >= the number of cpts in
-	 * the system then indicate that there are no more cpts to examin
+	 * the system then indicate that there are no more cpts to examine
 	 */
 	if (*cpt_iter >= lncpt)
 		return -ENOENT;

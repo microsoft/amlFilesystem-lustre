@@ -20,7 +20,7 @@
  * @ep: KFI LND endpoint to have receive buffers posted on.
  * @buf: Receive buffer to be posted.
  *
- * Return: On succes, zero. Else, negative errno.
+ * Return: On success, zero. Else, negative errno.
  */
 static int kfilnd_ep_post_recv(struct kfilnd_ep *ep,
 			       struct kfilnd_immediate_buffer *buf)

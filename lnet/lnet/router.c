@@ -241,7 +241,7 @@ __must_hold(&the_lnet.ln_api_mutex)
 	struct lnet_route *tmp, *tmp2;
 
 	lnet_net_lock(LNET_LOCK_EX);
-	CDEBUG(D_NET, "transfering routes from %s -> %s\n",
+	CDEBUG(D_NET, "transferring routes from %s -> %s\n",
 	       libcfs_nidstr(&src->lp_primary_nid),
 	       libcfs_nidstr(&target->lp_primary_nid));
 	list_for_each_entry(route, &src->lp_routes, lr_gwlist) {
@@ -516,7 +516,7 @@ lnet_router_discovery_complete(struct lnet_peer *lp)
 	 * We do not send messages directly to the remote interfaces
 	 * of an LNet router. As such, we rely on the PING response
 	 * to determine the up/down status of these interfaces. If
-	 * a PING response is not receieved, or some other problem with
+	 * a PING response is not received, or some other problem with
 	 * discovery occurs that prevents us from getting this status,
 	 * we assume all interfaces are down until we're able to
 	 * determine otherwise.
@@ -1820,7 +1820,7 @@ lnet_local_ni_superseded(struct lnet_ni *ni)
  * nid: peer NID
  * alive: true if peer is alive, false otherwise
  * reset: reset health value. This is requested by the LND.
- * when: notificaiton time.
+ * when: notification time.
  */
 int
 lnet_notify(struct lnet_ni *ni, struct lnet_nid *nid, bool alive, bool reset,

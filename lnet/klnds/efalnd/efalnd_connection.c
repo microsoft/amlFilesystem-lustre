@@ -754,8 +754,8 @@ kefalnd_handle_conn_req(struct kefa_ni *efa_ni,
 		return -ENOTCONN;
 	}
 
-	/* We currently asume connection probe comes before request so the
-	 * connection must exits at this point and it can be active or during
+	/* We currently assume connection probe comes before request so the
+	 * connection must exist at this point and it can be active or during
 	 * establishment.
 	 */
 	spin_lock_irqsave(&conn->lock, flags);

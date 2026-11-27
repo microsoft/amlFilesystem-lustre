@@ -92,7 +92,7 @@ static inline time_t cfs_duration_sec(long duration_jiffies)
 /* Should we use the no_retry flag with vzalloc */
 #define GNILND_VZALLOC_RETRY 0
 
-/* reaper thread wakup interval */
+/* reaper thread wakeup interval */
 #define GNILND_REAPER_THREAD_WAKE  1
 /* reaper thread checks each conn NCHECKS time every kgnilnd_data.kgn_new_min_timeout */
 #define GNILND_REAPER_NCHECKS      4
@@ -215,7 +215,7 @@ static inline time_t cfs_duration_sec(long duration_jiffies)
 #define GNILND_MSG_GET_REQ_REV       0x0e        /* gnm_u.get (sink->src ) */
 #define GNILND_MSG_GET_ACK_REV       0x0f        /* gnm_u.getack (GET matched: src->sink) */
 #define GNILND_MSG_GET_DONE_REV      0x10	 /* gnm_u.completion (sink -> src) */
-#define GNILND_MSG_GET_NAK_REV       0x11        /* gnm_u.completeion (no GET match: sink -> src) */
+#define GNILND_MSG_GET_NAK_REV       0x11        /* gnm_u.completion (no GET match: sink -> src) */
 
 /* defines for gnc_*scheduled states */
 #define GNILND_CONN_IDLE             0
@@ -660,7 +660,7 @@ typedef struct kgn_dgram {
 	struct list_head     gndg_list;          /* on hash dev::gnd_dgrams */
 	kgn_dgram_state_t    gndg_state;         /* state of this dgram */
 	kgn_dgram_type_t     gndg_type;          /* REQ, NAK, etc */
-	__u32                gndg_magic;         /* saftey word */
+	__u32                gndg_magic;         /* safety word */
 	unsigned long        gndg_post_time;     /* time when we posted */
 	struct kgn_conn     *gndg_conn;          /* unbound conn with ep & smsg */
 	kgn_connreq_t        gndg_conn_out;      /* connreq from local node */
@@ -744,7 +744,7 @@ typedef struct kgn_conn {
 	int                 gnc_error;          /* errno when conn being closed due to error */
 	int                 gnc_peer_error;     /* errno peer sent us on CLOSE */
 	kgn_conn_state_t    gnc_state;          /* connection state */
-	int                 gnc_scheduled;      /* being attented to */
+	int                 gnc_scheduled;      /* being attended to */
 	char		    gnc_sched_caller[30]; /* what function last called schedule */
 	int		    gnc_sched_line;	/* what line # last called schedule */
 	atomic_t            gnc_refcount;       /* # users */

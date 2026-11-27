@@ -792,7 +792,7 @@ static void __exit debug_module_exit(void)
 {
 	int rc;
 
-	/* Remove everthing */
+	/* Remove everything */
 	debugfs_remove_recursive(lnet_debugfs_root);
 	lnet_debugfs_root = NULL;
 

@@ -4254,7 +4254,7 @@ __must_hold(&the_lnet.ln_api_mutex)
 
 	/* make sure you calculate the correct number of slots in the ping
 	 * buffer. Since the ping info is a flattened list of all the NIs,
-	 * we should allocate enough slots to accomodate the number of NIs
+	 * we should allocate enough slots to accommodate the number of NIs
 	 * which will be added.
 	 * fail_loc CFS_FAIL_NET_ADD_ERR fails the net add here, after the
 	 * peer_nis are bound to the net.

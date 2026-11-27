@@ -326,7 +326,7 @@ kgnilnd_free_fmablk_locked(kgn_device_t *dev, kgn_fma_memblock_t *fma_blk)
 		atomic_dec(&dev->gnd_n_mdd);
 	}
 
-	/* we cant' free the gnm_block until all the conns have released their
+	/* we can't free the gnm_block until all the conns have released their
 	 * purgatory holds. While we have purgatory holds, we might check the conn
 	 * RX mailbox during the CLOSING process. It is possible that kgni might
 	 * try to look into the RX side for credits when sending the CLOSE msg too */
@@ -667,7 +667,7 @@ kgnilnd_free_phys_fmablk(kgn_device_t *device)
 	mutex_unlock(&device->gnd_fmablk_mutex);
 }
 
-/* kgnilnd dgram nid->struct managment */
+/* kgnilnd dgram nid->struct management */
 
 static inline struct list_head *
 kgnilnd_nid2dgramlist(kgn_device_t *dev, lnet_nid_t nid)
@@ -932,7 +932,7 @@ kgnilnd_unpack_connreq(kgn_dgram_t *dgram)
 	}
 
 	if (connreq->gncr_peerstamp == 0 || connreq->gncr_connstamp == 0) {
-		CERROR("Recived bad timestamps peer %llu conn %llu\n",
+		CERROR("Received bad timestamps peer %llu conn %llu\n",
 		connreq->gncr_peerstamp, connreq->gncr_connstamp);
 		return -EPROTO;
 	}
@@ -1005,7 +1005,7 @@ kgnilnd_process_dgram(kgn_dgram_t *dgram, gni_post_state_t post_state)
 
 	case GNI_POST_TERMINATED:
 		/* we've called cancel and it is done or remote guy called cancel and
-		 * we've receved it on a WC dgram */
+		 * we've received it on a WC dgram */
 #if 0
 		/* we are seeing weird terminations on non WC dgrams when we have not
 		 * canceled them */
@@ -1297,9 +1297,9 @@ kgnilnd_post_dgram(kgn_device_t *dev, lnet_nid_t dstnid, kgn_connreq_type_t type
 	}
 
 	/* we don't need to add earlier - if someone does del_peer during post,
-	 * that peer will get marked as unlinked and the callers wil take care of it.
+	 * that peer will get marked as unlinked and the callers will take care of it.
 	 * The dgram code is largely kgn_peer_t ignorant, so at worst, we'll just drop
-	 * the completed dgram later when we cant find a peer to stuff it into */
+	 * the completed dgram later when we can't find a peer to stuff it into */
 
 	spin_lock(&dev->gnd_dgram_lock);
 
@@ -1626,7 +1626,7 @@ kgnilnd_cancel_dgrams(kgn_device_t *dev)
 	 * dont care about connecting anymore.
 	 */
 
-	LASSERTF(kgnilnd_data.kgn_wc_kill == 1,"We didnt get called from base shutdown\n");
+	LASSERTF(kgnilnd_data.kgn_wc_kill == 1, "We didn't get called from base shutdown\n");
 
 	spin_lock(&dev->gnd_dgram_lock);
 
@@ -1854,7 +1854,7 @@ kgnilnd_finish_connect(kgn_dgram_t *dgram)
 	conn->gnc_last_rx = conn->gnc_last_rx_cq = jiffies;
 
 	/* last_tx is initialized to jiffies - (keepalive*2) so that if the NOOP fails it will
-	 * immediatly send a NOOP in the reaper thread during the call to
+	 * immediately send a NOOP in the reaper thread during the call to
 	 * kgnilnd_check_conn_timeouts_locked
 	 */
 	conn->gnc_last_tx = jiffies - (cfs_time_seconds(GNILND_TO2KA(conn->gnc_timeout)) * 2);
@@ -2354,7 +2354,7 @@ kgnilnd_start_outbound_dgrams(kgn_device_t *dev, unsigned long deadline)
 					peer, libcfs_nid2str(peer->gnp_nid), peer->gnp_connecting);
 				peer->gnp_connecting = GNILND_PEER_KILL;
 				spin_lock(&dev->gnd_connd_lock);
-				/* remove the peer ref frrom the cond list */
+				/* remove the peer ref from the connd list */
 				kgnilnd_peer_decref(peer);
 				/* let the system handle itself */
 			}
@@ -2369,8 +2369,8 @@ kgnilnd_start_outbound_dgrams(kgn_device_t *dev, unsigned long deadline)
 			CNETERR("could not start connecting to %s "
 				"rc %d: Will retry until TX timeout\n",
 			       libcfs_nid2str(peer->gnp_nid), rc);
-			/* It didnt post so just set connecting back to zero now.
-			 * The reaper will reattempt the connection if it needs too.
+			/* It didn't post so just set connecting back to zero now.
+			 * The reaper will retry the connection if it needs to.
 			 * If the peer needs death set it so the reaper will cleanup.
 			 */
 			write_lock(&kgnilnd_data.kgn_peer_conn_lock);

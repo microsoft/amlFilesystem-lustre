@@ -699,8 +699,8 @@ free_nidmasks(struct list_head *list)
 }
 
 /**
- * cfs_free_nidlist() - Frees nidrange strutures of @list.
- * @list: List fo free (struct nidrange)
+ * cfs_free_nidlist() - Frees nidrange structures of @list.
+ * @list: List to free (struct nidrange)
  *
  * For each struct nidrange structure found on @list it frees
  * addrrange list attached to it and frees the nidrange itself.
@@ -730,7 +730,7 @@ EXPORT_SYMBOL(cfs_free_nidlist);
  * Parses with rigorous syntax and overflow checking @orig into
  * \<nidrange\> [ ' ' \<nidrange\> ], compiles @orig into set of
  * structures and links that structure to @nidlist. The resulting
- * list can be used to match a NID againts set of NIDS defined by @orig.
+ * list can be used to match a NID against set of NIDS defined by @orig.
  * \see cfs_match_nid
  *
  * Return:
@@ -834,7 +834,7 @@ EXPORT_SYMBOL(cfs_match_nid);
  * cfs_print_network() - Print the network part of the nidrange @nr into the
  *                       specified @buffer.
  * @buffer: Buffer holding network part of nidrange [out]
- * @count: Max lenght to print
+ * @count: Max length to print
  * @nr: nidrange
  *
  * Return number of characters written

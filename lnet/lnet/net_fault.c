@@ -37,7 +37,7 @@ struct lnet_drop_rule {
 	 * seconds to drop the next message, it's exclusive with dr_drop_at
 	 */
 	time64_t			dr_drop_time;
-	/** baseline to caculate dr_drop_time */
+	/** baseline to calculate dr_drop_time */
 	time64_t			dr_time_base;
 	/** statistic of dropped messages */
 	struct lnet_fault_stat		dr_stat;
@@ -611,7 +611,7 @@ struct lnet_delay_rule {
 	 * seconds to delay the next message, it's exclusive with dl_delay_at
 	 */
 	time64_t			dl_delay_time;
-	/** baseline to caculate dl_delay_time */
+	/** baseline to calculate dl_delay_time */
 	time64_t			dl_time_base;
 	/** the next time in nanoseconds (monotonic) when we send the next
 	 * delayed message
@@ -632,13 +632,13 @@ struct delay_daemon_data {
 	spinlock_t		dd_lock;
 	/** scheduled delay rules (by timer) */
 	struct list_head	dd_sched_rules;
-	/** deamon thread sleeps at here */
+	/** daemon thread sleeps at here */
 	wait_queue_head_t	dd_waitq;
-	/** controler (lctl command) wait at here */
+	/** controller (lctl command) wait at here */
 	wait_queue_head_t	dd_ctl_waitq;
-	/** deamon is running */
+	/** daemon is running */
 	unsigned int		dd_running;
-	/** deamon stopped */
+	/** daemon stopped */
 	unsigned int		dd_stopped;
 };
 
@@ -914,7 +914,7 @@ lnet_delay_rule_check(void)
 		delayed_msg_process(&msgs, false);
 }
 
-/* deamon thread to handle delayed messages */
+/* daemon thread to handle delayed messages */
 static int
 lnet_delay_rule_daemon(void *arg)
 {

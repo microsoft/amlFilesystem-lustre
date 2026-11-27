@@ -519,7 +519,7 @@ void libcfs_debug_dumplog(void)
 	 * might be elevated, and so we won't actually wait here.
 	 * So we reinit the completion to ensure we wait for
 	 * one thread to complete, though it might not be the one
-	 * we start if there are overlaping thread.
+	 * we start if there are overlapping threads.
 	 */
 	reinit_completion(&debug_complete);
 	dumper = kthread_run(libcfs_debug_dumplog_thread,

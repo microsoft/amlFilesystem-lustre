@@ -68,7 +68,7 @@ static DECLARE_RWSEM(cfs_tracefile_sem);
 
 /* trace file lock routines */
 /* The walking argument indicates the locking comes from all tcd types
- * iterator and we must lock it and dissable local irqs to avoid deadlocks
+ * iterator and we must lock it and disable local irqs to avoid deadlocks
  * with other interrupt locks that might be happening. See LU-1311
  * for details.
  */

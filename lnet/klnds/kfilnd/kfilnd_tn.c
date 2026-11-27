@@ -67,7 +67,7 @@ static void kfilnd_tn_pack_hello_req(struct kfilnd_transaction *tn)
 	/* Pack the transport header. */
 	msg->magic = KFILND_MSG_MAGIC;
 
-	/* Mesage version zero is only valid for hello requests. */
+	/* Message version zero is only valid for hello requests. */
 	msg->version = 0;
 	msg->type = KFILND_MSG_HELLO_REQ;
 	msg->nob = sizeof(struct kfilnd_hello_msg) +
@@ -97,7 +97,7 @@ static void kfilnd_tn_pack_hello_rsp(struct kfilnd_transaction *tn)
 	/* Pack the transport header. */
 	msg->magic = KFILND_MSG_MAGIC;
 
-	/* Mesage version zero is only valid for hello requests. */
+	/* Message version zero is only valid for hello requests. */
 	msg->version = 0;
 	msg->type = KFILND_MSG_HELLO_RSP;
 	msg->nob = sizeof(struct kfilnd_hello_msg) +
@@ -646,7 +646,7 @@ static int kfilnd_tn_state_tagged_recv_posted(struct kfilnd_transaction *tn,
 						LNET_MSG_STATUS_LOCAL_ERROR);
 			kfilnd_tn_state_change(tn, TN_STATE_SEND_FAILED);
 
-			/* Propogate TN_EVENT_INIT_BULK event to
+			/* Propagate TN_EVENT_INIT_BULK event to
 			 * TN_STATE_SEND_FAILED handler.
 			 */
 			return kfilnd_tn_state_send_failed(tn, event, rc,
@@ -794,7 +794,7 @@ static int kfilnd_tn_state_idle(struct kfilnd_transaction *tn,
 		case 0:
 			kfilnd_tn_state_change(tn, TN_STATE_TAGGED_RECV_POSTED);
 
-			/* Propogate TN_EVENT_INIT_BULK event to
+			/* Propagate TN_EVENT_INIT_BULK event to
 			 * TN_STATE_TAGGED_RECV_POSTED handler.
 			 */
 			return kfilnd_tn_state_tagged_recv_posted(tn, event,
@@ -1304,7 +1304,7 @@ static int kfilnd_tn_state_wait_tag_rma_comp(struct kfilnd_transaction *tn,
 			hstatus = LNET_MSG_STATUS_REMOTE_ERROR;
 
 		kfilnd_tn_status_update(tn, status, hstatus);
-		/* This event occurrs at the target of a bulk LNetPut/Get.
+		/* This event occurs at the target of a bulk LNetPut/Get.
 		 * Since the target did not generate the RKEY, we needn't
 		 * delete the peer.
 		 */
@@ -1389,7 +1389,7 @@ static int kfilnd_tn_state_wait_tag_comp(struct kfilnd_transaction *tn,
 			hstatus = LNET_MSG_STATUS_REMOTE_ERROR;
 
 		kfilnd_tn_status_update(tn, status, hstatus);
-		/* This event occurrs at the target of a bulk LNetPut/Get.
+		/* This event occurs at the target of a bulk LNetPut/Get.
 		 * Since the target did not generate the RKEY, we needn't
 		 * delete the peer.
 		 */

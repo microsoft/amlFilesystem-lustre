@@ -58,7 +58,7 @@ lnet_response_tracking_enabled(__u32 msg_type, unsigned int md_options)
 		return false;
 
 	if (md_options & LNET_MD_TRACK_RESPONSE)
-		/* Explicity enabled in MD options */
+		/* Explicitly enabled in MD options */
 		return true;
 
 	if (lnet_response_tracking == 3)
@@ -1172,7 +1172,7 @@ lnet_select_peer_ni(struct lnet_ni *best_ni, struct lnet_nid *dst_nid,
 
 	while ((lpni = lnet_get_next_peer_ni_locked(peer, peer_net, lpni))) {
 		/*
-		 * if the best_ni we've chosen aleady has this lpni
+		 * if the best_ni we've chosen already has this lpni
 		 * preferred, then let's use it
 		 */
 		if (best_ni) {
@@ -2241,7 +2241,7 @@ use_lpn:
 	/*
 	 * If the router checker is not active then discover the gateway here.
 	 * This ensures we are able to take advantage of multi-rail routing, but
-	 * if the router checker is active then we do not unecessarily delay
+	 * if the router checker is active then we do not unnecessarily delay
 	 * messages while the gateway is being checked by the dedicated monitor
 	 * thread.
 	 *

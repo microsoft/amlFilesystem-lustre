@@ -173,7 +173,7 @@ u16 kfilnd_peer_target_rx_base(struct kfilnd_peer *kp)
  * @dev: Device used to lookup peer.
  * @nid: LNet NID of peer.
  *
- * Return: On success, pointer to a valid peer structed. Else, ERR_PTR.
+ * Return: On success, pointer to a valid peer structure. Else, ERR_PTR.
  */
 struct kfilnd_peer *kfilnd_peer_get(struct kfilnd_dev *dev, lnet_nid_t nid)
 {

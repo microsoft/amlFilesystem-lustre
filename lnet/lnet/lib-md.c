@@ -379,7 +379,7 @@ EXPORT_SYMBOL(LNetMDAttach);
 /**
  * LNetMDBind() - Create a "free floating" memory descriptor (RDMA)
  * @umd: memory descriptor
- * @unlink: memory descripto for unlink
+ * @unlink: memory descriptor for unlink
  * @handle: On successful returns, a handle to the newly created MD is saved
  *          here. This handle can be used later in LNetMDUnlink(), LNetPut(),
  *          and LNetGet() operations [out]

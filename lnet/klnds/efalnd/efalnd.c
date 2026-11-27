@@ -69,7 +69,7 @@ kefalnd_msgtype2str(int type)
 	};
 
 	if (type >= EFALND_MSG_MAX)
-		return "UKNOWN";
+		return "UNKNOWN";
 
 	return msg_name[type];
 }
@@ -2110,7 +2110,7 @@ kefalnd_scheduler(void *arg)
 
 	rc = cfs_cpt_bind(lnet_cpt_table(), sched->cpt);
 	if (rc != 0)
-		CWARN("Failed to bind shceduler thread to CPU partition %d\n",
+		CWARN("Failed to bind scheduler thread to CPU partition %d\n",
 		      sched->cpt);
 
 	init_wait(&wait);
@@ -3242,7 +3242,7 @@ kefalnd_base_startup(void)
 	if (rc)
 		goto err_module;
 
-	/* allocate a shceduler per NUMA node (cpt) */
+	/* allocate a scheduler per NUMA node (cpt) */
 	kefalnd.scheds = cfs_percpt_alloc(lnet_cpt_table(), sizeof(*sched));
 	if (!kefalnd.scheds) {
 		rc = -ENOMEM;

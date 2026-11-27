@@ -171,7 +171,7 @@ _kgnilnd_schedule_conn(kgn_conn_t *conn, const char *caller, int line, int refhe
 		 * the scheduler thread wakeup */
 		if (!refheld) {
 			/* Add a reference to the conn if we are not holding a reference
-			 * already from the exisiting scheduler. We now use the same
+			 * already from the existing scheduler. We now use the same
 			 * reference if we need to reschedule a conn while in a scheduler
 			 * thread.
 			 */
@@ -1347,7 +1347,7 @@ kgnilnd_sendmsg_nolock(kgn_tx_t *tx, void *immediate, unsigned int immediatenob,
 
 	if (time_after_eq(now, newest_last_rx + GNILND_TIMEOUTRX(timeout))) {
 		GNIDBG_CONN(D_NETERROR|D_CONSOLE, conn,
-			    "Cant send to %s after timeout lapse of %lu; TO %lu\n",
+			    "Can't send to %s after timeout lapse of %lu; TO %lu\n",
 		libcfs_nid2str(conn->gnc_peer->gnp_nid),
 		cfs_duration_sec(now - newest_last_rx),
 		cfs_duration_sec(GNILND_TIMEOUTRX(timeout)));
@@ -2252,7 +2252,7 @@ kgnilnd_eager_recv(struct lnet_ni *ni, void *private, struct lnet_msg *lntmsg,
 			rxmsg->gnm_payload_len);
 		return -EPROTO;
 	}
-	/* Grab a read lock so the connection doesnt disappear on us
+	/* Grab a read lock so the connection doesn't disappear on us
 	 * while we look it up
 	 */
 	read_lock(&kgnilnd_data.kgn_peer_conn_lock);
@@ -2269,7 +2269,7 @@ kgnilnd_eager_recv(struct lnet_ni *ni, void *private, struct lnet_msg *lntmsg,
 	if (!peer || !found_conn
 	    || found_conn->gnc_peer_connstamp != rxmsg->gnm_connstamp) {
 		read_unlock(&kgnilnd_data.kgn_peer_conn_lock);
-		CERROR("Couldnt find matching peer %p or conn %p / %p\n",
+		CERROR("Couldn't find matching peer %p or conn %p / %p\n",
 			peer, conn, found_conn);
 		if (found_conn) {
 			CERROR("Unexpected connstamp %#llx(%#llx expected) from %s\n",
@@ -2825,7 +2825,7 @@ kgnilnd_check_peer_timeouts_locked(kgn_peer_t *peer, struct list_head *todie,
 			 */
 
 			if (conn->gnc_state != GNILND_CONN_DONE) {
-				/* Skip over conns that are currently not DONE. If they arent already scheduled
+				/* Skip over conns that are currently not DONE. If they aren't already scheduled
 				 * for completion something in the state machine is broken.
 				 */
 				continue;
@@ -3519,7 +3519,7 @@ int
 kgnilnd_send_mapped_tx(kgn_tx_t *tx, int try_map_if_full)
 {
 	/* slight bit of race if multiple people calling, but at worst we'll have
-	 * order altered just a bit... which would not be determenistic anyways */
+	 * order altered just a bit... which would not be deterministic anyways */
 	int     rc = atomic_read(&tx->tx_conn->gnc_device->gnd_nq_map);
 
 	GNIDBG_TX(D_NET, tx, "try %d nq_map %d", try_map_if_full, rc);
@@ -3556,7 +3556,7 @@ kgnilnd_send_mapped_tx(kgn_tx_t *tx, int try_map_if_full)
 	/* GET_REQ and PUT_ACK are outbound messages sending our mapping key to
 	 * remote node where the RDMA will be started
 	 * Special case -EAGAIN logic - this should just queued as if the mapping couldn't
-	 * be satisified. The rest of the errors are "hard" errors that require
+	 * be satisfied. The rest of the errors are "hard" errors that require
 	 * upper layers to handle themselves.
 	 * If kgnilnd_post_rdma returns a resource error, kgnilnd_rdma will put
 	 * the tx back on the TX_MAPQ. When this tx is pulled back off the MAPQ,
@@ -3662,7 +3662,7 @@ kgnilnd_process_fmaq(kgn_conn_t *conn)
 	 *       as I start closing because I'll get scheduled to send the
 	 *       close anyway. */
 
-	/* Short circuit if the ep_handle is null we cant send anyway. */
+	/* Short circuit if the ep_handle is null we can't send anyway. */
 	if (conn->gnc_ephandle == NULL)
 		return;
 
@@ -3821,7 +3821,7 @@ kgnilnd_process_rdmaq(kgn_device_t *dev)
 			}
 
 			/* roll current outstanding forward to make sure we carry outstanding
-			 * committment forward
+			 * commitment forward
 			 * new_ok starts out as the whole interval value
 			 *  - first subtract bytes_out from last interval, as that would push us over
 			 *    strict limits for this interval
@@ -4044,7 +4044,7 @@ kgnilnd_check_fma_rx(kgn_conn_t *conn)
 
 	/* We check here when the last time we received an rx, we do this before
 	 * we call getnext in case the thread has been blocked for a while. If we
-	 * havent received an rx since our timeout value we close the connection
+	 * haven't received an rx since our timeout value we close the connection
 	 * as we should assume the other side has closed the connection. This will
 	 * stop us from sending replies to a mailbox that is already in purgatory.
 	 */
@@ -4058,7 +4058,7 @@ kgnilnd_check_fma_rx(kgn_conn_t *conn)
 	}
 
 	if (time_after_eq(timestamp, newest_last_rx + (GNILND_TIMEOUTRX(timeout)))) {
-		GNIDBG_CONN(D_NETERROR|D_CONSOLE, conn, "Cant receive from %s after timeout lapse of %lu; TO %lu",
+		GNIDBG_CONN(D_NETERROR|D_CONSOLE, conn, "Can't receive from %s after timeout lapse of %lu; TO %lu",
 		libcfs_nid2str(conn->gnc_peer->gnp_nid),
 		cfs_duration_sec(timestamp - newest_last_rx),
 		cfs_duration_sec(GNILND_TIMEOUTRX(timeout)));
@@ -4593,7 +4593,9 @@ kgnilnd_send_conn_close(kgn_conn_t *conn)
 				} else if (!rc) {
 					rc = kgnilnd_sendmsg(tx, NULL, 0, NULL, GNILND_TX_FMAQ);
 					if (rc) {
-						/* It wasnt sent and we dont care. */
+						/* It wasn't sent and we
+						 * don't care.
+						 */
 						kgnilnd_tx_done(tx, rc);
 					}
 				}
@@ -4715,8 +4717,8 @@ kgnilnd_process_mapped_tx(kgn_device_t *dev)
 			/* carp, failure we can't handle */
 			kgnilnd_tx_done(tx, rc);
 			spin_lock(&dev->gnd_lock);
-			/* reset map attempts back to zero we dont know what happened but it
-			 * wasnt a failed mapping
+			/* reset map attempts back to zero we don't know what
+			 * happened but it wasn't a failed mapping
 			 */
 			dev->gnd_map_attempt = 0;
 			continue;
@@ -4962,7 +4964,7 @@ kgnilnd_scheduler(void *arg)
 		 * to it are gone, so these checks should be safe
 		 * even if run in parallel with the CQ checking functions
 		 * _AND_ a thread that processes the CLOSED->DONE
-		 * transistion
+		 * transition
 		 * ...should.... */
 
 		up_read(&dev->gnd_conn_sem);
@@ -5003,7 +5005,7 @@ kgnilnd_scheduler(void *arg)
 		if ((busy_loops >= *kgnilnd_tunables.kgn_loops) ||
 		   time_after_eq(jiffies, deadline)) {
 			CDEBUG(D_INFO,
-			       "yeilding: found_work %d busy_loops %d\n",
+			       "yielding: found_work %d busy_loops %d\n",
 			       found_work, busy_loops);
 			busy_loops = 0;
 			/* use yield if we are bailing due to busy_loops
@@ -5017,7 +5019,7 @@ kgnilnd_scheduler(void *arg)
 			atomic_inc(&dev->gnd_n_yield);
 			kgnilnd_data.kgn_last_condresched = jiffies;
 			yield();
-			CDEBUG(D_INFO, "awake after yeild\n");
+			CDEBUG(D_INFO, "awake after yield\n");
 			deadline = jiffies + cfs_time_seconds(*kgnilnd_tunables.kgn_sched_timeout);
 		} else if (found_work == GNILND_DEV_IDLE) {
 			/* busy_loops is low and there is nothing to do,

@@ -155,7 +155,7 @@ struct kefa_tunables {
 	char **kefa_ipif_name;
 };
 
-/* global singelton EFA data */
+/* global singleton EFA data */
 struct kefa_data {
 	enum efalnd_init_state init_state;	/* init state of global data */
 	struct kefa_sched **scheds;		/* global schedulers */

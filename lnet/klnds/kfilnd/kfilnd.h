@@ -815,7 +815,7 @@ struct kfilnd_transaction {
 	u32			tn_response_session_key;
 
 	/* Immediate data used to convey transaction state from LNet target to
-	 * LNet intiator.
+	 * LNet initiator.
 	 */
 	u64 tagged_data;
 
