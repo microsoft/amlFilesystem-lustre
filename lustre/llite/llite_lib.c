@@ -74,6 +74,41 @@ static const struct rhashtable_params proj_sfs_cache_params = {
 	.head_offset	= offsetof(struct proj_sfs_cache, psc_linkage),
 };
 
+/* the credentials that the MDT checks before each request */
+struct ll_identity_key {
+	u32			lik_uid;
+	u32			lik_gid;
+	u32			lik_fsuid;
+	u32			lik_fsgid;
+	u32			lik_cap;	/* CAP_DAC_READ_SEARCH raised */
+};
+
+/*
+ * A user that the MDT accepted (lie_expire != 0), or that a thread is
+ * checking with the MDT (LL_IDENTITY_CHECKING), see ll_identity_check().
+ * Entries are added, claimed and removed under ll_identity_lock, and
+ * looked up under RCU.  Only the thread that set LL_IDENTITY_CHECKING
+ * may set lie_expire or remove that entry, while ll_identity_expire_all()
+ * may clear lie_expire at any time.
+ */
+struct ll_identity_entry {
+	struct ll_identity_key	lie_key;
+	struct rhash_head	lie_linkage;
+	struct rcu_head		lie_rcu;
+	time64_t		lie_expire;	/* ktime_get_seconds(), or 0 */
+	unsigned long		lie_flags;
+};
+
+#define LL_IDENTITY_CHECKING	0	/* bit in lie_flags */
+#define LL_IDENTITY_KEPT	1	/* last answer kept, MDT unreachable */
+#define LL_IDENTITY_MAX		4096	/* entries kept per mount */
+
+static const struct rhashtable_params ll_identity_params = {
+	.key_len	= sizeof(struct ll_identity_key),
+	.key_offset	= offsetof(struct ll_identity_entry, lie_key),
+	.head_offset	= offsetof(struct ll_identity_entry, lie_linkage),
+};
+
 /*
  * If there is only one number of core visible to Lustre,
  * async readahead will be disabled, to avoid massive over
@@ -240,9 +275,19 @@ static struct ll_sb_info *ll_init_sbi(struct lustre_sb_info *lsi)
 	rc = rhashtable_init(&sbi->ll_proj_sfs_htable, &proj_sfs_cache_params);
 	LASSERT(rc == 0);
 
+	sbi->ll_identity_check_expire = SBI_DEFAULT_IDENTITY_CHECK_EXPIRE;
+	spin_lock_init(&sbi->ll_identity_lock);
+	init_waitqueue_head(&sbi->ll_identity_waitq);
+	rc = rhashtable_init(&sbi->ll_identity_htable, &ll_identity_params);
+	if (rc) {
+		rhashtable_destroy(&sbi->ll_proj_sfs_htable);
+		GOTO(out_destroy_ra, rc);
+	}
+
 	RETURN(sbi);
 out_destroy_ra:
 	OBD_FREE(sbi->ll_foreign_symlink_prefix, sizeof("/mnt/"));
+	OBD_FREE(sbi->ll_foreign_symlink_upcall, sizeof("none"));
 	if (sbi->ll_cache) {
 		cl_cache_decref(sbi->ll_cache);
 		sbi->ll_cache = NULL;
@@ -262,6 +307,13 @@ static void proj_sfs_free(void *psa, void *arg)
 	OBD_FREE_PTR(ps);
 }
 
+static void ll_identity_free(void *entry, void *arg)
+{
+	struct ll_identity_entry *lie = entry;
+
+	OBD_FREE_PTR(lie);
+}
+
 static void ll_free_sbi(struct super_block *sb)
 {
 	struct ll_sb_info *sbi = ll_s2sbi(sb);
@@ -271,6 +323,8 @@ static void ll_free_sbi(struct super_block *sb)
 	if (sbi != NULL) {
 		rhashtable_free_and_destroy(&sbi->ll_proj_sfs_htable,
 					    proj_sfs_free, NULL);
+		rhashtable_free_and_destroy(&sbi->ll_identity_htable,
+					    ll_identity_free, NULL);
 		if (!list_empty(&sbi->ll_squash.rsi_nosquash_nids))
 			cfs_free_nidlist(&sbi->ll_squash.rsi_nosquash_nids);
 		if (sbi->ll_ra_info.ll_readahead_wq)
@@ -4946,6 +5000,346 @@ ssize_t ll_copy_user_md(const struct lov_user_md __user *md,
 	}
 
 	RETURN(lum_size);
+}
+
+/**
+ * ll_identity_verify() - ask the MDT whether it accepts the current user
+ * @inode: any inode of the filesystem
+ * @no_delay: fail at once if the MDT is not connected
+ *
+ * Send a getattr of the filesystem root with the credentials of the
+ * caller.  The MDT checks the user (nodemap deny_unknown, identity upcall)
+ * for each request, so this fails with -EACCES when the MDT would refuse
+ * any other request from this user.
+ *
+ * Return: 0 if accepted, -EACCES if refused, other negative errno on error
+ */
+static int ll_identity_verify(struct inode *inode, bool no_delay)
+{
+	struct inode *root = d_inode(inode->i_sb->s_root);
+	struct ptlrpc_request *req = NULL;
+	struct md_op_data *op_data;
+	int rc;
+
+	op_data = ll_prep_md_op_data(NULL, root, NULL, NULL, 0, 0,
+				     LUSTRE_OPC_ANY, NULL);
+	if (IS_ERR(op_data))
+		return PTR_ERR(op_data);
+
+	op_data->op_valid = OBD_MD_FLFLAGS;
+	if (no_delay)
+		op_data->op_flags |= MF_GETATTR_NO_DELAY;
+	rc = md_getattr(ll_i2mdexp(root), op_data, &req);
+	ll_finish_md_op_data(op_data);
+	ptlrpc_req_put(req);
+
+	return rc;
+}
+
+/* remove expired entries, at most once a second, called under the lock */
+static void ll_identity_purge(struct ll_sb_info *sbi, time64_t now)
+{
+	struct ll_identity_entry *lie;
+	struct rhashtable_iter iter;
+
+	if (sbi->ll_identity_purged == now)
+		return;
+	sbi->ll_identity_purged = now;
+
+	rhashtable_walk_enter(&sbi->ll_identity_htable, &iter);
+	rhashtable_walk_start(&iter);
+	while ((lie = rhashtable_walk_next(&iter)) != NULL) {
+		if (IS_ERR(lie)) {
+			if (PTR_ERR(lie) == -EAGAIN)
+				continue;
+			break;
+		}
+		if (lie->lie_expire > now ||
+		    test_bit(LL_IDENTITY_CHECKING, &lie->lie_flags))
+			continue;
+		rhashtable_remove_fast(&sbi->ll_identity_htable,
+				       &lie->lie_linkage, ll_identity_params);
+		OBD_FREE_RCU(lie, sizeof(*lie), lie_rcu);
+	}
+	rhashtable_walk_stop(&iter);
+	rhashtable_walk_exit(&iter);
+}
+
+/* an expired answer may still be used for one more period */
+static bool ll_identity_stale(const struct ll_identity_entry *lie,
+			      time64_t now, unsigned int expire)
+{
+	time64_t lie_expire = READ_ONCE(lie->lie_expire);
+
+	return lie_expire && now < lie_expire + expire;
+}
+
+static bool ll_identity_checking(struct ll_sb_info *sbi,
+				 const struct ll_identity_key *key)
+{
+	struct ll_identity_entry *lie;
+	bool checking;
+
+	rcu_read_lock();
+	lie = rhashtable_lookup(&sbi->ll_identity_htable, key,
+				ll_identity_params);
+	checking = lie && test_bit(LL_IDENTITY_CHECKING, &lie->lie_flags);
+	rcu_read_unlock();
+
+	return checking;
+}
+
+/**
+ * ll_identity_claim() - find out which thread checks a user with the MDT
+ * @sbi: superblock info
+ * @key: credentials of the user
+ * @expire: seconds to trust an accepted user
+ * @liep: entry to give to ll_identity_done(), if 1 is returned
+ * @gen: ll_identity_gen when the entry was claimed
+ *
+ * Only one thread asks the MDT about a user at a time.  Meanwhile, the
+ * other threads of a user that the MDT accepted in the last period keep
+ * that answer, and the other threads of a new user wait for the answer.
+ *
+ * Return: 1 if the caller must check the user with the MDT and then call
+ * ll_identity_done() (*@liep is NULL if the user cannot be added to the
+ * table), 0 if the user is accepted, negative errno on error
+ */
+static int ll_identity_claim(struct ll_sb_info *sbi,
+			     const struct ll_identity_key *key,
+			     unsigned int expire,
+			     struct ll_identity_entry **liep, u64 *gen)
+{
+	struct rhashtable *htable = &sbi->ll_identity_htable;
+	struct ll_identity_entry *new = NULL;
+	struct ll_identity_entry *lie;
+	time64_t now;
+	int rc;
+
+again:
+	now = ktime_get_seconds();
+	spin_lock(&sbi->ll_identity_lock);
+	lie = rhashtable_lookup_fast(htable, key, ll_identity_params);
+	if (lie) {
+		if (lie->lie_expire > now)
+			GOTO(out_unlock, rc = 0);
+		if (!test_and_set_bit(LL_IDENTITY_CHECKING, &lie->lie_flags))
+			GOTO(out_claimed, rc = 1);
+		/* another thread refreshes the answer for this user */
+		if (ll_identity_stale(lie, now, expire))
+			GOTO(out_unlock, rc = 0);
+
+		/* another thread checks this new user, wait for the answer */
+		spin_unlock(&sbi->ll_identity_lock);
+		rc = l_wait_event_abortable(sbi->ll_identity_waitq,
+					    !ll_identity_checking(sbi, key));
+		if (rc)
+			GOTO(out_free, rc);
+		goto again;
+	}
+
+	if (!new) {
+		spin_unlock(&sbi->ll_identity_lock);
+		OBD_ALLOC_PTR(new);
+		if (!new)
+			return -ENOMEM;
+		new->lie_key = *key;
+		set_bit(LL_IDENTITY_CHECKING, &new->lie_flags);
+		goto again;
+	}
+
+	if (atomic_read(&htable->nelems) >= LL_IDENTITY_MAX)
+		ll_identity_purge(sbi, now);
+	rc = -ENOSPC;
+	if (atomic_read(&htable->nelems) < LL_IDENTITY_MAX)
+		rc = rhashtable_insert_fast(htable, &new->lie_linkage,
+					    ll_identity_params);
+	/* if the user cannot be added, check without remembering the answer */
+	if (rc)
+		GOTO(out_unlock, rc = 1);
+	lie = new;
+	new = NULL;
+	rc = 1;
+out_claimed:
+	*gen = sbi->ll_identity_gen;
+out_unlock:
+	spin_unlock(&sbi->ll_identity_lock);
+out_free:
+	if (new)
+		OBD_FREE_PTR(new);
+	*liep = lie;
+
+	return rc;
+}
+
+/* the MDT could not be asked, as opposed to refusing the user */
+static bool ll_identity_unreachable(int rc)
+{
+	switch (rc) {
+	case -EAGAIN:
+	case -EINTR:
+	case -EIO:
+	case -ENOMEM:
+	case -ENOTCONN:
+	case -ERESTARTSYS:
+	case -ESHUTDOWN:
+	case -ETIMEDOUT:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/**
+ * ll_identity_done() - record the answer of the MDT about a user
+ * @sbi: superblock info
+ * @lie: entry claimed by ll_identity_claim(), or NULL
+ * @gen: ll_identity_gen when @lie was claimed
+ * @rc: answer of the MDT
+ * @expire: seconds to trust an accepted user
+ * @stale: the last answer could still be used when the check started
+ *
+ * If the MDT cannot be reached and @stale is set, keep the last answer
+ * for a user that it accepted, for one more period from the first such
+ * failure, unless ll_identity_expire_all() was called meanwhile.
+ *
+ * Return: 0 if the user is accepted, negative errno otherwise
+ */
+static int ll_identity_done(struct ll_sb_info *sbi,
+			    struct ll_identity_entry *lie, u64 gen, int rc,
+			    unsigned int expire, bool stale)
+{
+	/* spread the next checks of many clients over time */
+	unsigned int jitter = get_random_u32_below(expire / 8 + 1);
+	time64_t now;
+
+	if (!lie)
+		return rc;
+
+	spin_lock(&sbi->ll_identity_lock);
+	now = ktime_get_seconds();
+	if (rc == 0) {
+		/* an answer from before ll_identity_expire_all() is not kept */
+		if (gen == sbi->ll_identity_gen) {
+			WRITE_ONCE(lie->lie_expire, now + expire - jitter);
+			clear_bit(LL_IDENTITY_KEPT, &lie->lie_flags);
+		}
+	} else if (ll_identity_unreachable(rc) && stale && lie->lie_expire) {
+		/* keep it for one period from when the MDT was found to be
+		 * unreachable, as the failed RPC may have used up the rest
+		 */
+		if (!test_and_set_bit(LL_IDENTITY_KEPT, &lie->lie_flags))
+			WRITE_ONCE(lie->lie_expire, now);
+		rc = 0;
+	} else {
+		/* refused users are not remembered */
+		rhashtable_remove_fast(&sbi->ll_identity_htable,
+				       &lie->lie_linkage, ll_identity_params);
+		OBD_FREE_RCU(lie, sizeof(*lie), lie_rcu);
+		lie = NULL;
+	}
+	if (lie)
+		clear_bit(LL_IDENTITY_CHECKING, &lie->lie_flags);
+	spin_unlock(&sbi->ll_identity_lock);
+	wake_up_all(&sbi->ll_identity_waitq);
+
+	return rc;
+}
+
+/**
+ * ll_identity_check() - check that the MDT accepts requests from this user
+ * @inode: inode being accessed
+ *
+ * The MDT can refuse every request from a user, e.g. a user who is not
+ * mapped in a nodemap with deny_unknown set, or who is unknown to the
+ * identity upcall.  Data cached on the client for other users must not
+ * decide how this user is treated, so ask the MDT about each user, and
+ * trust an accepted user for ll_identity_check_expire seconds.
+ * A refused user is asked about again on each access, as it would be
+ * without any cached data.  Root with CAP_SYS_ADMIN in the initial user
+ * namespace is not checked: it controls this client, and so this check.
+ *
+ * When the answer for a user expires, it is refreshed without waiting for
+ * a disconnected MDT.  If the MDT cannot be reached, the last answer is
+ * kept for one more period from when that is found.
+ *
+ * Return: 0 if the MDT accepts the user or the check is disabled,
+ * -EACCES if the MDT refuses the user, other negative errno on error
+ */
+int ll_identity_check(struct inode *inode)
+{
+	struct ll_sb_info *sbi = ll_i2sbi(inode);
+	unsigned int expire = READ_ONCE(sbi->ll_identity_check_expire);
+	const struct cred *cred = current_cred();
+	struct ll_identity_key key = { 0 };
+	struct ll_identity_entry *lie;
+	bool accepted;
+	u64 gen = 0;
+	int rc;
+
+	if (!expire)
+		return 0;
+	/* root with CAP_SYS_ADMIN controls this client, and so this check */
+	if (uid_eq(cred->fsuid, GLOBAL_ROOT_UID) &&
+	    cred->user_ns == &init_user_ns &&
+	    cap_raised(cred->cap_effective, CAP_SYS_ADMIN))
+		return 0;
+
+	key.lik_uid = from_kuid(&init_user_ns, cred->uid);
+	key.lik_gid = from_kgid(&init_user_ns, cred->gid);
+	key.lik_fsuid = from_kuid(&init_user_ns, cred->fsuid);
+	key.lik_fsgid = from_kgid(&init_user_ns, cred->fsgid);
+	key.lik_cap = cap_raised(cred->cap_effective, CAP_DAC_READ_SEARCH);
+
+	rcu_read_lock();
+	lie = rhashtable_lookup(&sbi->ll_identity_htable, &key,
+				ll_identity_params);
+	accepted = lie && READ_ONCE(lie->lie_expire) > ktime_get_seconds();
+	rcu_read_unlock();
+	if (accepted)
+		return 0;
+
+	rc = ll_identity_claim(sbi, &key, expire, &lie, &gen);
+	if (rc <= 0)
+		return rc;
+
+	/* refresh an accepted user without waiting for a disconnected MDT */
+	accepted = lie && ll_identity_stale(lie, ktime_get_seconds(), expire);
+	rc = ll_identity_verify(inode, accepted);
+	CDEBUG(D_SEC, "%s: check uid %u fsuid %u fsgid %u with MDT: rc = %d\n",
+	       sbi->ll_fsname, key.lik_uid, key.lik_fsuid, key.lik_fsgid, rc);
+
+	return ll_identity_done(sbi, lie, gen, rc, expire, accepted);
+}
+
+/**
+ * ll_identity_expire_all() - expire all cached identity checks
+ * @sbi: superblock info
+ *
+ * Make each user be checked with the MDT again on its next access, e.g.
+ * after a nodemap change, and do not keep an answer that the MDT gives
+ * to a check already in progress.
+ */
+void ll_identity_expire_all(struct ll_sb_info *sbi)
+{
+	struct ll_identity_entry *lie;
+	struct rhashtable_iter iter;
+
+	spin_lock(&sbi->ll_identity_lock);
+	sbi->ll_identity_gen++;
+	rhashtable_walk_enter(&sbi->ll_identity_htable, &iter);
+	rhashtable_walk_start(&iter);
+	while ((lie = rhashtable_walk_next(&iter)) != NULL) {
+		if (IS_ERR(lie)) {
+			if (PTR_ERR(lie) == -EAGAIN)
+				continue;
+			break;
+		}
+		WRITE_ONCE(lie->lie_expire, 0);
+	}
+	rhashtable_walk_stop(&iter);
+	rhashtable_walk_exit(&iter);
+	spin_unlock(&sbi->ll_identity_lock);
 }
 
 /*

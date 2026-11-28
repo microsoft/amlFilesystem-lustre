@@ -1,0 +1,108 @@
+.TH LLITE.*.IDENTITY_CHECK_EXPIRE 4 2026-11-28 Lustre "Lustre Kernel Interfaces"
+.SH NAME
+llite.identity_check_expire \- how long to trust that the MDT accepts a user
+.SH SYNOPSIS
+.SY
+.BI "lctl get_param llite." INSTANCE .identity_check_expire
+.SY
+.BI "lctl set_param llite." INSTANCE .identity_check_expire= SECONDS
+.YS
+.SS PROPERTIES
+.TP
+.B Access Permissions
+.br
+.BR 644 " | " -rw-r--r--
+.TP
+.B Scope
+.br
+Per client mountpoint
+.TP
+.B Config
+.br
+Always present on client
+.TP
+.B Default
+.br
+.RB llite.*.identity_check_expire= 600
+.br
+.TP
+.B Valid Range
+.br
+.RB llite.*.identity_check_expire= 0
+to
+.B 4294967295
+seconds
+.SH DESCRIPTION
+The MDT can refuse every request from a user, for example a user that
+is not mapped in a nodemap with
+.B deny_unknown
+set (see
+.BR lctl-nodemap-modify (8)),
+or a user that the MDT identity upcall does not know (see
+.BR l_getidentity (8)).
+Without a request to the MDT, how the client treats such a user would
+depend on what it has cached for other users.
+.PP
+So when a user first accesses the filesystem, the client sends a
+request with the user's credentials to the MDT, and remembers the
+answer for about
+.I SECONDS
+seconds (up to 1/8 less, so that many clients do not all check again
+at the same time).
+While a user is remembered, only one thread asks the MDT about it at a
+time.
+A refused user is not remembered: it gets
+.B EACCES
+for every access, as if nothing was cached.
+Each user is identified by its real and filesystem user and group IDs,
+and whether it has the
+.B CAP_DAC_READ_SEARCH
+capability, so setuid and setgid programs are checked separately.
+.RB "Root (filesystem user ID 0 with the " CAP_SYS_ADMIN
+capability in the initial user namespace) is not checked, since it
+controls the client and this parameter.
+At most 4096 users are remembered per mountpoint, and other users are
+checked on each access.
+.PP
+Writing any value, even the current one, makes the client check every
+user with the MDT again on its next access, for example after a nodemap
+change.
+.IB SECONDS =0
+disables the check.
+.SS NOTE
+A user that the MDT no longer accepts can still access data cached on a
+client for up to
+.I SECONDS
+seconds.
+Reads, writes and other operations on files that the user already has
+open are not checked again
+.RB ( fstat (2)
+is).
+When the answer for a user expires and the MDT holding the root of the
+mount cannot be reached, the client keeps the last answer for up to
+.I SECONDS
+seconds from when it finds that out, which can take one RPC timeout if
+the client has not yet noticed that the MDT is gone.
+After that, and for a new user, the client waits for that MDT, as for
+any other metadata request.
+.SH MODULES
+This parameter is in the following modules:
+.EX
+.B llite.*.identity_check_expire
+.EE
+.SH EXAMPLES
+Check users with the MDT every 2 minutes:
+.EX
+.RB "client# " "lctl set_param llite.*.identity_check_expire=120"
+.EE
+.SH AVAILABILITY
+.B llite.*.identity_check_expire
+is part of the
+.BR lustre (7)
+filesystem package since release 2.18.0.
+.\" Added in commit 2.17.90
+.SH SEE ALSO
+.BR l_getidentity (8),
+.BR lctl-get_param (8),
+.BR lctl-nodemap-modify (8),
+.BR lctl-set_param (8)

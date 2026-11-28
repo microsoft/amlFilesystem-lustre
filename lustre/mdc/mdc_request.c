@@ -235,6 +235,12 @@ static int mdc_getattr(struct obd_export *exp, struct md_op_data *op_data,
 	/* LU-15245: avoid deadlock with modifying RPCs on MDS_REQUEST_PORTAL */
 	req->rq_request_portal = MDS_READPAGE_PORTAL;
 
+	/* fail at once if the MDT is not connected */
+	if (op_data->op_flags & MF_GETATTR_NO_DELAY) {
+		req->rq_no_delay = 1;
+		req->rq_no_resend = 1;
+	}
+
 again:
 	mdc_pack_body(&req->rq_pill, &op_data->op_fid1, op_data->op_valid,
 		      op_data->op_mode, -1, 0, op_data->op_projid);

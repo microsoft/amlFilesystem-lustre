@@ -7217,6 +7217,11 @@ int ll_getattr_dentry(struct dentry *de, struct kstat *stat, u32 request_mask,
 	       encode_fn_dentry(de), PFID(ll_inode2fid(inode)), inode,
 	       request_mask, flags, foreign);
 
+	/* stat of the mount point or by fd has no ll_inode_permission() */
+	rc = ll_identity_check(inode);
+	if (rc)
+		RETURN(rc);
+
 	/* The OST object(s) determine the file size, blocks and mtime. */
 	if (!(request_mask & STATX_SIZE || request_mask & STATX_BLOCKS ||
 	      request_mask & STATX_MTIME))
@@ -7629,6 +7634,11 @@ int ll_inode_permission(struct mnt_idmap *idmap, struct inode *inode, int mask)
 	/* for testing the MDS permission checks, see ll_setattr() */
 	if (CFS_FAIL_CHECK(CFS_FAIL_NAMED(LLITE_SKIP_PERM_CHECK)))
 		RETURN(0);
+
+	/* the MDT must accept this user, the cached mode is not enough */
+	rc = ll_identity_check(inode);
+	if (rc)
+		RETURN(rc);
 
 	/*
 	 * as root inode are NOT getting validated in lookup operation,

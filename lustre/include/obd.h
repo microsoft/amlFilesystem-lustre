@@ -1160,6 +1160,7 @@ enum md_op_flags {
 	MF_OPNAME_KMALLOCED	= BIT(8),
 	MF_SERVER_ENCCTX	= BIT(9),
 	MF_SERVER_SECCTX	= BIT(10),
+	MF_GETATTR_NO_DELAY	= BIT(11),
 };
 
 enum md_cli_flags {

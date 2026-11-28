@@ -1062,6 +1062,16 @@ struct ll_sb_info {
 	struct list_head	 ll_all_quota_list;
 
 	struct rhashtable	 ll_proj_sfs_htable;
+	/* users the MDT recently accepted, see ll_identity_check() */
+	struct rhashtable	 ll_identity_htable;
+	spinlock_t		 ll_identity_lock;
+	wait_queue_head_t	 ll_identity_waitq;
+	/* bumped by ll_identity_expire_all() */
+	u64			 ll_identity_gen;
+	/* last ll_identity_purge(), in seconds */
+	time64_t		 ll_identity_purged;
+	/* seconds to trust a check in ll_identity_htable, 0 to not check */
+	unsigned int		 ll_identity_check_expire;
 	/* SSK key id */
 	int			 ll_skid;
 	int			 ll_folio_min;
@@ -1074,6 +1084,8 @@ struct ll_sb_info {
 #define SBI_DEFAULT_OPENCACHE_THRESHOLD_COUNT	(5)
 #define SBI_DEFAULT_OPENCACHE_THRESHOLD_MS	(100) /* 0.1 second */
 #define SBI_DEFAULT_OPENCACHE_THRESHOLD_MAX_MS	(60000) /* 1 minute */
+
+#define SBI_DEFAULT_IDENTITY_CHECK_EXPIRE	(600) /* 10 minutes */
 
 /* per file-descriptor read-ahead data. */
 struct ll_readahead_state {
@@ -1667,6 +1679,8 @@ void ll_finish_md_op_data(struct md_op_data *op_data);
 int ll_get_obd_name(struct inode *inode, unsigned int cmd, void __user *arg);
 int ll_get_sb_uuid(struct inode *inode, void __user *arg);
 void ll_compute_rootsquash_state(struct ll_sb_info *sbi);
+int ll_identity_check(struct inode *inode);
+void ll_identity_expire_all(struct ll_sb_info *sbi);
 ssize_t ll_copy_user_md(const struct lov_user_md __user *md,
 			struct lov_user_md **kbuf);
 void ll_open_cleanup(struct super_block *sb, struct lookup_intent *it,

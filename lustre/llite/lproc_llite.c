@@ -1726,6 +1726,37 @@ static ssize_t statfs_max_age_store(struct kobject *kobj,
 }
 LUSTRE_RW_ATTR(statfs_max_age);
 
+static ssize_t identity_check_expire_show(struct kobject *kobj,
+					  struct attribute *attr, char *buf)
+{
+	struct ll_sb_info *sbi = container_of(kobj, struct ll_sb_info,
+					      ll_kset.kobj);
+
+	return scnprintf(buf, PAGE_SIZE, "%u\n",
+			 READ_ONCE(sbi->ll_identity_check_expire));
+}
+
+static ssize_t identity_check_expire_store(struct kobject *kobj,
+					   struct attribute *attr,
+					   const char *buffer, size_t count)
+{
+	struct ll_sb_info *sbi = container_of(kobj, struct ll_sb_info,
+					      ll_kset.kobj);
+	unsigned int val;
+	int rc;
+
+	rc = kstrtouint(buffer, 10, &val);
+	if (rc)
+		return rc;
+
+	WRITE_ONCE(sbi->ll_identity_check_expire, val);
+	/* check every user again, e.g. after a nodemap change */
+	ll_identity_expire_all(sbi);
+
+	return count;
+}
+LUSTRE_RW_ATTR(identity_check_expire);
+
 static ssize_t statfs_project_show(struct kobject *kobj,
 				  struct attribute *attr,
 				  char *buf)
@@ -2980,6 +3011,7 @@ static struct attribute *llite_attrs[] = {
 	&lustre_attr_hybrid_io.attr,
 	&lustre_attr_hybrid_io_write_threshold_bytes.attr,
 	&lustre_attr_hybrid_io_read_threshold_bytes.attr,
+	&lustre_attr_identity_check_expire.attr,
 	&lustre_attr_inode_cache.attr,
 	&lustre_attr_intent_mkdir.attr,
 	&lustre_attr_large_folios.attr,

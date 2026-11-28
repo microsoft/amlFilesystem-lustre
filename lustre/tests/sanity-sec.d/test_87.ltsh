@@ -1,0 +1,94 @@
+# ---
+# summary: user refused by the MDT is refused with data cached for others
+# jira: LU-20415
+# description: >
+#   With deny_unknown set on a nodemap, the MDT refuses every request
+#   from an unmapped user.  The client must refuse that user the same
+#   way after a mapped user on the same client has used a file, whatever
+#   locks, attributes and open handles the client has cached.  A user is
+#   checked again when its answer expires, and the last answer is kept
+#   while the MDT does not answer the check.
+# keywords: [llite, nodemap, opencache]
+# modifies: [nodemap, tunables]
+# observes: []
+# ...
+
+test_87() {
+	local param="llite.*.identity_check_expire"
+	local tf=$DIR/$tdir/$tfile
+	local nm=c0
+
+	# data made before the nodemap is set up, readable by everyone
+	$LFS mkdir -i 0 -c 1 $DIR/$tdir || error "mkdir $DIR/$tdir failed"
+	echo hi > $tf || error "create $tf failed"
+	chmod 0755 $DIR/$tdir || error "chmod $DIR/$tdir failed"
+	chmod 0644 $tf || error "chmod $tf failed"
+
+	# map only $ID0, so the MDT refuses every request from $ID1
+	stack_trap cleanup_local_client_nodemap
+	setup_local_client_nodemap $nm 1 0
+	do_facet mgs $LCTL nodemap_add_idmap --name $nm --idtype uid \
+		--idmap $ID0:$ID0 || error "add idmap $ID0 to $nm failed"
+	do_facet mgs $LCTL nodemap_modify --name $nm \
+		--property deny_unknown --value 1 ||
+		error "deny_unknown=1 on $nm failed"
+	wait_nm_sync $nm idmap
+	wait_nm_sync $nm deny_unknown
+
+	# check again the users that the MDT accepted before the change
+	local expire
+
+	expire=$($LCTL get_param -n $param 2>/dev/null | head -n1)
+	[[ -z "$expire" ]] || $LCTL set_param $param=$expire ||
+		error "set $param=$expire failed"
+
+	# refused without any cached data
+	cancel_lru_locks mdc
+	$RUNAS_CMD -u $ID1 stat $tf && error "uncached stat $tf as $ID1 worked"
+
+	# $ID0 caches the lock, the attributes and (opencache) the open handle
+	set_opencache 1
+	stack_trap restore_opencache
+	$RUNAS_CMD -u $ID0 stat $tf || error "stat $tf as $ID0 failed"
+	$RUNAS_CMD -u $ID0 cat $tf || error "cat $tf as $ID0 failed"
+
+	# still refused with the data cached for $ID0
+	$RUNAS_CMD -u $ID1 stat $tf && error "stat $tf as $ID1 worked"
+	$RUNAS_CMD -u $ID1 cat $tf && error "cat $tf as $ID1 worked"
+	$RUNAS_CMD -u $ID1 ls $DIR/$tdir && error "ls $tdir as $ID1 worked"
+	$RUNAS_CMD -u $ID1 stat $MOUNT && error "stat $MOUNT as $ID1 worked"
+
+	# and $ID0 is still accepted
+	$RUNAS_CMD -u $ID0 cat $tf || error "cat $tf as $ID0 failed again"
+
+	# $ID0 is checked again when its answer expires: refused once unmapped
+	stack_trap "$LCTL set_param $param=$expire"
+	$LCTL set_param $param=3 || error "set $param=3 failed"
+	$RUNAS_CMD -u $ID0 stat $tf || error "stat $tf as $ID0 failed (3s)"
+	do_facet mgs $LCTL nodemap_del_idmap --name $nm --idtype uid \
+		--idmap $ID0:$ID0 || error "del idmap $ID0 from $nm failed"
+	wait_nm_sync $nm idmap
+	sleep 4
+	$RUNAS_CMD -u $ID0 stat $tf && error "stat $tf as unmapped $ID0 worked"
+
+	# a refused user is not remembered, so mapping it again works at once
+	do_facet mgs $LCTL nodemap_add_idmap --name $nm --idtype uid \
+		--idmap $ID0:$ID0 || error "add idmap $ID0 to $nm again failed"
+	wait_nm_sync $nm idmap
+	$RUNAS_CMD -u $ID0 stat $tf || error "stat $tf as remapped $ID0 failed"
+
+	# an expired answer is kept while the MDT does not answer the check
+	debugsave
+	stack_trap debugrestore
+	$LCTL set_param -n debug=+sec
+	$LCTL clear
+	$LCTL set_param $param=8 || error "set $param=8 failed"
+	$RUNAS_CMD -u $ID0 stat $tf || error "stat $tf as $ID0 failed (8s)"
+	#define OBD_FAIL_MDS_GETATTR_NET	0x102
+	do_facet mds1 $LCTL set_param fail_loc=0x80000102
+	# after the answer expired, but within one more period
+	sleep 9
+	$RUNAS_CMD -u $ID0 stat $tf || error "stat $tf as $ID0 (kept) failed"
+	$LCTL dk | grep "check uid $ID0 .*rc = -" ||
+		error "the check of $ID0 did not fail"
+}
