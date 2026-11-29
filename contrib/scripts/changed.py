@@ -7,7 +7,9 @@
 #                   subtest of SUITE.sh is only reported when the post-image still has its
 #                   run_test line, so renamed/removed tests and test_* helpers are excluded.
 #   affected_files  { m: [...], a: [...], d: [...] } modified/added/deleted paths
-#   SkipTesting     true when every affected path is non-functional (docs, licenses, ...)
+#   SkipTesting     true when every affected path is non-functional (docs, licenses, ...),
+#                   or for a merge commit whose tree is the automatic merge of its two
+#                   parents, as it has no changes of its own
 #
 # A subtest spans from its column 0 test_N() definition to its column 0 "run_test N" line,
 # everything in that range belongs to test_N. Lines outside any range, such as suite setup
@@ -239,6 +241,20 @@ def only_non_testable_paths(affected):
     return True
 
 
+def empty_merge(repo, rev):
+    # true for a merge of two commits whose tree is exactly the automatic merge of its
+    # parents, so it has no changes of its own. A merge that resolves a conflict, drops or
+    # reverts any part of a parent, or merges more than two parents is tested, as is any
+    # merge if git is too old for "merge-tree --write-tree" (2.38)
+    parents = git(repo, "rev-list", "--parents", "-n", "1", rev).split()[1:]
+    if len(parents) != 2:
+        return False
+    proc = run([ "git", "-C", repo, "merge-tree", "--write-tree" ] + parents)
+    if proc.returncode != 0 or not proc.stdout:
+        return False
+    return proc.stdout.split()[0] == git(repo, "rev-parse", rev + "^{tree}").strip()
+
+
 def main():
     parser = argparse.ArgumentParser(usage="%(prog)s [-C repo_dir] [rev]")
     parser.add_argument("-C", dest="repo", default=".", help="lustre-release repository")
@@ -257,7 +273,7 @@ def main():
     if tests:
         change["updated_tests"] = tests
     change["affected_files"] = affected
-    if only_non_testable_paths(affected):
+    if only_non_testable_paths(affected) or empty_merge(args.repo, args.rev):
         change["SkipTesting"] = True
         change.pop("updated_tests", None)
 
