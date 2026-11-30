@@ -247,15 +247,20 @@ struct lquota_id_info {
 	bool			 lqi_force;
 };
 
-/* With the DoM, both inode quota in meta pool and block quota in data pool
- * will be enforced at MDT, there are at most 4 quota ids being enforced in
- * a single transaction for inode and block quota, which is chown transaction:
- * original uid and gid, new uid and gid.
+/* lqt_ids holds one entry for every distinct enforced <id, quota type,
+ * inode/block> triple of a transaction, i.e. only those reaching
+ * qsd_op_begin(). While ot_id_array has room, they are a subset of the
+ * ids in it. With DoM, both inode quota in the meta pool and block quota
+ * in the data pool are enforced on the MDT.
  *
- * Given a parent dir and a sub dir, with different uid, gid and project id,
- * need <parent,child> x <user,group,project> x <block,inode> = 12 ids
+ * The heaviest transaction is a rename() overwriting an existing target,
+ * which needs up to 15 ids, see the OSD_MAX_UGID_CNT comment in
+ * lustre/osd-ldiskfs/osd_internal.h. QUOTA_MAX_TRANSIDS must not be
+ * smaller than OSD_MAX_UGID_CNT, which osd-ldiskfs checks at build time.
+ * qsd_op_begin() fails the operation with -EINVAL rather than overflowing
+ * lqt_ids.
  */
-#define QUOTA_MAX_TRANSIDS    12
+#define QUOTA_MAX_TRANSIDS    17
 
 /* all qids involved in a single transaction */
 struct lquota_trans {
