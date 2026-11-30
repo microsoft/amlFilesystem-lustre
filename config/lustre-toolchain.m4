@@ -59,10 +59,8 @@ AC_ARG_ENABLE([strict-errors],
 
 KMOD_WERROR_FLAG=""
 AS_IF([test "x$enable_strict_errors" != "xno"], [
-AS_IF([test $target_cpu == "i686" -o $target_cpu == "x86_64"], [
 CFLAGS="$CFLAGS -Wall -Werror"
 KMOD_WERROR_FLAG="-Wall -Werror"
-])
 ], [
 CFLAGS="$CFLAGS -Wall -Wno-error -Wno-error=incompatible-function-pointer-types -Wno-error=incompatible-pointer-types"
 ])
