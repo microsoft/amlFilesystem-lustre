@@ -2249,6 +2249,59 @@ disable_zpool_cache() {
 }
 
 #
+# Return success if the facet is configured to fail over to another node.
+# Do not use facet_failover_host() here: it falls back to mds_HOST or
+# ost_HOST, and set_facet_hosts() only sets ${facet}failover_HOST after
+# the targets are mounted, so neither is right at format time.  A
+# separate MGS fails over to mds1failover_HOST, as in facet_host().  The
+# generic mdsfailover_HOST and ostfailover_HOST are checked to be safe.
+#
+facet_has_remote_failover() {
+	local facet=$1
+	local var=${facet}failover_HOST
+	local failover_host=${!var}
+
+	if [[ -z "$failover_host" ]]; then
+		case $facet in
+		mgs) failover_host=$mds1failover_HOST ;;
+		mds*) failover_host=$mdsfailover_HOST ;;
+		ost*) failover_host=$ostfailover_HOST ;;
+		esac
+	fi
+
+	[[ -n "$failover_host" &&
+	   "$failover_host" != "$(facet_host $facet)" ]]
+}
+
+#
+# ZFS 2.4.1 and later run the MMP activity check when importing a pool
+# that was not cleanly exported, even on the same host.  replay_barrier()
+# freezes the pool, so it is never marked as exported, and every reimport
+# would wait for the check.  MMP only protects shared storage, so disable
+# it when no facet using the pool can fail over to another node.  The
+# multihost property is per pool, and several facets can share one pool,
+# e.g. a combined MGS and MDT (LU-20276).
+#
+disable_zpool_mmp() {
+	local facet=$1
+	local facets
+	local poolname
+	local f
+
+	poolname=$(zpool_name $facet)
+	[[ -n "$poolname" ]] || return 0
+
+	facets=$(get_facets)
+	for f in $facet ${facets//,/ }; do
+		[[ $(facet_fstype $f) == zfs &&
+		   $(zpool_name $f) == "$poolname" ]] || continue
+		facet_has_remote_failover $f && return 0
+	done
+
+	do_facet $facet "$ZPOOL set multihost=off $poolname"
+}
+
+#
 # This and set_osd_param() shall be used to access OSD parameters
 # once existed under "obdfilter":
 #
@@ -5492,6 +5545,7 @@ add() {
 		#
 		refresh_partition_table $facet $(facet_vdevice $facet)
 		disable_zpool_cache $facet
+		disable_zpool_mmp $facet
 		export_zpool $facet
 	fi
 }
