@@ -7083,6 +7083,78 @@ test_39v() {
 }
 run_test 39v "setattr blocking on stopped OST of plain file"
 
+test_39w() {
+	[[ $PARALLEL != "yes" ]] || skip "skip parallel run"
+
+	touch $DIR/$tfile
+	stack_trap "rm -f $DIR/$tfile"
+
+	# sync buffered write, cancel locks, stat: m/ctime must not move
+	#define OBD_FAIL_OSC_DELAY_SETTIME	 0x412
+	$LCTL set_param fail_loc=0x80000412
+	stack_trap "$LCTL set_param fail_loc=0"
+	$MULTIOP $DIR/$tfile oO_RDWR:O_SYNC:w4096c || error "multiop failed"
+	local times1=$(stat -c "%Y %Z" $DIR/$tfile)
+
+	cancel_lru_locks $OSC
+	local times2=$(stat -c "%Y %Z" $DIR/$tfile)
+	[[ "$times2" == "$times1" ]] ||
+		error "sync buffered write: m/ctime $times2, was $times1"
+}
+run_test 39w "sync buffered write, cancel locks, stat"
+
+test_39x() {
+	[[ $PARALLEL != "yes" ]] || skip "skip parallel run"
+
+	touch $DIR/$tfile
+	stack_trap "rm -f $DIR/$tfile"
+
+	# buffered write falling back to sync i/o without dirty cache, cancel
+	# locks, stat: m/ctime must not move
+	local dirty=$($LCTL get_param -n $OSC.*.max_dirty_mb | head -n1)
+
+	$LCTL set_param $OSC.*.max_dirty_mb=0
+	stack_trap "$LCTL set_param $OSC.*.max_dirty_mb=$dirty"
+	#define OBD_FAIL_OSC_DELAY_SETTIME	 0x412
+	$LCTL set_param fail_loc=0x80000412
+	stack_trap "$LCTL set_param fail_loc=0"
+	$MULTIOP $DIR/$tfile oO_RDWR:w4096c || error "multiop failed"
+	local times1=$(stat -c "%Y %Z" $DIR/$tfile)
+
+	cancel_lru_locks $OSC
+	local times2=$(stat -c "%Y %Z" $DIR/$tfile)
+	[[ "$times2" == "$times1" ]] ||
+		error "buffered write falling back to sync i/o:" \
+			"m/ctime $times2, was $times1"
+}
+run_test 39x "buffered write falling back to sync i/o, cancel locks, stat"
+
+test_39y() {
+	[[ $PARALLEL != "yes" ]] || skip "skip parallel run"
+
+	touch $DIR/$tfile
+	stack_trap "rm -f $DIR/$tfile"
+
+	# sync direct write, cancel locks, stat: O_APPEND keeps the lock, and
+	# a small max_dirty_mb makes the direct write wait for each BRW
+	local dirty=$($LCTL get_param -n $OSC.*.max_dirty_mb | head -n1)
+
+	$LCTL set_param $OSC.*.max_dirty_mb=1
+	stack_trap "$LCTL set_param $OSC.*.max_dirty_mb=$dirty"
+	#define OBD_FAIL_OSC_DELAY_SETTIME	 0x412
+	$LCTL set_param fail_loc=0x80000412
+	stack_trap "$LCTL set_param fail_loc=0"
+	$MULTIOP $DIR/$tfile oO_RDWR:O_DIRECT:O_APPEND:w2097152c ||
+		error "multiop failed"
+	local times1=$(stat -c "%Y %Z" $DIR/$tfile)
+
+	cancel_lru_locks $OSC
+	local times2=$(stat -c "%Y %Z" $DIR/$tfile)
+	[[ "$times2" == "$times1" ]] ||
+		error "sync direct write: m/ctime $times2, was $times1"
+}
+run_test 39y "sync direct write, cancel locks, stat"
+
 test_40() {
 	dd if=/dev/zero of=$DIR/$tfile bs=4096 count=1
 	$RUNAS $OPENFILE -f O_WRONLY:O_TRUNC $DIR/$tfile &&

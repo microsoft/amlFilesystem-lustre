@@ -353,6 +353,31 @@ drop_lock:
 }
 
 /**
+ * osc_req_attr_set_times() - Send the newer of the inode and lvb m/ctime
+ * @osc: object the BRW is built for
+ * @oa: obdo of the BRW, for a write its m/ctime already taken from the inode
+ * @flags: OBD_MD_* attributes requested for the BRW
+ *
+ * The lvb m/ctime can be ahead of the inode, e.g. set when the pages were
+ * committed, so send the newer one to keep the OST in step with the client.
+ * Shared by osc and mdc (DoM).
+ */
+void osc_req_attr_set_times(struct osc_object *osc, struct obdo *oa, u64 flags)
+{
+	struct ost_lvb *lvb = &osc->oo_oinfo->loi_lvb;
+
+	if ((flags & OBD_MD_FLMTIME) && lvb->lvb_mtime > oa->o_mtime) {
+		oa->o_mtime = lvb->lvb_mtime;
+		oa->o_valid |= OBD_MD_FLMTIME;
+	}
+	if ((flags & OBD_MD_FLCTIME) && lvb->lvb_ctime > oa->o_ctime) {
+		oa->o_ctime = lvb->lvb_ctime;
+		oa->o_valid |= OBD_MD_FLCTIME;
+	}
+}
+EXPORT_SYMBOL(osc_req_attr_set_times);
+
+/**
  * osc_req_attr_set() - Update attribute of a client object
  * @env: Lustre environment
  * @obj: client object which Attributes is being updated [out]
@@ -376,10 +401,7 @@ static void osc_req_attr_set(const struct lu_env *env, struct cl_object *obj,
 	oa = attr->cra_oa;
 	opg = osc_cl_page_osc(attr->cra_page, cl2osc(obj));
 
-	if ((flags & OBD_MD_FLMTIME) != 0 && lvb->lvb_mtime > oa->o_mtime) {
-		oa->o_mtime = lvb->lvb_mtime;
-		oa->o_valid |= OBD_MD_FLMTIME;
-	}
+	osc_req_attr_set_times(cl2osc(obj), oa, flags);
 	/* XXX:
 	 * I don't understand this part, what for OSC resets atime just
 	 * set by VVP layer to 0 so that OST gets 0 instead of actual
@@ -388,10 +410,6 @@ static void osc_req_attr_set(const struct lu_env *env, struct cl_object *obj,
 	if ((flags & OBD_MD_FLATIME) && lvb->lvb_atime > oa->o_atime) {
 		oa->o_atime = lvb->lvb_atime;
 		oa->o_valid |= OBD_MD_FLATIME;
-	}
-	if ((flags & OBD_MD_FLCTIME) != 0) {
-		oa->o_ctime = lvb->lvb_ctime;
-		oa->o_valid |= OBD_MD_FLCTIME;
 	}
 	if (flags & OBD_MD_FLGROUP) {
 		ostid_set_seq(&oa->o_oi, ostid_seq(&oinfo->loi_oi));

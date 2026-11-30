@@ -614,6 +614,8 @@ int osc_attr_update(const struct lu_env *env, struct cl_object *obj,
 		    const struct cl_attr *attr, enum cl_attr_valid valid);
 int osc_object_glimpse(const struct lu_env *env, const struct cl_object *obj,
 		       struct ost_lvb *lvb);
+void osc_req_attr_set_times(struct osc_object *osc, struct obdo *oa,
+			    u64 flags);
 int osc_object_invalidate(const struct lu_env *env, struct osc_object *osc);
 int osc_object_find_cbdata(const struct lu_env *env, struct cl_object *obj,
 			   ldlm_iterator_t iter, void *data);
@@ -665,8 +667,6 @@ void osc_io_setattr_end(const struct lu_env *env,
 			const struct cl_io_slice *slice);
 int osc_io_read_start(const struct lu_env *env,
 		      const struct cl_io_slice *slice);
-int osc_io_write_start(const struct lu_env *env,
-		       const struct cl_io_slice *slice);
 void osc_io_end(const struct lu_env *env, const struct cl_io_slice *slice);
 __u64 osc_reclaim_sync_claim(struct osc_object *osc);
 int osc_fsync_ost(const struct lu_env *env, struct osc_object *obj,

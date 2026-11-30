@@ -1386,7 +1386,6 @@ static const struct cl_io_operations mdc_io_ops = {
 		[CIT_WRITE] = {
 			.cio_iter_init = osc_io_iter_init,
 			.cio_iter_fini = osc_io_rw_iter_fini,
-			.cio_start     = osc_io_write_start,
 			.cio_end       = osc_io_end,
 		},
 		[CIT_SETATTR] = {
@@ -1464,6 +1463,8 @@ static void mdc_req_attr_set(const struct lu_env *env, struct cl_object *obj,
 
 	/* Copy object FID to cl_attr */
 	attr->cra_oa->o_oi.oi_fid = *lu_object_fid(&obj->co_lu);
+
+	osc_req_attr_set_times(cl2osc(obj), attr->cra_oa, flags);
 
 	if (flags & OBD_MD_FLGROUP)
 		attr->cra_oa->o_valid |= OBD_MD_FLGROUP;

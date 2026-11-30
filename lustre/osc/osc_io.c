@@ -83,6 +83,26 @@ static int osc_io_read_ahead_prep(const struct lu_env *env,
 }
 
 /**
+ * osc_io_update_write_times() - Update the m/ctime for a sync write
+ * @env: lustre execution environment
+ * @obj: object being written
+ *
+ * Must be called before the pages are queued, so that the BRWs built from
+ * them carry the new m/ctime to the OST.
+ */
+static void osc_io_update_write_times(const struct lu_env *env,
+				      struct cl_object *obj)
+{
+	struct cl_attr *attr = &osc_env_info(env)->oti_attr;
+
+	CFS_FAIL_TIMEOUT(OBD_FAIL_OSC_DELAY_SETTIME, 1);
+	cl_object_attr_lock(obj);
+	attr->cat_mtime = attr->cat_ctime = ktime_get_real_seconds();
+	cl_object_attr_update(env, obj, attr, CAT_MTIME | CAT_CTIME);
+	cl_object_attr_unlock(obj);
+}
+
+/**
  * osc_io_submit() - Iterates over pages and prepares each page for IO
  * @env: lustre execution environment
  * @io: client I/O
@@ -155,6 +175,10 @@ int osc_io_submit(const struct lu_env *env, struct cl_io *io,
 	}
 	if (lnet_is_rdma_only_page(cl_page_folio_page(page)))
 		brw_flags |= OBD_BRW_RDMA_ONLY;
+
+	/* Update c/mtime for sync write. LU-7310 */
+	if (crt == CRT_WRITE && page->cp_sync_io != NULL)
+		osc_io_update_write_times(env, ios->cis_obj);
 
 	/*
 	 * NOTE: here @page is a top-level page. This is done to avoid
@@ -244,17 +268,6 @@ int osc_io_submit(const struct lu_env *env, struct cl_io *io,
 		result = osc_queue_sync_pages(env, top_io, osc, &list,
 					      brw_flags);
 
-	/* Update c/mtime for sync write. LU-7310 */
-	if (crt == CRT_WRITE && qout->pl_entries > 0 && result == 0) {
-		struct cl_object *obj   = ios->cis_obj;
-		struct cl_attr *attr = &osc_env_info(env)->oti_attr;
-
-		cl_object_attr_lock(obj);
-		attr->cat_mtime = attr->cat_ctime = ktime_get_real_seconds();
-		cl_object_attr_update(env, obj, attr, CAT_MTIME | CAT_CTIME);
-		cl_object_attr_unlock(obj);
-	}
-
 	CDEBUG(D_INFO, "%d/%d %d\n", qin->pl_brw_pgs, qout->pl_brw_pgs, result);
 	return qout->pl_entries > 0 ? 0 : result;
 }
@@ -301,6 +314,10 @@ int osc_dio_submit(const struct lu_env *env, struct cl_io *io,
 		if (cli->cl_import && !cli->cl_import->imp_p2pdma)
 			return -EOPNOTSUPP;
 	}
+
+	/* Update c/mtime for sync write. LU-7310 */
+	if (crt == CRT_WRITE)
+		osc_io_update_write_times(env, ios->cis_obj);
 
 	/*
 	 * NOTE: here @cl_page is a top-level cl_page. This is done to avoid
@@ -366,17 +383,6 @@ int osc_dio_submit(const struct lu_env *env, struct cl_io *io,
 		LASSERT(to != -1);
 		result = osc_queue_dio_pages(env, top_io, osc, cdp, &list,
 					     from, to, brw_flags);
-	}
-
-	/* Update c/mtime for sync write. LU-7310 */
-	if (crt == CRT_WRITE && total_queued > 0 && result == 0) {
-		struct cl_attr *attr = &osc_env_info(env)->oti_attr;
-		struct cl_object *obj = ios->cis_obj;
-
-		cl_object_attr_lock(obj);
-		attr->cat_mtime = attr->cat_ctime = ktime_get_real_seconds();
-		cl_object_attr_update(env, obj, attr, CAT_MTIME | CAT_CTIME);
-		cl_object_attr_unlock(obj);
 	}
 
 	CDEBUG(D_INFO, "%d/%u %d\n", total_queued, cdp->cdp_page_count,
@@ -459,6 +465,7 @@ void osc_io_commit_batch(const struct lu_env *env, struct cl_io *io,
 	if (!count)
 		return;
 
+	CFS_FAIL_TIMEOUT(OBD_FAIL_OSC_DELAY_SETTIME, 1);
 	last = cl_page_batch_at(batch, count - 1);
 	osc_page_touch_at(env, osc2cl(osc),
 			  osc_index(osc_cl_page_osc(last, osc)),
@@ -1256,25 +1263,6 @@ int osc_io_read_start(const struct lu_env *env,
 }
 EXPORT_SYMBOL(osc_io_read_start);
 
-int osc_io_write_start(const struct lu_env *env,
-		       const struct cl_io_slice *slice)
-{
-	struct cl_object *obj   = slice->cis_obj;
-	struct cl_attr   *attr  = &osc_env_info(env)->oti_attr;
-	int rc = 0;
-
-	ENTRY;
-
-	CFS_FAIL_TIMEOUT(OBD_FAIL_OSC_DELAY_SETTIME, 1);
-	cl_object_attr_lock(obj);
-	attr->cat_mtime = attr->cat_ctime = ktime_get_real_seconds();
-	rc = cl_object_attr_update(env, obj, attr, CAT_MTIME | CAT_CTIME);
-	cl_object_attr_unlock(obj);
-
-	RETURN(rc);
-}
-EXPORT_SYMBOL(osc_io_write_start);
-
 int osc_fsync_ost(const struct lu_env *env, struct osc_object *obj,
 		  struct cl_fsync_io *fio, __u64 transno)
 {
@@ -1710,7 +1698,6 @@ static const struct cl_io_operations osc_io_ops = {
 		[CIT_WRITE] = {
 			.cio_iter_init = osc_io_iter_init,
 			.cio_iter_fini = osc_io_rw_iter_fini,
-			.cio_start  = osc_io_write_start,
 			.cio_end    = osc_io_end,
 			.cio_fini   = osc_io_fini
 		},
