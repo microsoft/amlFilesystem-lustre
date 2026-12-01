@@ -6252,6 +6252,22 @@ getgranted() {
 		grep -A2 $userid | awk -F'[, ]*' 'NR==2{print $9}'
 }
 
+# usage: wait_granted pool userid cond expect
+# Wait until the granted space of userid in pool matches cond/expect. It is
+# updated asynchronously, by the qmt_pool_recalc thread or by the OST slaves
+# reporting their usage (LU-18670).
+wait_granted() {
+	local pool=$1
+	local userid=$2
+	local cond=$3
+	local expect=$4
+
+	wait_update_facet_cond mds1 \
+		"$LCTL get_param qmt.$FSNAME-QMT0000.dt-$pool.glb-usr |
+		 grep -A2 $userid | awk -F'[, ]*' 'NR==2 {print \\\$9}'" \
+		"$cond" "$expect"
+}
+
 test_67() {
 	local limit=20 # MB
 	local testfile="$DIR/$tdir/$tfile-0"
@@ -6263,7 +6279,7 @@ test_67() {
 	local granted_mb
 
 	mds_supports_qp
-	[ "$ost1_FSTYPE" == zfs ] &&
+	[[ $ost1_FSTYPE == zfs ]] &&
 		skip "ZFS grants some block space together with inode"
 
 	setup_quota_test || error "setup quota failed with $?"
@@ -6278,7 +6294,7 @@ test_67() {
 
 	# make sure the system is clean
 	used=$(getquota -u $TSTUSR global curspace)
-	[ $used -ne 0 ] && error "Used space($used) for user $TSTUSR isn't 0."
+	[[ $used == 0 ]] || error "used space($used) for $TSTUSR is not 0"
 
 	granted=$(getgranted "0x0" "dt" $TSTID "usr")
 	echo "granted 0x0 before write $granted"
@@ -6290,8 +6306,8 @@ test_67() {
 		error "force reintegration failed"
 	wait_ost_reint "u" || error "reintegration failed"
 	granted=$(getgranted "0x0" "dt" $TSTID "usr")
-	[ $granted -ne 0 ] &&
-		error "Granted($granted) for $TSTUSR in $qpool isn't 0."
+	(( $granted == 0 )) ||
+		error "granted($granted) for $TSTUSR in $qpool is not 0"
 
 	$LFS setstripe $testfile -c 1 -i 0 || error "setstripe $testfile failed"
 	chown $TSTUSR.$TSTUSR $testfile || error "chown $testfile failed"
@@ -6311,17 +6327,24 @@ test_67() {
 	echo "global granted $granted"
 	granted=$(getgranted $qpool "dt" $TSTID "usr")
 	echo "$qpool granted $granted"
-	[ $granted -ne 0 ] &&
-		error "Granted($granted) for $TSTUSR in $qpool isn't 0."
+	(( $granted == 0 )) ||
+		error "granted($granted) for $TSTUSR in $qpool is not 0"
 
 	# add OST0 to qpool and check granted space
 	pool_add_targets $qpool 0 1 ||
 		error "pool_add_targets failed"
+
+	wait_granted $qpool $TSTID "-ge" 10240 || {
+		do_facet mds1 $LCTL get_param \
+			qmt.$FSNAME-QMT0000.dt-$qpool.glb-usr
+		error "granted for $TSTUSR in $qpool did not reach 10M"
+	}
+
 	granted_mb=$(($(getgranted $qpool "dt" $TSTID "usr")/1024))
 	echo "Granted $granted_mb MB"
-	#should be 10M + qunit for each OST
-	[ $granted_mb -ge 10 -a $granted_mb -lt $limit ] ||
-		error "Granted($granted_mb) for $TSTUSR in $qpool is wrong."
+	# should be 10M + qunit for each OST
+	(( $granted_mb >= 10 && $granted_mb < $limit )) ||
+		error "granted($granted_mb) for $TSTUSR in $qpool is wrong"
 
 	$LFS setstripe $testfile2 -c 1 -i 1 ||
 		error "setstripe $testfile2 failed"
@@ -6331,17 +6354,20 @@ test_67() {
 	test_67_write "$testfile2" "user" 10 "$TSTUSR2"
 	used=$(getquota -u $TSTUSR2 global curspace $qpool)
 	granted=$(getgranted $qpool "dt" $TSTID2 "usr")
-	[ $granted -ne 0 ] &&
-		error "Granted($granted) for $TSTUSR2 in $qpool isn't 0."
+	(( $granted == 0 )) ||
+		error "granted($granted) for $TSTUSR2 in $qpool is not 0"
 
 	# Granted space for $TSTUSR2 in qpool1 should appear only
-	# when global lqe for this user becomes enforced.
+	# when global lqe for this user becomes enforced, and the OST
+	# slaves have reported the usage to the QMT.
 	$LFS setquota -u $TSTUSR2 -B ${limit}M $DIR ||
 		error "set user quota failed"
+	wait_granted $qpool $TSTID2 "-ge" 10240 ||
+		error "10M not granted for $TSTUSR2 in $qpool after setquota"
 	granted_mb=$(($(getgranted $qpool "dt" $TSTID2 "usr")/1024))
 	echo "granted_mb $granted_mb"
-	[ $granted_mb -ge 10 -a $granted_mb -lt $limit ] ||
-		error "Granted($granted) for $TSTUSR in $qpool is wrong."
+	(( $granted_mb >= 10 && $granted_mb < $limit )) ||
+		error "granted($granted_mb) for $TSTUSR2 in $qpool is wrong"
 
 	$LFS setstripe $testfile3 -c 1 -i 0 ||
 		error "setstripe $testfile3 failed"
@@ -6349,25 +6375,33 @@ test_67() {
 	test_67_write "$testfile3" "user" 10 "$TSTUSR2"
 	granted_mb=$(($(getgranted $qpool "dt" $TSTID2 "usr")/1024))
 	echo "$testfile3 granted_mb $granted_mb"
-	[ $granted_mb -eq $limit ] ||
-		error "Granted($granted_mb) for $TSTUSR2 is not equal to 20M"
+	(( $granted_mb == $limit )) ||
+		error "granted($granted_mb) for $TSTUSR2 is not ${limit}M"
 
-	# remove OST1 from the qpool1 and check granted space
+	# remove OST0 from the qpool1 and check granted space
 	# should be 0 for TSTUSR and 10M for TSTUSR2
-	pool_remove_target $qpool 0
+	pool_remove_target $qpool 0 || error "pool_remove_target failed"
+
+	wait_granted $qpool $TSTID "==" 0 ||
+		error "granted for $TSTUSR in $qpool did not drop to 0"
+	# the space of the removed OST is subtracted by the same recalc, so
+	# wait for the 10M bucket checked below, not for a lower bound
+	wait_granted $qpool $TSTID2 "-lt" 11264 ||
+		error "10M not granted for $TSTUSR2 in $qpool after remove"
+
 	granted_mb=$(($(getgranted $qpool "dt" $TSTID "usr")/1024))
-	[ $granted_mb -eq 0 ] ||
-		error "Granted($granted_mb) for $TSTUSR in $qpool != 0."
+	(( $granted_mb == 0 )) ||
+		error "granted($granted_mb) for $TSTUSR in $qpool is not 0"
 	granted_mb=$(($(getgranted $qpool "dt" $TSTID2 "usr")/1024))
-	[ $granted_mb -eq 10 ] ||
-		error "Granted($granted_mb) for $TSTUSR2 is not equal to 10M"
+	(( $granted_mb == 10 )) ||
+		error "granted($granted_mb) for $TSTUSR2 in $qpool is not 10M"
 
 	rm -f $testfile
 	wait_delete_completed || error "wait_delete_completed failed"
 	sync_all_data || true
 	used=$(getquota -u $TSTUSR global curspace)
-	[ $used -eq 0 ] || quota_error u $TSTUSR \
-		"user quota isn't released after deletion"
+	(( $used == 0 )) ||
+		quota_error u $TSTUSR "user quota not released after deletion"
 }
 run_test 67 "quota pools recalculation"
 

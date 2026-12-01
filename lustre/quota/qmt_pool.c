@@ -1296,8 +1296,9 @@ static int qmt_site_recalc_cb(const struct lu_env *env,
 		bool need_notify = false;
 		int rc;
 
-		LQUOTA_DEBUG(lqe, "lqe_recalc_granted %llu",
-			     lqe->lqe_recalc_granted);
+		LQUOTA_DEBUG(lqe, "lqe_recalc_granted %llu ("DFID")",
+			     lqe->lqe_recalc_granted,
+			     PFID(lu_object_fid(&LQE_GLB_OBJ(lqe)->do_lu)));
 		lqe->lqe_granted = lqe->lqe_recalc_granted;
 		/* Always returns true, if there is no slaves in a pool */
 		need_notify |= qmt_adjust_qunit(env, lqe);
@@ -1538,7 +1539,7 @@ int qmt_start_pool_recalc(struct lu_env *env, struct qmt_pool_info *qpi)
 
 		qpi_getref(qpi);
 		task = kthread_create(qmt_pool_recalc, qpi,
-				      "qsd_reint_%s", qpi->qpi_name);
+				      "qmt_recalc_%s", qpi->qpi_name);
 		if (IS_ERR(task)) {
 			clear_bit(QPI_FLAG_RECALC_OFFSET, &qpi->qpi_flags);
 			rc = PTR_ERR(task);
