@@ -5442,6 +5442,96 @@ test_260c()
 }
 run_test 260c "Requests are not reordered on the 'hot' path of the coordinator"
 
+test_260d()
+{
+	(( MDS1_VERSION >= $(version_code 2.17.62.63) )) ||
+		skip "Need MDS >= 2.17.62.63 to skip requests with no agent"
+
+	local f=$DIR/$tdir/$tfile
+	local i
+
+	stack_trap "set_hsm_param max_requests $(get_hsm_param max_requests)"
+	set_hsm_param max_requests 3
+
+	mkdir_on_mdt0 $DIR/$tdir
+	for i in {1..6}; do
+		create_small_file $f.$i
+	done
+
+	copytool setup --archive-id 1
+	# no agent serves archive 2, these requests must wait
+	for i in {1..4}; do
+		$LFS hsm_archive --archive 2 $f.$i ||
+			error "hsm_archive $f.$i failed"
+	done
+
+	# but not hold back these ones
+	for i in 5 6; do
+		$LFS hsm_archive --archive 1 $f.$i ||
+			error "hsm_archive $f.$i failed"
+		wait_request_state $(path2fid $f.$i) ARCHIVE SUCCEED
+	done
+	for i in {1..4}; do
+		wait_request_state $(path2fid $f.$i) ARCHIVE WAITING
+	done
+
+	# an agent for all archives gets them, without housekeeping
+	kill_copytools
+	wait_copytools || error "copytools failed to stop"
+	stack_trap "set_hsm_param loop_period $(get_hsm_param loop_period)"
+	set_hsm_param loop_period 1000
+	copytool setup
+	for i in {1..4}; do
+		wait_request_state $(path2fid $f.$i) ARCHIVE SUCCEED
+	done
+}
+run_test 260d "Requests with no agent do not hold back other archives"
+
+test_260e()
+{
+	(( MDS1_VERSION >= $(version_code 2.17.62.63) )) ||
+		skip "Need MDS >= 2.17.62.63 to skip requests with no agent"
+
+	local f=$DIR/$tdir/$tfile
+	local i
+
+	stack_trap "set_hsm_param max_requests $(get_hsm_param max_requests)"
+	set_hsm_param max_requests 3
+	stack_trap "set_hsm_param loop_period $(get_hsm_param loop_period)"
+	set_hsm_param loop_period 1
+	# the request for archive 2 is left waiting
+	stack_trap cdt_purge
+
+	mkdir_on_mdt0 $DIR/$tdir
+	for i in {1..5}; do
+		dd if=/dev/zero of=$f.$i bs=1M count=8 ||
+			error "cannot create $f.$i"
+	done
+	create_small_file $f.6
+
+	# 8 MB at 1 MB/s, so the first three hold all slots for a while
+	copytool setup --archive-id 1 -b 1
+	cdt_disable
+	for i in {1..5}; do
+		$LFS hsm_archive --archive 1 $f.$i ||
+			error "hsm_archive $f.$i failed"
+	done
+	$LFS hsm_archive --archive 2 $f.6 || error "hsm_archive $f.6 failed"
+	sleep 2
+
+	# housekeeping sends 1-3, leaves 4-5 for want of a slot, skips 6
+	cdt_enable
+	wait_request_state $(path2fid $f.1) ARCHIVE STARTED
+	set_hsm_param loop_period 1000
+
+	# 4-5 go when 1-3 are done, not at the next housekeeping
+	for i in 4 5; do
+		wait_request_state $(path2fid $f.$i) ARCHIVE SUCCEED
+	done
+	wait_request_state $(path2fid $f.6) ARCHIVE WAITING
+}
+run_test 260e "Skipped requests do not hide those waiting for a slot"
+
 test_261() {
 	local file=$DIR/$tdir/$tfile
 	local size

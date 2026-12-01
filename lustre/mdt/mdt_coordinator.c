@@ -97,9 +97,14 @@ struct hsm_scan_data {
 	 */
 	bool			 hsd_housekeeping;
 	bool			 hsd_one_restore;
+	/* a request was left for lack of a slot */
+	bool			 hsd_passed_over;
 	u32			 hsd_start_cat_idx;
 	u32			 hsd_start_rec_idx;
 	int			 hsd_action_count;
+	/* requests left waiting, as no agent serves their archive */
+	u32			 hsd_skip_count;
+	u32			 hsd_skip_archive;
 	u64			 hsd_request_len; /* array alloc len */
 	u64			 hsd_request_count; /* array used count */
 	struct hsm_scan_request	*hsd_request;
@@ -131,6 +136,39 @@ static inline int mdt_cdt_check_rec(struct llog_agent_req_rec *rec, size_t size)
 	RETURN(0);
 }
 
+/* the next scan that is not for housekeeping starts after this record */
+static void mdt_cdt_scan_advance(struct hsm_scan_data *hsd,
+				 struct llog_handle *llh,
+				 struct llog_agent_req_rec *larr)
+{
+	bool wrapped;
+
+	wrapped = llh->lgh_hdr->llh_cat_idx >= llh->lgh_last_idx &&
+		  llh->lgh_hdr->llh_count > 1;
+	if ((!wrapped && llh->lgh_hdr->llh_cat_idx > hsd->hsd_start_cat_idx) ||
+	    (wrapped && llh->lgh_hdr->llh_cat_idx < hsd->hsd_start_cat_idx) ||
+	    (llh->lgh_hdr->llh_cat_idx == hsd->hsd_start_cat_idx &&
+	     larr->arr_hdr.lrh_index > hsd->hsd_start_rec_idx)) {
+		hsd->hsd_start_cat_idx = llh->lgh_hdr->llh_cat_idx;
+		hsd->hsd_start_rec_idx = larr->arr_hdr.lrh_index;
+	}
+}
+
+/* agents are registered, but none of them can take this request */
+static bool mdt_cdt_no_agent(struct coordinator *cdt,
+			     struct llog_agent_req_rec *larr)
+{
+	struct obd_uuid uuid;
+
+	/* mdt_hsm_agent_send() sends it to each archive */
+	if (larr->arr_archive_id == 0 &&
+	    larr->arr_hai.hai_action == HSMA_REMOVE)
+		return false;
+
+	return !list_empty(&cdt->cdt_agents) &&
+	       mdt_hsm_find_best_agent(cdt, larr->arr_archive_id, &uuid) < 0;
+}
+
 static int mdt_cdt_waiting_cb(const struct lu_env *env,
 			      struct mdt_device *mdt,
 			      struct llog_handle *llh,
@@ -144,12 +182,23 @@ static int mdt_cdt_waiting_cb(const struct lu_env *env,
 	struct llog_cookie cookie;
 	size_t hai_size;
 	u32 archive_id;
-	bool wrapped;
 	int i;
 
+	/* must not take a slot from a request that can be sent */
+	if (mdt_cdt_no_agent(cdt, larr)) {
+		hsd->hsd_skip_count++;
+		hsd->hsd_skip_archive = larr->arr_archive_id;
+		/* the next scan must still see a request left behind */
+		if (!hsd->hsd_passed_over)
+			mdt_cdt_scan_advance(hsd, llh, larr);
+		RETURN(0);
+	}
+
 	/* Are agents full? */
-	if (atomic_read(&cdt->cdt_request_count) >= cdt->cdt_max_requests)
+	if (atomic_read(&cdt->cdt_request_count) >= cdt->cdt_max_requests) {
+		hsd->hsd_passed_over = true;
 		RETURN(hsd->hsd_housekeeping ? 0 : LLOG_PROC_BREAK);
+	}
 
 	if (hsd->hsd_action_count + atomic_read(&cdt->cdt_request_count) >=
 	    cdt->cdt_max_requests) {
@@ -161,8 +210,10 @@ static int mdt_cdt_waiting_cb(const struct lu_env *env,
 		 * one, everytime we can.
 		 */
 		if (larr->arr_hai.hai_action != HSMA_RESTORE ||
-		    hsd->hsd_one_restore)
+		    hsd->hsd_one_restore) {
+			hsd->hsd_passed_over = true;
 			RETURN(hsd->hsd_housekeeping ? 0 : LLOG_PROC_BREAK);
+		}
 	}
 
 	hai_size = round_up(larr->arr_hai.hai_len, 8);
@@ -277,15 +328,7 @@ static int mdt_cdt_waiting_cb(const struct lu_env *env,
 		break;
 	}
 
-	wrapped = llh->lgh_hdr->llh_cat_idx >= llh->lgh_last_idx &&
-		  llh->lgh_hdr->llh_count > 1;
-	if ((!wrapped && llh->lgh_hdr->llh_cat_idx > hsd->hsd_start_cat_idx) ||
-	    (wrapped && llh->lgh_hdr->llh_cat_idx < hsd->hsd_start_cat_idx) ||
-	    (llh->lgh_hdr->llh_cat_idx == hsd->hsd_start_cat_idx &&
-	     larr->arr_hdr.lrh_index > hsd->hsd_start_rec_idx)) {
-		hsd->hsd_start_cat_idx = llh->lgh_hdr->llh_cat_idx;
-		hsd->hsd_start_rec_idx = larr->arr_hdr.lrh_index;
-	}
+	mdt_cdt_scan_advance(hsd, llh, larr);
 
 	RETURN(0);
 }
@@ -626,6 +669,7 @@ static int mdt_coordinator(void *data)
 	struct coordinator	*cdt = &mdt->mdt_coordinator;
 	struct hsm_scan_data	 hsd = { NULL };
 	time64_t		 last_housekeeping = 0;
+	bool			 skip_warned = false;
 	int rc;
 	ENTRY;
 
@@ -707,6 +751,15 @@ static int mdt_coordinator(void *data)
 
 		cdt->cdt_event = false;
 
+		/* a new agent may serve requests skipped until now */
+		if (cdt->cdt_agent_added) {
+			cdt->cdt_agent_added = false;
+			hsd.hsd_start_cat_idx = 0;
+			hsd.hsd_start_rec_idx = 0;
+			start_cat_idx = 0;
+			start_rec_idx = 0;
+		}
+
 		CDEBUG(D_HSM, "coordinator starts reading llog\n");
 
 		if (hsd.hsd_request_len != cdt->cdt_max_requests) {
@@ -733,6 +786,8 @@ static int mdt_coordinator(void *data)
 		}
 
 		hsd.hsd_action_count = 0;
+		hsd.hsd_skip_count = 0;
+		hsd.hsd_passed_over = false;
 		hsd.hsd_request_count = 0;
 		hsd.hsd_one_restore = false;
 
@@ -743,6 +798,15 @@ static int mdt_coordinator(void *data)
 
 		CDEBUG(D_HSM, "found %llu requests to send\n",
 		       hsd.hsd_request_count);
+
+		/* once, until no request is left waiting */
+		if (hsd.hsd_housekeeping) {
+			if (hsd.hsd_skip_count > 0 && !skip_warned)
+				CWARN("%s: %u requests wait for an agent, the last for archive %u: rc = %d\n",
+				      mdt_obd_name(mdt), hsd.hsd_skip_count,
+				      hsd.hsd_skip_archive, -EAGAIN);
+			skip_warned = hsd.hsd_skip_count > 0;
+		}
 
 		if (list_empty(&cdt->cdt_agents)) {
 			CDEBUG(D_HSM, "no agent available, "

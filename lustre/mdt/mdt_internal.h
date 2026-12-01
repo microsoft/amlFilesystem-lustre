@@ -108,6 +108,7 @@ struct coordinator {
 	wait_queue_head_t	 cdt_waitq;	     /**< cdt wait queue */
 	wait_queue_head_t	 cdt_cancel_all;     /**< cancel_all wait */
 	bool			 cdt_event;	     /**< coordinator event */
+	bool			 cdt_agent_added;    /**< agent registered */
 	struct task_struct	*cdt_task;	     /**< cdt thread handle */
 	struct lu_env		 cdt_env;	     /**< coordinator lustre
 						      * env */

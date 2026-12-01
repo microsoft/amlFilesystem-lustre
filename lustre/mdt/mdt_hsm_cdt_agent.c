@@ -111,6 +111,7 @@ int mdt_hsm_agent_register(struct mdt_thread_info *mti,
 		       obd_uuid2str(&ha->ha_uuid), ha->ha_archive_cnt);
 
 	up_write(&cdt->cdt_agent_lock);
+	cdt->cdt_agent_added = true;
 	GOTO(out, rc = 0);
 
 out_free:
