@@ -439,21 +439,21 @@ kfilnd_nl_get(int cmd, struct sk_buff *msg, int type, void *data,
 		return -EOPNOTSUPP;
 
 	tunables = &ni->ni_lnd_tunables;
-	nla_put_s32(msg, LNET_NET_KFILND_TUNABLES_ATTR_PROV_MAJOR,
-		    tunables->lnd_tun_u.lnd_kfi.lnd_prov_major_version);
-	nla_put_s32(msg, LNET_NET_KFILND_TUNABLES_ATTR_PROV_MINOR,
-		    tunables->lnd_tun_u.lnd_kfi.lnd_prov_minor_version);
-	nla_put_s32(msg, LNET_NET_KFILND_TUNABLES_ATTR_AUTH_KEY,
-		    tunables->lnd_tun_u.lnd_kfi.lnd_auth_key);
-	nla_put_string(msg, LNET_NET_KFILND_TUNABLES_ATTR_TRAFFIC_CLASS,
-		       tunables->lnd_tun_u.lnd_kfi.lnd_traffic_class_str);
-	if (!export_backup) {
-		nla_put_s32(msg,
-			    LNET_NET_KFILND_TUNABLES_ATTR_TRAFFIC_CLASS_NUM,
-			    tunables->lnd_tun_u.lnd_kfi.lnd_traffic_class);
-		nla_put_s32(msg, LNET_NET_KFILND_TUNABLES_ATTR_TIMEOUT,
-			    kfilnd_timeout());
-	}
+	if (nla_put_s32(msg, LNET_NET_KFILND_TUNABLES_ATTR_PROV_MAJOR,
+			tunables->lnd_tun_u.lnd_kfi.lnd_prov_major_version) ||
+	    nla_put_s32(msg, LNET_NET_KFILND_TUNABLES_ATTR_PROV_MINOR,
+			tunables->lnd_tun_u.lnd_kfi.lnd_prov_minor_version) ||
+	    nla_put_s32(msg, LNET_NET_KFILND_TUNABLES_ATTR_AUTH_KEY,
+			tunables->lnd_tun_u.lnd_kfi.lnd_auth_key) ||
+	    nla_put_string(msg, LNET_NET_KFILND_TUNABLES_ATTR_TRAFFIC_CLASS,
+			   tunables->lnd_tun_u.lnd_kfi.lnd_traffic_class_str))
+		return -EMSGSIZE;
+	if (!export_backup &&
+	    (nla_put_s32(msg, LNET_NET_KFILND_TUNABLES_ATTR_TRAFFIC_CLASS_NUM,
+			 tunables->lnd_tun_u.lnd_kfi.lnd_traffic_class) ||
+	     nla_put_s32(msg, LNET_NET_KFILND_TUNABLES_ATTR_TIMEOUT,
+			 kfilnd_timeout())))
+		return -EMSGSIZE;
 
 	return 0;
 }

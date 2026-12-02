@@ -1305,8 +1305,10 @@ kiblnd_nl_get(int cmd, struct sk_buff *msg, int type, void *data,
 		return -EOPNOTSUPP;
 
 	tuns = &ni->ni_lnd_tunables.lnd_tun_u.lnd_o2ib;
-	nla_put_u32(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_HIW_PEER_CREDITS,
-		    tuns->lnd_peercredits_hiw);
+	if (nla_put_u32(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_HIW_PEER_CREDITS,
+			tuns->lnd_peercredits_hiw))
+		return -EMSGSIZE;
+
 	/* Map on demand is obsolete and should always be set to 1.
 	 * Always report to user the default setting of 1 (True). If
 	 * the user updates their config file on modern systems the
@@ -1316,23 +1318,25 @@ kiblnd_nl_get(int cmd, struct sk_buff *msg, int type, void *data,
 	 * Netlink APIs. User config still having map_on_demand will
 	 * work but the value will be ignored.
 	 */
-	nla_put_flag(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_MAP_ON_DEMAND);
-	nla_put_u32(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_CONCURRENT_SENDS,
-		    tuns->lnd_concurrent_sends);
-	nla_put_u32(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_FMR_POOL_SIZE,
-		    tuns->lnd_fmr_pool_size);
-	nla_put_u32(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_FMR_FLUSH_TRIGGER,
-		    tuns->lnd_fmr_flush_trigger);
-	nla_put_u32(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_FMR_CACHE,
-		    tuns->lnd_fmr_cache);
-	nla_put_u16(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_NTX, tuns->lnd_ntx);
-	nla_put_u16(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_CONNS_PER_PEER,
-		    tuns->lnd_conns_per_peer);
-	if (!export_backup)
-		nla_put_u32(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_LND_TIMEOUT,
-			    kiblnd_timeout());
-	nla_put_s16(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_LND_TOS,
-		    tuns->lnd_tos);
+	if (nla_put_flag(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_MAP_ON_DEMAND) ||
+	    nla_put_u32(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_CONCURRENT_SENDS,
+			tuns->lnd_concurrent_sends) ||
+	    nla_put_u32(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_FMR_POOL_SIZE,
+			tuns->lnd_fmr_pool_size) ||
+	    nla_put_u32(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_FMR_FLUSH_TRIGGER,
+			tuns->lnd_fmr_flush_trigger) ||
+	    nla_put_u32(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_FMR_CACHE,
+			tuns->lnd_fmr_cache) ||
+	    nla_put_u16(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_NTX,
+			tuns->lnd_ntx) ||
+	    nla_put_u16(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_CONNS_PER_PEER,
+			tuns->lnd_conns_per_peer) ||
+	    (!export_backup &&
+	     nla_put_u32(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_LND_TIMEOUT,
+			 kiblnd_timeout())) ||
+	    nla_put_s16(msg, LNET_NET_O2IBLND_TUNABLES_ATTR_LND_TOS,
+			tuns->lnd_tos))
+		return -EMSGSIZE;
 
 	return 0;
 }
