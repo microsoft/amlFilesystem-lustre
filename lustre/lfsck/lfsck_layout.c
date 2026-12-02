@@ -252,7 +252,7 @@ static void lfsck_layout_assistant_sync_failures(const struct lu_env *env,
 	if (!test_bit(LAD_INCOMPLETE, &lad->lad_flags))
 		RETURN_EXIT;
 
-	/* If the MDT has ever failed to verfiy some OST-objects,
+	/* If the MDT has ever failed to verify some OST-objects,
 	 * then sync failures with them firstly.
 	 */
 	lr->lr_flags2 = lo->ll_flags | LF_INCOMPLETE;
@@ -352,7 +352,7 @@ static int lfsck_layout_verify_header_v1v3(struct dt_object *obj,
 	pattern = le32_to_cpu(lmm->lmm_pattern);
 	*dom = !!(lov_pattern(pattern) & LOV_PATTERN_MDT);
 
-	/* XXX: DoM file verification will be supportted via LU-11081. */
+	/* XXX: DoM file verification will be supported via LU-11081. */
 	if (lov_pattern(pattern) & LOV_PATTERN_MDT) {
 #if 0
 		if (start != 0) {
@@ -2672,7 +2672,7 @@ static int lfsck_layout_add_comp(const struct lu_env *env,
 		pattern = lfsck_layout_parity_pattern(pattern);
 
 	lmm = buf->lb_buf + offset;
-	/* 5. Insert teh new component body at the 'offset'. */
+	/* 5. Insert the new component body at the 'offset'. */
 	objs = __lfsck_layout_new_v1_lovea(lmm, lfsck_dto2fid(parent),
 					   ol->ol_stripe_size, ea_off,
 					   pattern, ol->ol_stripe_count);
@@ -3403,7 +3403,7 @@ put:
  * will replace it with the orphan OST-object; otherwise the
  * LFSCK will create new MDT-object to reference the orphan.
  *
- * Retrun:
+ * Return:
  * * %+1 repaired
  * * %0 did nothing
  * * %negative on error
@@ -3524,7 +3524,7 @@ out:
  * @ost_idx: index of OST on which OST object resides.
  * @ea_off: offset within LOV EA (OST object)
  *
- * Retrun:
+ * Return:
  * * %+1 repaired
  * * %0 did nothing
  * * %negative on error
@@ -4079,7 +4079,7 @@ static int lfsck_layout_scan_orphan(const struct lu_env *env,
 
 		key = iops->key(env, di);
 		com->lc_fid_latest_scanned_phase2 = *(struct lu_fid *)key;
-		/* Remote target OST may be runnning old LFSCK */
+		/* Remote target OST may be running old LFSCK */
 		memset(rec, 0, sizeof(*rec));
 		rc = iops->rec(env, di, (struct dt_rec *)rec, 0);
 		if (rc == 0)
@@ -4202,7 +4202,7 @@ out:
  * 1) Keep the inconsistency there and report the inconsistency case,
  *    then give the chance to the application to find related issues,
  *    and the users can make the decision about how to handle it with
- *    more human knownledge. (by default)
+ *    more human knowledge. (by default)
  *
  * 2) Re-create the missing OST-object with the FID/owner information.
  *
@@ -4628,7 +4628,7 @@ static int lfsck_layout_repair_multiple_references(const struct lu_env *env,
 	 * handled as orphan when the layout LFSCK run next time.
 	 *
 	 * If 1) failed, but 2) succeed, then such OST-object will be re-created
-	 * as dangling referened case when the layout LFSCK run next time.
+	 * as dangling referenced case when the layout LFSCK run next time.
 	 */
 
 	/* The 1st transaction. */
@@ -5578,7 +5578,7 @@ lfsck_layout_slave_async_interpret(const struct lu_env *env,
 		 * will not less than 3 times). But to make the LFSCK can go
 		 * ahead, we should not try for ever. After some try but still
 		 * hit failure, it will assume that the target exit the LFSCK
-		 * prcoessing and stop try.
+		 * processing and stop try.
 		 */
 		if (rc == -ENOTCONN || rc == -ESHUTDOWN || rc == -EAGAIN) {
 			int max_try = max_t(int, obd_timeout / 30, 3);
@@ -5922,7 +5922,7 @@ unlock:
 
 /*
  * The LFSCK-on-OST will ask the LFSCK-on-MDT to check whether the given
- * MDT-object/OST-object pairs match or not to aviod transfer MDT-object
+ * MDT-object/OST-object pairs match or not to avoid transfer MDT-object
  * layout EA from MDT to OST. On one hand, the OST no need to understand
  * the layout EA structure; on the other hand, it may cause trouble when
  * transfer large layout EA from MDT to OST via normal OUT RPC.

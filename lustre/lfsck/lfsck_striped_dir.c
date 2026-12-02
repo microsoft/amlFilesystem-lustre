@@ -45,12 +45,12 @@
  *	  distinguish which ones are correct. Even though the master is wrong,
  *	  as the LFSCK processing, some LFSCK instance on other MDT may finds
  *	  unmatched name hash, then it will change the master hash type to
- *	  LMV_HASH_TYPE_UNKNOWN as described above. The worst case is euqal
+ *	  LMV_HASH_TYPE_UNKNOWN as described above. The worst case is equal
  *	  to the case without the LFSCK.
  *
  * 3.2) If the master hash type is invalid, nor LMV_HASH_TYPE_UNKNOWN, then
  *	trust the first shard with valid hash type (ALL_CHARS or FNV_1A_64).
- *	If the shard is also worng, means there are double failures, then as
+ *	If the shard is also wrong, means there are double failures, then as
  *	the LFSCK processing, other LFSCK instances on the other MDTs may
  *	find unmatched name hash, and then, the master hash type will be
  *	changed to LMV_HASH_TYPE_UNKNOWN as described in the 3).
@@ -97,7 +97,7 @@
  *	  will be invisible to client. Under such case, the LFSCK will mark
  *	  the master object as read only (without master LMV EA). Then all
  *	  things under the master MDT-object, including those new created
- *	  files and the shards themselves, will be visibile to client. And
+ *	  files and the shards themselves, will be visible to client. And
  *	  then the administrator can handle the bad striped directory with
  *	  more human knowledge.
  *
@@ -411,10 +411,10 @@ static int lfsck_replace_lmv(const struct lu_env *env,
  *             in the slave LMV EA (for recursive case)
  * @flags: the shard's flags to be recorded in the @lslr slot to indicate the
  *         shard status, such as whether has slave LMV EA, whether dangling name
- *         entry, whether the name entry and slave LMV EA unmatched, and ect
+ *         entry, whether the name entry and slave LMV EA unmatched, etc.
  * @flags2: when be called recursively, the @flags2 tells the former conflict
  *          shard's flags in the @lslr slot.
- * @depth: To prevent to be called recurisively too deep, we define the max
+ * @depth: To prevent to be called recursively too deep, we define the max
  *         depth can be called recursively (LFSCK_REC_LMV_MAX_DEPTH) [in, out]
  *
  * If the lfsck_lmv::ll_lslr slot corresponding to the given @shard_idx is free,
@@ -1142,7 +1142,7 @@ out:
  * If the master MDT-object of the striped directory lost its master LMV EA,
  * then before the LFSCK repaired the striped directory, some ones may have
  * created some objects (that are not normal shards of the striped directory)
- * under the master MDT-object. If such case happend, then the LFSCK cannot
+ * under the master MDT-object. If such case happened, then the LFSCK cannot
  * re-generate the lost master LMV EA to keep those objects to be visible to
  * client.
  *
@@ -1864,7 +1864,7 @@ out:
  *       the shard
  *
  * All the shards' under the given striped directory or its shard have
- * been scanned, the LFSCK has got the global knownledge about the LMV
+ * been scanned, the LFSCK has got the global knowledge about the LMV
  * EA consistency.
  *
  * If the target is one shard of a striped directory, then only needs to
@@ -2303,7 +2303,7 @@ out:
  * @env: pointer to the thread context
  * @com: pointer to the lfsck component
  * @lnr: pointer to the namespace request that contains the shard's name, parent
- *       object, parent's LMV, and ect.
+ *       object, parent's LMV, etc.
  *
  * Before all shards of the striped directory scanned, the LFSCK cannot
  * know whether the master LMV EA is valid or not, and also cannot know

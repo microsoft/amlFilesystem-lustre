@@ -2212,7 +2212,7 @@ log:
  *
  * If the name entry contains invalid information, such as bad file type
  * or (and) corrupted object FID, then either remove the name entry or
- * udpate the name entry with the given (right) information.
+ * update the name entry with the given (right) information.
  *
  * Return:
  * * %positive number for repaired successfully
@@ -2795,7 +2795,7 @@ lost_parent:
 		GOTO(out, rc);
 	}
 
-	/* Zero FID may because the remote directroy object has invalid linkEA,
+	/* Zero FID may because the remote directory object has invalid linkEA,
 	 * or lost linkEA. Under such case, the LFSCK on this MDT does not know
 	 * how to repair the inconsistency, but the namespace LFSCK on the MDT
 	 * where its name entry resides may has more information (name, FID) to
@@ -2896,7 +2896,7 @@ again:
 		lfsck_namespace_filter_linkea_entry(ldata, cname, &tfid, true);
 
 		/* If current dotdot is the .lustre/lost+found/MDTxxxx/,
-		 * then it is possible that: the directry object has ever
+		 * then it is possible that: the directory object has ever
 		 * been lost, but its name entry was there. In the former
 		 * LFSCK run, during the first-stage scanning, the LFSCK
 		 * found the dangling name entry, but it did not recreate
@@ -3087,7 +3087,7 @@ next:
 	}
 
 	/* If the dangling name entry for the orphan directory object has
-	 * been remvoed, then just check whether the directory object is
+	 * been removed, then just check whether the directory object is
 	 * still under the .lustre/lost+found/MDTxxxx/ or not.
 	 */
 	if (lpf) {
@@ -3223,7 +3223,7 @@ log:
  * @env: pointer to the thread context
  * @com: pointer to the lfsck component
  * @child: pointer to the directory object to be handled
- * @flags: to indicate the specical checking on the @child
+ * @flags: to indicate the special checking on the @child
  *
  * This function will verify the <parent, child> pairs in the namespace tree:
  * the parent references the child via some name entry that should be in the
@@ -3233,7 +3233,7 @@ log:
  * The LFSCK will scan every linkEA entry in turn until find out the first
  * matched pairs. If found, then all other linkEA entries will be dropped.
  * If all the linkEA entries cannot match the ".." name entry, then there
- * are serveral possible cases:
+ * are several possible cases:
  *
  * 1) If there is only one linkEA entry, then trust it as long as the PFID
  *    in the linkEA entry is valid.
@@ -5315,15 +5315,15 @@ static const struct lfsck_operations lfsck_namespace_ops = {
  * @parent: pointer to the dir object that contains the dangling name entry
  * @child: pointer to the object corresponding to the dangling name entry
  * @lnr: pointer to the namespace request that contains the name's name,
- *       parent object, parent's LMV, and ect.
+ *       parent object, parent's LMV, etc.
  *
- * For the name entry with dangling reference, we need to repare the
+ * For the name entry with dangling reference, we need to repair the
  * inconsistency according to the LFSCK sponsor's requirement:
  *
  * 1) Keep the inconsistency there and report the inconsistency case,
  *    then give the chance to the application to find related issues,
  *    and the users can make the decision about how to handle it with
- *    more human knownledge. (by default)
+ *    more human knowledge. (by default)
  *
  * 2) Re-create the missing MDT-object with the FID information.
  *
@@ -5416,7 +5416,7 @@ int lfsck_namespace_repair_dangling(const struct lu_env *env,
 	/* Set the ctime as zero, then others can know it is created for
 	 * repairing dangling name entry by LFSCK. And if the LFSCK made
 	 * wrong decision and the real MDT-object has been found later,
-	 * then the LFSCK has chance to fix the incosistency properly.
+	 * then the LFSCK has chance to fix the inconsistency properly.
 	 */
 	memset(la, 0, sizeof(*la));
 	if (S_ISDIR(type))
@@ -6428,8 +6428,8 @@ static void lfsck_namespace_scan_local_lpf(const struct lu_env *env,
 			 * For MDTx (x != 0), it is either case 2) or case 3),
 			 * but from the LFSCK view, they are indistinguishable.
 			 * To be safe, the LFSCK will keep it there and report
-			 * some message, then the adminstrator can handle that
-			 * furtherly.
+			 * some message, then the administrator can handle that
+			 * further.
 			 *
 			 * For MDT0, it is more possible the case 1). The LFSCK
 			 * will handle the orphan as an upgraded object.

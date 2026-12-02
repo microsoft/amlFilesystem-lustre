@@ -713,7 +713,7 @@ struct lfsck_instance {
 	/* Arguments for low layer otable-based iteration. */
 	__u32			  li_args_oit;
 
-	/* Arugments for namespace-based directory traversal. */
+	/* Arguments for namespace-based directory traversal. */
 	__u32			  li_args_dir;
 
 	/* Schedule for every N objects. */

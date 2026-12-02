@@ -980,7 +980,7 @@ int lfsck_master_engine(void *args)
 	int rc;
 
 	ENTRY;
-	/* incase lfsck thread falls in loop of sending RPC, allow signal to
+	/* in case lfsck thread falls in loop of sending RPC, allow signal to
 	 * interrupt it.
 	 */
 	allow_signal(SIGINT);
@@ -1299,7 +1299,7 @@ next:
 		if (!(bk->lb_param & LPF_ALL_TGT))
 			break;
 
-		/* link other MDT targets locallly. */
+		/* link other MDT targets locally. */
 		ltds = &lfsck->li_mdt_descs;
 		spin_lock(&ltds->ltd_lock);
 		if (com->lc_type == LFSCK_TYPE_LAYOUT) {
@@ -1343,7 +1343,7 @@ next:
 			phase_head = &lad->lad_mdt_list;
 			ltds = &lfsck->li_mdt_descs;
 			if (lr->lr_event == LE_STOP) {
-				/* unlink other MDT targets locallly. */
+				/* unlink other MDT targets locally. */
 				spin_lock(&ltds->ltd_lock);
 				if (com->lc_type == LFSCK_TYPE_LAYOUT) {
 					list_for_each_entry_safe(ltd, next,
@@ -1550,7 +1550,7 @@ int lfsck_assistant_engine(void *args)
 	CDEBUG(D_LFSCK, "%s: %s LFSCK assistant thread start\n",
 	       lfsck_lfsck2name(lfsck), lad->lad_name);
 
-	/* incase lfsck thread falls in loop of sending RPC, allow signal to
+	/* in case lfsck thread falls in loop of sending RPC, allow signal to
 	 * interrupt it.
 	 */
 	allow_signal(SIGINT);
@@ -1640,7 +1640,7 @@ int lfsck_assistant_engine(void *args)
 				LFSCK_CHECKPOINT_INTERVAL;
 
 			CDEBUG(D_LFSCK,
-			       "%s: LFSCK assistant sync before the second-stage scaning\n",
+			       "%s: LFSCK assistant sync before the second-stage scanning\n",
 			       lfsck_lfsck2name(lfsck));
 
 			/* Flush async updates before handling orphan. */

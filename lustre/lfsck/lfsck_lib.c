@@ -2026,13 +2026,13 @@ lfsck_assistant_object_load(const struct lu_env *env,
 }
 
 /**
- * lfsck_async_interpret_common() - Generic LFSCK async communication interpretor
+ * lfsck_async_interpret_common() - LFSCK async communication interpreter
  * @env: pointer to the thread context
  * @req: pointer to the LFSCK request
  * @args: pointer to the lfsck_async_interpret_args
  * @rc: the result for handling the LFSCK request
  *
- * Generic LFSCK asynchronous communication interpretor function.
+ * Generic LFSCK asynchronous communication interpreter function.
  * The LFSCK RPC reply for both the event notification and status
  * querying will be handled here.
  *
