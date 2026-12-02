@@ -1887,8 +1887,8 @@ void lfsck_control_speed(struct lfsck_instance *lfsck)
 {
 	if (lfsck->li_sleep_jif > 0 &&
 	    lfsck->li_new_scanned >= lfsck->li_sleep_rate) {
-		wait_var_event_timeout(lfsck, lfsck_should_stop(lfsck),
-					lfsck->li_sleep_jif);
+		wait_var_event_idle_timeout(lfsck, lfsck_should_stop(lfsck),
+					    lfsck->li_sleep_jif);
 		lfsck->li_new_scanned = 0;
 	}
 }
@@ -1899,8 +1899,8 @@ void lfsck_control_speed_by_self(struct lfsck_component *com)
 
 	if (lfsck->li_sleep_jif > 0 &&
 	    com->lc_new_scanned >= lfsck->li_sleep_rate) {
-		wait_var_event_timeout(lfsck, lfsck_should_stop(lfsck),
-					lfsck->li_sleep_jif);
+		wait_var_event_idle_timeout(lfsck, lfsck_should_stop(lfsck),
+					    lfsck->li_sleep_jif);
 		com->lc_new_scanned = 0;
 	}
 }
@@ -2571,8 +2571,8 @@ int lfsck_checkpoint_generic(const struct lu_env *env,
 {
 	struct lfsck_assistant_data *lad = com->lc_data;
 
-	wait_var_event(com->lc_lfsck, list_empty(&lad->lad_req_list) ||
-			lfsck_should_stop(com->lc_lfsck) || !lad->lad_task);
+	wait_var_event_idle(com->lc_lfsck, list_empty(&lad->lad_req_list) ||
+			    lfsck_should_stop(com->lc_lfsck) || !lad->lad_task);
 
 	if (lfsck_should_stop(com->lc_lfsck) || !lad->lad_task)
 		return LFSCK_CHECKPOINT_SKIP;
@@ -2595,10 +2595,10 @@ void lfsck_post_generic(const struct lu_env *env,
 
 	CDEBUG(D_LFSCK, "%s: waiting for assistant to do %s post, rc = %d\n",
 	       lfsck_lfsck2name(com->lc_lfsck), lad->lad_name, *result);
-	wait_var_event(com->lc_lfsck,
-		       (*result > 0 && list_empty(&lad->lad_req_list)) ||
-			lfsck_should_stop(com->lc_lfsck) ||
-			test_bit(LAD_STOPPED, &lad->lad_flags));
+	wait_var_event_idle(com->lc_lfsck,
+			    (*result > 0 && list_empty(&lad->lad_req_list)) ||
+			    lfsck_should_stop(com->lc_lfsck) ||
+			    test_bit(LAD_STOPPED, &lad->lad_flags));
 
 	if (lad->lad_assistant_status < 0)
 		*result = lad->lad_assistant_status;
@@ -2622,10 +2622,10 @@ int lfsck_double_scan_generic(const struct lu_env *env,
 	CDEBUG(D_LFSCK,
 	       "%s: waiting for assistant to do %s double_scan, status %d\n",
 	       lfsck_lfsck2name(com->lc_lfsck), lad->lad_name, status);
-	wait_var_event(com->lc_lfsck,
-		       test_bit(LAD_IN_DOUBLE_SCAN, &lad->lad_flags) ||
-			lfsck_should_stop(com->lc_lfsck) ||
-			test_bit(LAD_STOPPED, &lad->lad_flags));
+	wait_var_event_idle(com->lc_lfsck,
+			    test_bit(LAD_IN_DOUBLE_SCAN, &lad->lad_flags) ||
+			    lfsck_should_stop(com->lc_lfsck) ||
+			    test_bit(LAD_STOPPED, &lad->lad_flags));
 
 	CDEBUG(D_LFSCK,
 	       "%s: the assistant has done %s double_scan, status %d\n",
