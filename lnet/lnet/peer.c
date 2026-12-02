@@ -1289,7 +1289,6 @@ lnet_peer_add_pref_nid(struct lnet_peer_ni *lpni, struct lnet_nid *nid)
 	struct lnet_peer *lp = lpni->lpni_peer_net->lpn_peer;
 	struct lnet_nid_list *ne1 = NULL;
 	struct lnet_nid_list *ne2 = NULL;
-	struct lnet_nid *tmp_nid = NULL;
 	int rc = 0;
 
 	if (LNET_NID_IS_ANY(nid)) {
@@ -1317,15 +1316,13 @@ lnet_peer_add_pref_nid(struct lnet_peer_ni *lpni, struct lnet_nid *nid)
 	if (lpni->lpni_pref_nnids != 0) {
 		size_t alloc_size = sizeof(*ne1);
 
-		if (lpni->lpni_pref_nnids == 1) {
-			tmp_nid = &lpni->lpni_pref.nid;
-			INIT_LIST_HEAD(&lpni->lpni_pref.nids);
-		}
-
-		list_for_each_entry(ne1, &lpni->lpni_pref.nids, nl_list) {
-			if (nid_same(&ne1->nl_nid, nid)) {
-				rc = -EEXIST;
-				goto out;
+		if (lpni->lpni_pref_nnids > 1) {
+			list_for_each_entry(ne1, &lpni->lpni_pref.nids,
+					    nl_list) {
+				if (nid_same(&ne1->nl_nid, nid)) {
+					rc = -EEXIST;
+					goto out;
+				}
 			}
 		}
 
@@ -1341,11 +1338,12 @@ lnet_peer_add_pref_nid(struct lnet_peer_ni *lpni, struct lnet_nid *nid)
 			LIBCFS_CPT_ALLOC(ne2, lnet_cpt_table(),
 				lpni->lpni_cpt, alloc_size);
 			if (!ne2) {
+				LIBCFS_FREE(ne1, alloc_size);
 				rc = -ENOMEM;
 				goto out;
 			}
 			INIT_LIST_HEAD(&ne2->nl_list);
-			ne2->nl_nid = *tmp_nid;
+			ne2->nl_nid = lpni->lpni_pref.nid;
 		}
 		ne1->nl_nid = *nid;
 	}
@@ -1355,8 +1353,10 @@ lnet_peer_add_pref_nid(struct lnet_peer_ni *lpni, struct lnet_nid *nid)
 	if (lpni->lpni_pref_nnids == 0) {
 		lpni->lpni_pref.nid = *nid;
 	} else {
-		if (ne2)
+		if (ne2) {
+			INIT_LIST_HEAD(&lpni->lpni_pref.nids);
 			list_add_tail(&ne2->nl_list, &lpni->lpni_pref.nids);
+		}
 		list_add_tail(&ne1->nl_list, &lpni->lpni_pref.nids);
 	}
 	lpni->lpni_pref_nnids++;

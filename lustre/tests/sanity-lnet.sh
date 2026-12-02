@@ -8098,6 +8098,66 @@ test_404() {
 }
 run_test 404 "Check udsp src/dst net rule"
 
+get_ni_recv_gets() {
+	local nid=$1
+
+	$LNETCTL net show -v 2 |
+		awk -v nid="$nid" '$1 == "-" && $2 == "nid:" { cur = $3 }
+			$1 == "received_stats:" { rs = 1; next }
+			/_stats:/ { rs = 0 }
+			rs && cur == nid && $1 == "get:" { print $2 }'
+}
+
+test_406() {
+	[[ ${NETTYPE} == tcp* ]] || skip "Need tcp NETTYPE"
+	$FORCE_LARGE_NID && skip "Need IPv4 NIDs"
+
+	cleanup_lnet || error "Failed to unload modules before test execution"
+
+	setup_fakeif || error "Failed to add fake IF"
+	stack_trap cleanup_fakeif
+
+	reinit_dlc || return $?
+
+	# Add the fake NI first, so it heads the list of preferred NIs
+	add_net "tcp" "$FAKE_IF" || return $?
+	add_net "tcp" "${INTERFACES[0]}" || return $?
+
+	local nid1=$($LCTL list_nids | grep -vx "$FAKE_NID" | head -n 1)
+	local nid2=$FAKE_NID
+	local npings=20
+	local pre post i
+
+	do_lnetctl discover $nid1 || error "Failed to discover $nid1"
+
+	# Both local NIs prefer $nid1, so no GET may land on $nid2
+	do_lnetctl udsp add --src "*.*.*.*@tcp" --dst $nid1 ||
+		error "Failed to add udsp rule"
+
+	# Raise the round robin sequence of $nid1, so that only the
+	# preference keeps the GETs off $nid2
+	for i in $(seq 1 $npings); do
+		$LNETCTL ping --source $nid1 $nid1 >/dev/null ||
+			error "$LNETCTL ping --source $nid1 $nid1 failed"
+	done
+
+	pre=$(get_ni_recv_gets $nid2)
+	[[ -n $pre ]] || error "No received_stats for $nid2"
+
+	for i in $(seq 1 $npings); do
+		$LNETCTL ping $nid1 >/dev/null ||
+			error "$LNETCTL ping $nid1 failed"
+	done
+
+	post=$(get_ni_recv_gets $nid2)
+	echo "$nid2 received GETs: pre $pre post $post"
+	(( post == pre )) ||
+		error "$((post - pre)) of $npings pings went to $nid2"
+
+	return 0
+}
+run_test 406 "All local NIs in a udsp src/dst rule are preferred"
+
 test_410() {
 	reinit_dlc || return $?
 
