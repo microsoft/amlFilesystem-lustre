@@ -1904,7 +1904,10 @@ libcfs_strid(struct lnet_processid *id, const char *str)
 		char pid[LNET_NIDSTR_SIZE];
 		int rc;
 
-		strscpy(pid, str, tmp - str);
+		if (tmp - str >= sizeof(pid))
+			return -EINVAL;
+
+		strscpy(pid, str, tmp - str + 1);
 		rc = kstrtou32(pid, 10, &id->pid);
 		if (rc < 0)
 			return rc;
