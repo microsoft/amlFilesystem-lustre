@@ -7793,7 +7793,7 @@ static int jt_fault_show_common(__u32 opc, int argc, char **argv)
 	yaml_emitter_set_output_file(&debug, stdout);
 	rc = yaml_emitter_dump(&debug, &results);
 
-	yaml_emitter_cleanup(&debug);
+	yaml_emitter_delete(&debug);
 	yaml_document_delete(&results);
 
 	return rc == 0 ? -EINVAL : 0;
