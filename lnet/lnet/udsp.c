@@ -465,17 +465,24 @@ lnet_udsp_apply_ni_list(struct lnet_peer_ni *lpni,
 	struct lnet_ni *ni;
 	struct lnet_net *net;
 	bool cleared = false;
+	bool net_rule = lnet_udsp_is_net_rule(ni_action);
 
 	list_for_each_entry(net, &the_lnet.ln_nets, net_list) {
 		if (LNET_NETTYP(net->net_id) != ni_action->ud_net_id.udn_net_type)
 			continue;
+		/* a rule without an address matches every NI of the net */
+		if (net_rule &&
+		    !cfs_match_net(net->net_id,
+				   ni_action->ud_net_id.udn_net_type,
+				   &ni_action->ud_net_id.udn_net_num_range))
+			continue;
 		list_for_each_entry(ni, &net->net_ni_list, ni_netlist) {
-			rc = cfs_match_nid_net(
+			if (!net_rule &&
+			    !cfs_match_nid_net(
 				&ni->ni_nid,
 				ni_action->ud_net_id.udn_net_type,
 				&ni_action->ud_net_id.udn_net_num_range,
-				&ni_action->ud_addr_range);
-			if (!rc)
+				&ni_action->ud_addr_range))
 				continue;
 			lnet_net_unlock(LNET_LOCK_EX);
 			if (!cleared || revert) {
@@ -505,7 +512,7 @@ lnet_udsp_apply_ni_list(struct lnet_peer_ni *lpni,
 		}
 	}
 
-	return rc;
+	return 0;
 }
 
 static int
