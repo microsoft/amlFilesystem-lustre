@@ -18,6 +18,7 @@ lfs-mirror-extend \- add mirror(s) to an existing file
 .RB [ --mirror-id
 .IR MIRROR_ID ]
 .RB [ --no-resync "] [" --no-verify "] [" --non-direct | -D ]
+.RB [ --show-status ]
 .RB [ --stats | --stats-interval =\c
 .IR SECONDS ]
 .RI [ SETSTRIPE_OPTIONS
@@ -262,9 +263,11 @@ or
 This will create mirrors until the total
 number of mirrors in the layout is at least
 .IR TOTAL_MIRROR_COUNT .
-This also means that if there are already at least
+The count is checked separately for each file. If a file already has at least
 .I TOTAL_MIRROR_COUNT
-mirrors in the layout then no new mirrors will be created.
+mirrors then no new mirrors are created for it, which is not an error;
+.B --show-status
+reports which files were left unchanged.
 .TP
 .BR --mirror-id " \fIMIRROR_ID\fR"
 Identify the existing data mirror that a new parity mirror should be
@@ -323,6 +326,34 @@ This option cannot be used on encrypted files when the encryption key is not
 available. It will result in
 .B -ENOKEY
 being returned.
+.TP
+.B --show-status
+After extending each file, print its result under the file name, in YAML
+format:
+.RS
+.EX
+/mnt/lustre/file1:
+- { status: extended, mirrors: 3, added: 1 }
+.EE
+.RE
+.IP
+.I status
+is
+.B extended
+if mirrors were added,
+.B unchanged
+if none were, such as when the file already has
+.I TOTAL_MIRROR_COUNT
+mirrors, or
+.B failed
+if extending the file failed, and then
+.I errno
+gives the error.
+.I mirrors
+is the file's mirror count afterwards and
+.I added
+the number of mirrors it gained; both are left out if the mirror count
+cannot be read.
 .TP
 .BR --stats
 This option enables progress updates every 5 seconds, in YAML format.

@@ -928,6 +928,28 @@ test_0m() {
 	}
 	verify_mirror_count $tf 2
 
+	local tf2=$td/$tfile-2
+	local out
+
+	touch $tf2 || error "failed to create $tf2"
+	out=$($LFS mirror extend -N=2 --show-status $tf2 $tf) ||
+		error "failed to extend $tf2 $tf"
+	echo "$out"
+	verify_mirror_count $tf2 2
+	verify_mirror_count $tf 2
+	grep -A1 "^$tf2:" <<< "$out" |
+		grep -q "status: extended, mirrors: 2, added: 1 }" ||
+		error "$tf2 not reported as extended"
+	grep -A1 "^$tf:" <<< "$out" |
+		grep -q "status: unchanged, mirrors: 2, added: 0 }" ||
+		error "$tf not reported as unchanged"
+
+	out=$($LFS mirror extend -N=2 --show-status $td/nofile 2>/dev/null) &&
+		error "extend of a missing file succeeded"
+	echo "$out"
+	grep -q "status: failed, errno: 2 }" <<< "$out" ||
+		error "missing file not reported as failed"
+
 	$LFS mirror extend -N=4 -E1M -Eeof $tf || {
 		$LFS getstripe -v $tf
 		error "failed to extend $tf"

@@ -299,7 +299,7 @@ command_t mirror_cmdlist[] = {
 	  .pc_help = "Extend a mirrored file.\n"
 "Usage: lfs mirror extend [--mirror-count|-N[MIRROR_COUNT]]\n"
 		"\t\t[--ec DATA+PARITY] [--mirror-id MIRROR_ID]\n"
-		"\t\t[--no-resync] [--no-verify]\n"
+		"\t\t[--no-resync] [--no-verify] [--show-status]\n"
 		"\t\t[--stats|--stats-interval=STATS_INTERVAL]\n"
 		"\t\t[--bandwidth|-W BANDWIDTH_MB[MG]]\n"
 		"\t\t[--file|-f VICTIM_FILE]\n"
@@ -1687,6 +1687,8 @@ out_closed:
 /*
  * struct mirror_args - Command-line arguments for mirror(s).
  * @m_count:  Number of mirrors to be created with this layout.
+ * @m_total:  For -N=TOTAL, the mirror count wanted on each file, else 0.
+ *	mirror_extend() resets @m_count from it for each file.
  * @m_flags:  Mirror level flags, only 'prefer' is supported.
  * @m_layout: Mirror layout.
  * @m_file:   A victim file. Its layout will be split and used as a mirror.
@@ -1708,6 +1710,7 @@ out_closed:
  */
 struct mirror_args {
 	__u32				m_count;
+	__u32				m_total;
 	enum lov_comp_md_entry_flags	m_flags;
 	struct llapi_layout		*m_layout;
 	const char			*m_file;
@@ -2664,6 +2667,75 @@ static int max_mirror_id(const char *fname, uint32_t *max_id)
 	return 0;
 }
 
+static int file_mirror_count(const char *fname, uint16_t *count)
+{
+	struct llapi_layout *layout;
+	int rc;
+
+	layout = llapi_layout_get_by_path(fname, 0);
+	if (!layout)
+		return -errno;
+
+	rc = llapi_layout_mirror_count_get(layout, count);
+	if (rc)
+		rc = -errno;
+	llapi_layout_free(layout);
+	return rc;
+}
+
+/**
+ * mirrors_to_total() - Return in @count how many mirrors @fname needs to
+ * reach @total, 0 if it already has that many.
+ */
+static int mirrors_to_total(const char *fname, __u32 total, __u32 *count)
+{
+	uint16_t have;
+	int rc;
+
+	rc = file_mirror_count(fname, &have);
+	if (rc) {
+		fprintf(stderr, "error: %s: cannot get layout from '%s': %s\n",
+			progname, fname, strerror(-rc));
+		return rc;
+	}
+
+	*count = have < total ? total - have : 0;
+	if (*count == 0)
+		fprintf(stderr,
+			"warning: '%s' already has %d mirrors, no new mirrors will be created\n",
+			fname, have);
+	return 0;
+}
+
+/**
+ * mirror_extend_show_status() - Print the result of extending @fname, given
+ * its mirror count @before the extend (negative if unknown) and the extend's
+ * return code @rc, as a YAML line under the file name.
+ */
+static void mirror_extend_show_status(const char *fname, int before, int rc)
+{
+	uint16_t after = 0;
+	const char *status;
+
+	if (before < 0 || file_mirror_count(fname, &after))
+		before = -1;
+
+	if (rc)
+		status = "failed";
+	else if (before >= 0 && after > before)
+		status = "extended";
+	else
+		status = "unchanged";
+
+	printf("%s:\n- { status: %s", fname, status);
+	if (before >= 0)
+		printf(", mirrors: %u, added: %u", after,
+		       after > before ? after - before : 0);
+	if (rc)
+		printf(", errno: %d", -rc);
+	printf(" }\n");
+}
+
 /**
  * verify_new_mirror_id() - Return the id the kernel assigned to the mirror just
  * added to @fname. lod_declare_layout_merge() and lod_declare_layout_extend()
@@ -3172,9 +3244,19 @@ static int mirror_extend(char *fname, struct mirror_args *mirror_list,
 	if (!sync_mirror)
 		stats_interval_sec = 0;
 
+	/* -N=TOTAL depends on each file's own mirror count. */
+	for (m = mirror_list; m; m = m->m_next) {
+		if (!m->m_total)
+			continue;
+
+		rc = mirrors_to_total(fname, m->m_total, &m->m_count);
+		if (rc)
+			return rc;
+	}
+
 	for (m = mirror_list; m; m = m->m_next) {
 		if (m->m_target_set || m->m_target_auto || m->m_file ||
-		    !m->m_has_ec || !m->m_ec_data_count)
+		    !m->m_has_ec || !m->m_ec_data_count || !m->m_count)
 			continue;
 
 		rc = mirror_extend_check_ec(fname, m);
@@ -3182,7 +3264,10 @@ static int mirror_extend(char *fname, struct mirror_args *mirror_list,
 			return rc;
 	}
 
-	while (mirror_list) {
+	for (; mirror_list; mirror_list = mirror_list->m_next) {
+		if (mirror_list->m_total && !mirror_list->m_count)
+			continue;
+
 		if (mirror_list->m_target_set || mirror_list->m_target_auto) {
 			/* --mirror-id names the data mirror to protect; auto
 			 * mode resolves the file's lone mirror.
@@ -3322,8 +3407,6 @@ static int mirror_extend(char *fname, struct mirror_args *mirror_list,
 		}
 		if (rc)
 			break;
-
-		mirror_list = mirror_list->m_next;
 	}
 
 	/* Bring the new parity mirror(s) in sync before returning, as a
@@ -5724,9 +5807,8 @@ static int lfs_setstripe_internal(int argc, char **argv,
 	struct llapi_layout **lpp = &layout;
 	bool mirror_mode = false;
 	bool mirror_total_mode = false;
-	/* -N was given, even if it added no mirror: auto mode is not implied */
-	bool mirror_count_opt = false;
 	bool has_m_file = false;
+	bool show_status = false;
 	__u32 mirror_count = 0;
 	enum mirror_flags mirror_flags = 0;
 	struct mirror_args *mirror_list = NULL;
@@ -5813,6 +5895,8 @@ static int lfs_setstripe_internal(int argc, char **argv,
 	{ .val = LFS_STATS_INTERVAL_OPT,
 			.name = "stats-interval",
 						.has_arg = required_argument},
+	{ .val = LFS_SHOW_STATUS_OPT,
+			.name = "show-status",	.has_arg = no_argument},
 	{ .val = LFS_FILES_FROM,
 		.name = "files-from",		.has_arg = required_argument},
 	{ .val = LFS_LUSTRE_DIR,
@@ -6004,6 +6088,9 @@ static int lfs_setstripe_internal(int argc, char **argv,
 		}
 		case LFS_MIRROR_NORESYNC_OPT:
 			mirror_flags |= MF_NO_RESYNC;
+			break;
+		case LFS_SHOW_STATUS_OPT:
+			show_status = true;
 			break;
 		case LFS_LAYOUT_FLAGS_OPT: {
 			uint32_t neg_flags;
@@ -6450,7 +6537,6 @@ static int lfs_setstripe_internal(int argc, char **argv,
 		case 'N':
 			if (restripe)
 				goto restripe_error;
-			mirror_count_opt = true;
 create_mirror:
 			if (opc == SO_SETSTRIPE) {
 				opc = SO_MIRROR_CREATE;
@@ -6499,7 +6585,7 @@ create_mirror:
 				mirror_count = 1;
 			}
 
-			if (mirror_total_mode) {
+			if (mirror_total_mode && opc != SO_MIRROR_EXTEND) {
 				char *path = argv[argc - 1];
 				struct llapi_layout *f_layout;
 				uint16_t have_mirrors;
@@ -6532,6 +6618,8 @@ create_mirror:
 
 			new_mirror = lfs_mirror_alloc();
 			new_mirror->m_count = mirror_count;
+			if (mirror_total_mode && opc == SO_MIRROR_EXTEND)
+				new_mirror->m_total = mirror_count;
 
 			if (!mirror_list)
 				mirror_list = new_mirror;
@@ -6910,13 +6998,10 @@ create_mirror:
 	 */
 	if (lsa.lsa_has_ec && lsa.lsa_ec_spec_count > 0 &&
 	    !(last_mirror && last_mirror->m_target_set)) {
-		if (opc == SO_MIRROR_EXTEND && !last_mirror &&
-		    !mirror_count_opt) {
+		if (opc == SO_MIRROR_EXTEND && !last_mirror) {
 			/* Auto mode: --ec without -N or --mirror-id. Attach
 			 * parity as --mirror-id does, to the target
-			 * mirror_extend() resolves per file. A -N=TOTAL that
-			 * added nothing also leaves @last_mirror unset, and
-			 * must stay the no-op the warning promised.
+			 * mirror_extend() resolves per file.
 			 */
 			new_mirror = lfs_mirror_alloc();
 			new_mirror->m_count = 1;
@@ -7006,6 +7091,14 @@ create_mirror:
 			result = -EINVAL;
 			goto error;
 		}
+	}
+
+	if (show_status && opc != SO_MIRROR_EXTEND) {
+		fprintf(stderr,
+			"error: %s: --show-status is valid only for lfs mirror extend command\n",
+			progname);
+		result = -EINVAL;
+		goto error;
 	}
 
 	if (mirror_flags & MF_NO_RESYNC) {
@@ -7522,11 +7615,19 @@ create_mirror:
 		} else if (opc == SO_MIRROR_CREATE) {
 			result = mirror_create(fname, mirror_list);
 		} else if (opc == SO_MIRROR_EXTEND) {
+			uint16_t count;
+			int before = -1;
+
+			if (show_status && !file_mirror_count(fname, &count))
+				before = count;
 			result = mirror_extend(fname, mirror_list,
 					       mirror_flags,
 					       migration_flags,
 					       bandwidth_bytes_sec,
 					       stats_interval_sec);
+			if (show_status)
+				mirror_extend_show_status(fname, before,
+							  result);
 		} else if (opc == SO_MIRROR_SPLIT || opc == SO_MIRROR_DELETE) {
 			if (!mirror_id && !comp_id && !lsa.lsa_pool_name) {
 				fprintf(stderr,
