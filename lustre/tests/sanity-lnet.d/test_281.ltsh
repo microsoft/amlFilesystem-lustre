@@ -1,0 +1,88 @@
+# ---
+# summary: Negative router buffer credits are reported as negative
+# jira: LU-21415
+# description: >
+#   The credits of a router buffer pool go below zero when messages wait
+#   for a buffer.  lnetctl routing show printed them as large unsigned
+#   numbers.  Lower the small router buffers of a router, delay the
+#   replies forwarded through it so that the next one waits for a
+#   buffer, and check that the credits are shown as negative.
+# keywords: [lnet, routing]
+# duration: 28
+# start: stopped
+# requires:
+#   mds1_version: 2.17.63
+#   client_version: 2.17.63
+#   reason: router lnetctl prints signed credits
+# modifies: [lnet, tunables, fail_loc]
+# observes: []
+# ...
+
+test_281() {
+	[[ $NETTYPE != kfi* ]] || skip "kfi doesn't support delay rules"
+
+	setup_router_test || return $?
+	config_routes || return $?
+
+	local router=${ROUTERS[0]}
+	local rpeer=${RPEERS[0]}
+	local lnid=${LNIDS[0]}
+	local rpeer_nids=( ${RPEER_NIDS[$rpeer]} )
+	local rnid=${rpeer_nids[0]}
+	local show="$LNETCTL routing show"
+	local nbuf=4
+	local npings=8
+	local i
+
+	# Fewer small buffers than the replies from $rnid can hold, split
+	# between the CPTs. A pool shrinks as its buffers are returned, so pass
+	# a few replies through it, all in the pool of the CPT of $rnid
+	do_node $router "$LNETCTL set small_buffers $nbuf" ||
+		error "Failed to set small_buffers on $router"
+	for ((i = 0; i < npings; i++)); do
+		$LNETCTL ping $rnid > /dev/null || error "Failed to ping $rnid"
+	done
+
+	local get_nbuf="$show | sed -n '/small:/,/large:/s/^ *nbuffers: *//p' |
+		sort -n | head -1"
+
+	wait_update_cond $router "$get_nbuf" "-le" "$nbuf" 60 ||
+		error "small router buffers on $router not lowered to $nbuf"
+
+	# Delay the replies from $rnid on the router once they hold a small
+	# buffer, so that the next one waits for a buffer
+#define CFS_FAIL_DELAY_MSG_FORWARD	0xe002
+	do_node $router "$LCTL set_param fail_loc=0xe002"
+	do_node $router "$LCTL $net_delay_add -s $rnid -d $lnid -r 1 \
+		-m REPLY -l 30" || error "Failed to add delay rule"
+
+	for ((i = 0; i < npings; i++)); do
+		$LNETCTL ping --timeout 40 $rnid > /dev/null &
+	done
+
+	local get_min="$show | sed -n 's/^ *mincredits: *//p' | sort -n |
+		head -1"
+
+	# Polled, so a long limit only matters when the node is slow
+	wait_update_cond $router "$get_min" "-lt" "0" 90
+	local rc_queued=$?
+
+	do_node $router "$show"
+	local credits=$(do_node $router "$show" |
+			awk '/credits:/{print $NF}' | xargs echo)
+
+	do_node $router "$LCTL $net_delay_del -a"
+	do_node $router "$LCTL set_param fail_loc=0"
+	wait
+
+	local c
+
+	for c in $credits; do
+		((c >= -npings && c < 1 << 31)) ||
+			error "router buffer credits $c on $router"
+	done
+	((rc_queued == 0)) ||
+		error "no message waited for a router buffer on $router"
+
+	cleanup_router_test
+}

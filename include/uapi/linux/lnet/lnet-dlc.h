@@ -167,8 +167,8 @@ struct lnet_ioctl_pool_cfg {
 	struct {
 		__u32 pl_npages;
 		__u32 pl_nbuffers;
-		__u32 pl_credits;
-		__u32 pl_mincredits;
+		__s32 pl_credits;
+		__s32 pl_mincredits;
 	} pl_pools[LNET_NRBPOOLS];
 	__u32 pl_routing;
 };
