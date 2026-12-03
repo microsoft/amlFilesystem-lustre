@@ -232,6 +232,10 @@ struct obd_import {
 	int			  imp_initiated_at;
 	/* Incremented every time we send reconnection request */
 	__u32			  imp_conn_cnt;
+	/* Incremented when a server in recovery lost our locks, before
+	 * the lock replay. See rq_no_resend_replay.
+	 */
+	__u32			  imp_lock_replay_gen;
 	/* quick retries since the last successful connect */
 	int			  imp_quick_retries;
 	/* no retry that skips the connect timeout before this time */

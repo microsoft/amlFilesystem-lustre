@@ -5483,6 +5483,57 @@ test_138() {
 }
 run_test 138 "replay of new remote update llog with racing appends"
 
+test_139() {
+	local ns="ldlm.namespaces.$FSNAME-MDT0000-mdc-*"
+	local imp="mdc.$FSNAME-MDT0000-mdc-*.mds_server_uuid"
+	local stats="mdc.$FSNAME-MDT0000-mdc-*.stats"
+	local old_debug=$($LCTL get_param -n debug)
+	local cancels
+	local unused
+	local pid
+
+	mkdir_on_mdt0 $DIR/$tdir || error "mkdir $DIR/$tdir failed"
+	stack_trap "rm -rf $DIR/$tdir"
+	createmany -o $DIR/$tdir/f- 50 || error "createmany failed"
+	cancel_lru_locks mdc
+	ls -l $DIR/$tdir > /dev/null || error "ls -l $DIR/$tdir failed"
+	unused=$($LCTL get_param -n $ns.lock_unused_count)
+	echo "$unused unused MDC locks"
+	(( unused > 0 )) || error "no unused MDC locks to cancel"
+
+	$LCTL set_param debug=+ha
+	stack_trap "$LCTL set_param debug='$old_debug'"
+	$LCTL clear
+	stop mds1 || error "stop mds1 failed"
+	stack_trap "facet_up mds1 || start mds1 $(mdsdevname 1) $MDS_MOUNT_OPTS"
+	# cancel the locks while MDT0000 is down, the RPCs wait for recovery
+	$LCTL set_param $ns.lru_size=clear &
+	pid=$!
+	stack_trap "kill $pid 2> /dev/null || true"
+	wait_import_state DISCONN $imp || error "$imp not disconnected"
+	$LCTL set_param $stats=clear
+
+	start mds1 $(mdsdevname 1) $MDS_MOUNT_OPTS || error "start mds1 failed"
+	wait_recovery_complete mds1 || error "MDT0000 recovery not done"
+	wait_import_state FULL $imp || error "$imp not FULL"
+	wait $pid || error "set_param $ns.lru_size=clear failed"
+
+	# LU-18077: the locks were not replayed, so the cancel RPCs
+	# created before the lock replay must be dropped, not resent
+	$LCTL get_param $stats
+	cancels=$($LCTL get_param -n $stats |
+		  awk '$1 == "ldlm_cancel" { print $2 }')
+	(( ${cancels:-0} == 0 )) ||
+		error "$cancels cancel RPCs resent after lock replay"
+
+	# and check that the cancel RPC was created and then dropped
+	unused=$($LCTL get_param -n $ns.lock_unused_count)
+	(( unused == 0 )) || error "$unused MDC locks not cancelled"
+	$LCTL dk | grep "drop, server lost the locks" ||
+		error "no cancel RPC dropped"
+}
+run_test 139 "drop cancel RPCs created before lock replay"
+
 test_160() {
 	(( $MDS1_VERSION >= $(version_code 2.17.57) )) ||
 		skip "need MDS >= 2.17.57 for merged recovery statistics"

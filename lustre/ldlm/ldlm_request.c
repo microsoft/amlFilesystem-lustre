@@ -1574,6 +1574,8 @@ static int ldlm_cancel_pack(struct ptlrpc_request *req, struct ldlm_lock *lock,
  * @head: List of @lock
  * @count: Number of @lock to pack/batch
  * @flags: Flags related to lock operation
+ * @replay_gen: imp_lock_replay_gen sampled after the locks were cancelled
+ *              locally
  *
  * Prepare and send a batched cancel RPC. It will include @count lock
  * handles of locks given in @lock and @cancels list.
@@ -1582,9 +1584,10 @@ static int ldlm_cancel_pack(struct ptlrpc_request *req, struct ldlm_lock *lock,
  * * %0 on success
  * * %negative on failure
  */
-int ldlm_cli_cancel_req(struct obd_export *exp, struct ldlm_lock *lock,
-			struct list_head *head, int count,
-			enum ldlm_cancel_flags flags)
+static int ldlm_cli_cancel_req(struct obd_export *exp,
+			       struct ldlm_lock *lock, struct list_head *head,
+			       int count, enum ldlm_cancel_flags flags,
+			       __u32 replay_gen)
 {
 	struct ptlrpc_request *req = NULL;
 	struct obd_import *imp;
@@ -1646,6 +1649,17 @@ int ldlm_cli_cancel_req(struct obd_export *exp, struct ldlm_lock *lock,
 				req->rq_allow_replay = 1;
 		}
 
+		/*
+		 * The locks in @head were cancelled locally before
+		 * @replay_gen was sampled. If the server loses our locks
+		 * after that, the lock replay does not replay these, so drop
+		 * this RPC then instead of resending it (LU-18077).
+		 */
+		if (!req->rq_allow_replay) {
+			req->rq_no_resend_replay = 1;
+			req->rq_cli.cr_lock_replay_gen = replay_gen;
+		}
+
 		req->rq_request_portal = LDLM_CANCEL_REQUEST_PORTAL;
 		req->rq_reply_portal = LDLM_CANCEL_REPLY_PORTAL;
 		ptlrpc_at_set_req_timeout(req);
@@ -1663,7 +1677,13 @@ int ldlm_cli_cancel_req(struct obd_export *exp, struct ldlm_lock *lock,
 		}
 
 		rc = ptlrpc_queue_wait(req);
-		if (rc == LUSTRE_ESTALE) {
+		if (rc == -ESTALE && req->rq_no_resend_replay) {
+			/* dropped by ptlrpc_import_delay_req(), not resent */
+			CDEBUG(D_DLMTRACE,
+			       "%s: server lost the locks, cancel RPC dropped\n",
+			       imp->imp_obd->obd_name);
+			rc = 0;
+		} else if (rc == LUSTRE_ESTALE) {
 			CDEBUG(D_DLMTRACE,
 			       "client/server (nid %s) out of sync -- not fatal\n",
 			       libcfs_nidstr(&req->rq_import->imp_connection->c_peer.nid));
@@ -2555,6 +2575,8 @@ int ldlm_cli_cancel_list(struct list_head *cancels, int count,
 {
 	struct ldlm_lock *lock = primary;
 	struct obd_export *export;
+	struct obd_import *imp;
+	__u32 replay_gen;
 	int res = 0;
 
 	ENTRY;
@@ -2567,6 +2589,14 @@ int ldlm_cli_cancel_list(struct list_head *cancels, int count,
 		lock = list_first_entry(cancels, struct ldlm_lock, l_bl_ast);
 	export = lock->l_conn_export;
 	LASSERT(export != NULL);
+
+	/*
+	 * All locks are cancelled locally already. Sample the lock replay
+	 * generation once, so that the later batches are dropped too if
+	 * the server loses our locks (LU-18077).
+	 */
+	imp = class_exp2cliimp(export);
+	replay_gen = imp ? READ_ONCE(imp->imp_lock_replay_gen) : 0;
 
 	/*
 	 * XXX: requests (both batched and not) could be sent in parallel.
@@ -2584,10 +2614,12 @@ int ldlm_cli_cancel_list(struct list_head *cancels, int count,
 			else
 				res = ldlm_cli_cancel_req(export,
 							  primary, cancels,
-							  count, flags);
+							  count, flags,
+							  replay_gen);
 		} else {
 			res = ldlm_cli_cancel_req(export, primary,
-						  cancels, 1, flags);
+						  cancels, 1, flags,
+						  replay_gen);
 		}
 
 		if (res < 0) {

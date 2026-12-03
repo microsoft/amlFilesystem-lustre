@@ -1303,6 +1303,25 @@ static void ptlrpc_prepare_replay(struct obd_import *imp)
 }
 
 /**
+ * ptlrpc_import_locks_lost() - Note that the server lost our locks.
+ * @imp: import whose server lost its locks in recovery
+ *
+ * Cancel RPCs created before this are for locks that were cancelled
+ * locally, so the lock replay does not replay them and the server will
+ * not know them. Such RPCs are dropped instead of resent (LU-18077).
+ *
+ * This must run before the lock replay walks the namespace: the walk
+ * takes the resource locks after this, and the local cancel takes them
+ * before ldlm_cli_cancel_list() reads the counter.
+ */
+static void ptlrpc_import_locks_lost(struct obd_import *imp)
+{
+	spin_lock(&imp->imp_lock);
+	WRITE_ONCE(imp->imp_lock_replay_gen, imp->imp_lock_replay_gen + 1);
+	spin_unlock(&imp->imp_lock);
+}
+
+/**
  * ptlrpc_connect_interpret() - interpret_reply callback for connect RPCs.
  * @env: execution context
  * @request: PTLRPC request (server response)
@@ -1571,6 +1590,8 @@ static int ptlrpc_connect_interpret(const struct lu_env *env,
 				import_set_state(imp, LUSTRE_IMP_EVICTED);
 				GOTO(finish, rc = 0);
 			}
+			/* new export, the locks of the old one are gone */
+			ptlrpc_import_locks_lost(imp);
 		} else {
 			CDEBUG(D_HA, "reconnected to %s@%s after partition\n",
 			       obd2cli_tgt(imp->imp_obd),
@@ -1599,6 +1620,8 @@ static int ptlrpc_connect_interpret(const struct lu_env *env,
 			*lustre_msg_get_handle(request->rq_repmsg);
 		imp->imp_last_replay_transno = 0;
 		imp->imp_replay_cursor = &imp->imp_committed_list;
+		/* new server instance, it does not know our locks */
+		ptlrpc_import_locks_lost(imp);
 		import_set_state(imp, LUSTRE_IMP_REPLAY);
 	} else if ((ocd->ocd_connect_flags & OBD_CONNECT_LIGHTWEIGHT) != 0 &&
 		   !test_bit(IMPF_INVALID, imp->imp_flags)) {

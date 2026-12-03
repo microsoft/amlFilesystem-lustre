@@ -1923,9 +1923,6 @@ int ldlm_cli_cancel_unused_resource(struct ldlm_namespace *ns,
 				    union ldlm_policy_data *policy,
 				    enum ldlm_mode mode,
 				    enum ldlm_cancel_flags flags, void *opaque);
-int ldlm_cli_cancel_req(struct obd_export *exp, struct ldlm_lock *lock,
-			struct list_head *head, int count,
-			enum ldlm_cancel_flags flags);
 int ldlm_cancel_resource_local(struct ldlm_resource *res,
 			       struct list_head *cancels,
 			       union ldlm_policy_data *policy,

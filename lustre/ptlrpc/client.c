@@ -1451,6 +1451,11 @@ static int ptlrpc_import_delay_req(struct obd_import *imp,
 		DEBUG_REQ(req->rq_no_resend ? D_INFO : D_ERROR,
 			  req, "req wrong generation:");
 		*status = -EIO;
+	} else if (req->rq_no_resend_replay &&
+		   req->rq_cli.cr_lock_replay_gen !=
+		   imp->imp_lock_replay_gen) {
+		DEBUG_REQ(D_HA, req, "drop, server lost the locks");
+		*status = -ESTALE;
 	} else if (req->rq_send_state != imp->imp_state) {
 		/* invalidate in progress - any requests should be drop */
 		if (atomic_read(&imp->imp_inval_count) != 0) {

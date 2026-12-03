@@ -815,6 +815,8 @@ struct ptlrpc_cli_req {
 	/** What was import generation when this request was sent */
 	int				 cr_imp_gen;
 	enum lustre_imp_state		 cr_send_state;
+	/** imp_lock_replay_gen read after the locks were cancelled locally */
+	__u32				 cr_lock_replay_gen;
 	/** Per-request waitq introduced by bug 21938 for recovery waiting */
 	wait_queue_head_t		 cr_set_waitq;
 	/** Link item for request set lists */
@@ -1025,7 +1027,11 @@ struct ptlrpc_request {
 		rq_unstable:1,
 		rq_early_free_repbuf:1, /* free reply buffer in advance */
 		rq_allow_intr:1,
-		rq_pause_after_reply:1;
+		rq_pause_after_reply:1,
+		/* drop, do not resend, if the server lost the locks of the
+		 * import after cr_lock_replay_gen was read
+		 */
+		rq_no_resend_replay:1;
 	/** @} */
 
 	/** server-side flags are serialized by rq_lock @{ */
