@@ -1207,6 +1207,28 @@ test_23e() {
 }
 run_test 23e "tiny write updates the size seen by cached statx"
 
+test_23f() {
+	local file=$DIR/$tfile
+	local pagesz=$(getconf PAGE_SIZE)
+	local mem
+	local off
+
+	statx_supported || skip_env "Test must be statx() syscall supported"
+
+	touch $file || error "touch $file failed"
+
+	mem=$($STATX -c %M $file)
+	off=$($STATX -c %O $file)
+	[[ "$off" =~ ^[0-9]+$ ]] ||
+		skip "statx does not report the O_DIRECT alignment"
+
+	(( mem == pagesz )) ||
+		error "dio_mem_align is $mem, expected $pagesz"
+	(( off == pagesz )) ||
+		error "dio_offset_align is $off, expected $pagesz"
+}
+run_test 23f "statx reports the O_DIRECT alignment via STATX_DIOALIGN"
+
 # rename sanity
 test_24a() {
 	echo '-- same directory rename'
@@ -19514,6 +19536,7 @@ test_119t() {
 
 	local tmp=$TMP/$tfile
 	local loopdev
+	local align
 
 	stack_trap "rm -f $tmp $tmp.read $tmp.new"
 	$LFS setstripe -c $OSTCOUNT -S 1M $DIR/$tfile ||
@@ -19525,9 +19548,15 @@ test_119t() {
 	$CHECKSTAT -s $((8 << 20)) $DIR/$tfile ||
 		error "$DIR/$tfile size is not 8 MiB"
 
-	loopdev=$(losetup -f --show --direct-io=on $DIR/$tfile) ||
+	# losetup refuses direct-io below the backing file's alignment
+	align=$($STATX -c %O $DIR/$tfile 2>/dev/null)
+	[[ "$align" =~ ^[1-9][0-9]*$ ]] || align=""
+
+	# arm the detach first: losetup can fail after it has attached
+	loopdev=$(losetup -f) || skip_env "no free loop device"
+	stack_trap "losetup -d $loopdev 2>/dev/null || true"
+	losetup ${align:+-b $align} --direct-io=on $loopdev $DIR/$tfile ||
 		skip_env "cannot set up a loop device on $DIR/$tfile"
-	stack_trap "losetup -d $loopdev"
 	[[ $(cat /sys/block/${loopdev#/dev/}/loop/dio) == 1 ]] ||
 		skip_env "direct I/O not enabled on $loopdev"
 

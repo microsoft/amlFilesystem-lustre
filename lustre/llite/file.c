@@ -7488,6 +7488,21 @@ fill_attr:
 		stat->btime.tv_sec = lli->lli_btime;
 	}
 
+#ifdef HAVE_KSTAT_DIO_ALIGN
+	/* O_DIRECT needs the buffer, offset and length PAGE_SIZE aligned,
+	 * regardless of the file layout.  Unaligned DIO is not always a
+	 * fallback: ll_direct_IO() returns -EINVAL when an unaligned I/O
+	 * is asynchronous or when unaligned DIO is turned off, and an
+	 * older server falls back to buffered I/O.
+	 */
+	if ((request_mask & STATX_DIOALIGN) && S_ISREG(inode->i_mode) &&
+	    !foreign) {
+		stat->dio_mem_align = PAGE_SIZE;
+		stat->dio_offset_align = PAGE_SIZE;
+		stat->result_mask |= STATX_DIOALIGN;
+	}
+#endif
+
 	stat->attributes_mask = STATX_ATTR_IMMUTABLE | STATX_ATTR_APPEND;
 #ifdef HAVE_LUSTRE_CRYPTO
 	stat->attributes_mask |= STATX_ATTR_ENCRYPTED;

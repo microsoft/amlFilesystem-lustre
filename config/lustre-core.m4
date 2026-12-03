@@ -2017,6 +2017,30 @@ AC_DEFUN([LC_HAVE_USER_BACKED_ITER], [
 ]) # LC_HAVE_USER_BACKED_ITER
 
 #
+# LC_HAVE_KSTAT_DIO_ALIGN
+#
+# linux kernel v6.0-rc2-1-g825cf206ed51
+#   statx: add direct I/O alignment information
+#
+AC_DEFUN([LC_SRC_HAVE_KSTAT_DIO_ALIGN], [
+	LB2_LINUX_TEST_SRC([kstat_has_dio_align], [
+		#include <linux/stat.h>
+	],[
+		struct kstat *stat = NULL;
+
+		stat->dio_mem_align = 0;
+		stat->dio_offset_align = 0;
+	],[-Werror])
+])
+AC_DEFUN([LC_HAVE_KSTAT_DIO_ALIGN], [
+	LB2_MSG_LINUX_TEST_RESULT([if 'struct kstat' has 'dio_mem_align'],
+	[kstat_has_dio_align], [
+		AC_DEFINE(HAVE_KSTAT_DIO_ALIGN, 1,
+			['struct kstat' has 'dio_mem_align'])
+	])
+]) # LC_HAVE_KSTAT_DIO_ALIGN
+
+#
 #
 # LC_HAVE_GET_RANDOM_U32_AND_U64
 #
@@ -4412,6 +4436,7 @@ AC_DEFUN([LC_PROG_LINUX_SRC], [
 	LC_SRC_HAVE_IOV_ITER_GET_PAGES_ALLOC2
 	LC_SRC_HAVE_DEBUGFS_LOOKUP_AND_REMOVE
 	LC_SRC_HAVE_USER_BACKED_ITER
+	LC_SRC_HAVE_KSTAT_DIO_ALIGN
 
 	# 6.1
 	LC_SRC_HAVE_GET_RANDOM_U32_AND_U64
@@ -4662,6 +4687,7 @@ AC_DEFUN([LC_PROG_LINUX_RESULTS], [
 	LC_HAVE_IOV_ITER_GET_PAGES_ALLOC2
 	LC_HAVE_DEBUGFS_LOOKUP_AND_REMOVE
 	LC_HAVE_USER_BACKED_ITER
+	LC_HAVE_KSTAT_DIO_ALIGN
 
 	# 6.1
 	LC_HAVE_GET_RANDOM_U32_AND_U64

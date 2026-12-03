@@ -225,9 +225,11 @@ static void usage(char *prog)
 	       "\t%%h   number of hard links\n"
 	       "\t%%i   inode number\n"
 	       "\t%%m   mount point\n"
+	       "\t%%M   memory buffer alignment for direct I/O\n"
 	       "\t%%n   file name\n"
 	       "\t%%N   quoted file name with dereference if symbolic link\n"
 	       "\t%%o   optimal I/O transfer size hint\n"
+	       "\t%%O   file offset alignment for direct I/O\n"
 	       "\t%%p   Mask to show what's supported in stx_attributes\n"
 	       "\t%%r   Flags conveying information about the file: "
 	       "stx_attributes\n"
@@ -577,6 +579,11 @@ static unsigned int fmt_to_mask(char fmt)
 		return STATX_MODE;
 	case 'b':
 		return STATX_BLOCKS;
+#ifdef STATX_DIOALIGN
+	case 'M':
+	case 'O':
+		return STATX_DIOALIGN;
+#endif
 	case 'w':
 	case 'W':
 		return STATX_BTIME;
@@ -1035,6 +1042,21 @@ static int print_statx(char *pformat, size_t prefix_len, unsigned int m,
 	case 'o':
 		out_uint(pformat, prefix_len, stx->stx_blksize);
 		break;
+#ifdef STATX_DIOALIGN
+	case 'M':
+		if (stx->stx_mask & STATX_DIOALIGN)
+			out_uint(pformat, prefix_len, stx->stx_dio_mem_align);
+		else
+			out_string(pformat, prefix_len, "-");
+		break;
+	case 'O':
+		if (stx->stx_mask & STATX_DIOALIGN)
+			out_uint(pformat, prefix_len,
+				 stx->stx_dio_offset_align);
+		else
+			out_string(pformat, prefix_len, "-");
+		break;
+#endif
 	case 'p':
 		out_uint_x(pformat, prefix_len, stx->stx_attributes_mask);
 		break;
