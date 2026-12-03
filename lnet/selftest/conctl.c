@@ -1116,6 +1116,63 @@ static int lst_groups_show_done(struct netlink_callback *cb)
 	return 0;
 }
 
+static int lst_group_status_parse(struct nlattr *list, int *filter,
+				  struct netlink_ext_ack *extack)
+{
+	struct nlattr *attr;
+	int rem, rc;
+
+	nla_for_each_nested(attr, list, rem) {
+		char tmp[16];
+
+		if (nla_type(attr) != LN_SCALAR_ATTR_VALUE ||
+		    nla_strcmp(attr, "status") != 0)
+			continue;
+
+		attr = nla_next(attr, &rem);
+		if (!nla_ok(attr, rem) ||
+		    nla_type(attr) != LN_SCALAR_ATTR_VALUE) {
+			NL_SET_ERR_MSG(extack, "invalid config param");
+			return -EINVAL;
+		}
+
+		rc = nla_strscpy(tmp, attr, sizeof(tmp));
+		if (rc < 0) {
+			NL_SET_ERR_MSG(extack, "failed to get prop attr");
+			return rc;
+		}
+		*filter |= lst_node_str2state(tmp);
+	}
+
+	return 0;
+}
+
+/* Get the node states that filter a group, as "status: STATE" pairs in
+ * the list of the group or, as lst sends them, each pair in a list of
+ * its own
+ */
+static int lst_group_states_parse(struct nlattr *group, int *filter,
+				  struct netlink_ext_ack *extack)
+{
+	struct nlattr *attr;
+	int rem, rc;
+
+	rc = lst_group_status_parse(group, filter, extack);
+	if (rc < 0)
+		return rc;
+
+	nla_for_each_nested(attr, group, rem) {
+		if (nla_type(attr) != LN_SCALAR_ATTR_LIST)
+			continue;
+
+		rc = lst_group_status_parse(attr, filter, extack);
+		if (rc < 0)
+			return rc;
+	}
+
+	return 0;
+}
+
 /* LNet selftest groups ->start() handler for GET requests */
 static int lst_groups_show_start(struct netlink_callback *cb)
 {
@@ -1203,8 +1260,7 @@ static int lst_groups_show_start(struct netlink_callback *cb)
 					rc = 0;
 				}
 			} else if (nla_type(group) == LN_SCALAR_ATTR_LIST) {
-				struct nlattr *attr;
-				int rem3;
+				int *filter;
 
 				if (!prop) {
 					NL_SET_ERR_MSG(extack,
@@ -1212,32 +1268,11 @@ static int lst_groups_show_start(struct netlink_callback *cb)
 					GOTO(report_err, rc = -EINVAL);
 				}
 
-				nla_for_each_nested(attr, group, rem3) {
-					char tmp[16];
-
-					if (nla_type(attr) != LN_SCALAR_ATTR_VALUE ||
-					    nla_strcmp(attr, "status") != 0)
-						continue;
-
-					attr = nla_next(attr, &rem3);
-					if (!nla_ok(attr, rem3) ||
-					    nla_type(attr) !=
-					    LN_SCALAR_ATTR_VALUE) {
-						NL_SET_ERR_MSG(extack,
-							       "invalid config param");
-						GOTO(report_err, rc = -EINVAL);
-					}
-
-					rc = nla_strscpy(tmp, attr, sizeof(tmp));
-					if (rc < 0) {
-						NL_SET_ERR_MSG(extack,
-							       "failed to get prop attr");
-						GOTO(report_err, rc);
-					}
-					rc = 0;
-					prop->lggp_state_filter |=
-						lst_node_str2state(tmp);
-				}
+				filter = &prop->lggp_state_filter;
+				rc = lst_group_states_parse(group, filter,
+							    extack);
+				if (rc < 0)
+					GOTO(report_err, rc);
 			}
 		}
 	}

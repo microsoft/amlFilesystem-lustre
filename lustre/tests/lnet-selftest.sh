@@ -792,6 +792,41 @@ test_short () {
 }
 run_test short "short bulk transfers across page boundaries"
 
+test_group_states () {
+	# the console itself is Active, and the nodes on a network that does
+	# not exist are Unknown
+	local self=$($LCTL list_nids | head -n1)
+	local log=$TMP/$tfile.log
+	local state want got
+
+	lst_prepare
+
+	export LST_SESSION=$$
+	$LST new_session --timeo 100000 group_states ||
+		error "new_session failed"
+	$LST add_group g $self "10.255.0.[1-3]@${NETTYPE}99" > /dev/null 2>&1
+
+	for state in all active busy down unknown; do
+		case $state in
+		all) want=4 ;;
+		active) want=1 ;;
+		unknown) want=3 ;;
+		*) want=0 ;;
+		esac
+
+		$LST list_group g --$state | tee $log
+		got=$(grep -c '@' $log)
+		((got == want)) ||
+			error "list_group --$state showed $got nodes, not $want"
+	done
+	$LST list_group g --active | grep -q "12345-$self: Active" ||
+		error "list_group g --active did not show $self"
+
+	$LST end_session
+	lst_cleanup_all
+}
+run_test group_states "lst lists the nodes of a group in a state (LU-21419)"
+
 complete_test $SECONDS
 _restore_mount
 check_and_cleanup_lustre
