@@ -150,7 +150,7 @@ static void *copy_chunk_thread(void *arg)
 	if (cc->cc_rc)
 		goto out_close;
 
-	rc = posix_memalign(&buf, sysconf(_SC_PAGESIZE), cc->cc_iosize);
+	rc = posix_memalign(&buf, getpagesize(), cc->cc_iosize);
 	if (rc) {
 		cc->cc_rc = -rc;
 		errlog("cannot allocate %zu byte buffer: %s\n",

@@ -5304,7 +5304,9 @@ static int find_device_scan(const char *target, struct llapi_scan_param *sp,
 	rc = lfu_open_scan(target, &lp, sp, NULL, &lfu);
 	if (rc != 0)
 		return rc;
-	llapi_scan_info(lfu, &info);
+	rc = llapi_scan_info(lfu, &info);
+	if (rc != 0)
+		goto out_close;
 	if (chk->tc_root != NULL)
 		scan_device_lfu_root(lfu, chk->tc_root);
 	if (st->fds_root_given) {
@@ -5336,7 +5338,7 @@ static int find_device_scan(const char *target, struct llapi_scan_param *sp,
 	}
 
 	len = (size_t)FIND_LFU_SLOTS * info.lsi_chunk_size;
-	rc = posix_memalign(&buf, sysconf(_SC_PAGESIZE), len);
+	rc = posix_memalign(&buf, getpagesize(), len);
 	if (rc != 0) {
 		rc = -rc;
 		goto out_close;
