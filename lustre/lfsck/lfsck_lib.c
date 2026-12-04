@@ -1860,49 +1860,76 @@ void lfsck_pos_fill(const struct lu_env *env, struct lfsck_instance *lfsck,
 
 bool __lfsck_set_speed(struct lfsck_instance *lfsck, __u32 limit)
 {
-	bool dirty = false;
+	if (lfsck->li_bookmark_ram.lb_speed_limit == limit)
+		return false;
 
-	if (limit != LFSCK_SPEED_NO_LIMIT) {
-		if (limit > cfs_time_seconds(1)) {
-			lfsck->li_sleep_rate = limit / cfs_time_seconds(1);
-			lfsck->li_sleep_jif = 1;
-		} else {
-			lfsck->li_sleep_rate = 1;
-			lfsck->li_sleep_jif = cfs_time_seconds(1) / limit;
-		}
-	} else {
-		lfsck->li_sleep_jif = 0;
-		lfsck->li_sleep_rate = 0;
+	WRITE_ONCE(lfsck->li_bookmark_ram.lb_speed_limit, limit);
+
+	return true;
+}
+
+/* Lag behind the deadline that is still made up by not sleeping. It covers
+ * the time a sleep overruns its deadline, which is at least one jiffy.
+ */
+#define LFSCK_SPEED_SLACK	(cfs_time_seconds(1) / 50 + 1)
+
+/**
+ * lfsck_speed_wait() - keep the scan rate at or below the speed limit
+ * @lfsck: the LFSCK instance whose speed limit applies
+ * @scanned: objects scanned since @start
+ * @start: when the current speed window started, in jiffies
+ * @wlimit: the speed limit that the current window started with
+ *
+ * Sleep until the time when @scanned objects are allowed by the limit.
+ * The deadline is computed from @start, not from when the last sleep ended,
+ * so the time a sleep overruns its deadline is made up by not sleeping for
+ * the next objects.  Otherwise each sleep loses up to a jiffy, which halves
+ * the speed with 100 jiffies per second (LU-20909).  The window moves on by
+ * whole seconds, so no fraction of a jiffy is lost to rounding either.
+ */
+static void lfsck_speed_wait(struct lfsck_instance *lfsck, __u32 *scanned,
+			     unsigned long *start, __u32 *wlimit)
+{
+	__u32 limit = READ_ONCE(lfsck->li_bookmark_ram.lb_speed_limit);
+	unsigned long now = jiffies;
+	unsigned long due;
+
+	/* new limit: start a new window, without debt or credit */
+	if (limit == LFSCK_SPEED_NO_LIMIT || limit != *wlimit) {
+		*wlimit = limit;
+		*start = now;
+		*scanned = 0;
+		return;
 	}
 
-	if (lfsck->li_bookmark_ram.lb_speed_limit != limit) {
-		lfsck->li_bookmark_ram.lb_speed_limit = limit;
-		dirty = true;
+	due = *start + cfs_time_seconds(*scanned) / limit;
+	if (time_after(now, due + LFSCK_SPEED_SLACK)) {
+		/* scanning slower than the limit, so keep no credit */
+		*start = now;
+		*scanned = 0;
+		return;
 	}
 
-	return dirty;
+	if (time_before(now, due))
+		wait_var_event_idle_timeout(lfsck, lfsck_should_stop(lfsck),
+					    due - now);
+
+	if (*scanned >= limit) {
+		*start += cfs_time_seconds(1);
+		*scanned -= limit;
+	}
 }
 
 void lfsck_control_speed(struct lfsck_instance *lfsck)
 {
-	if (lfsck->li_sleep_jif > 0 &&
-	    lfsck->li_new_scanned >= lfsck->li_sleep_rate) {
-		wait_var_event_idle_timeout(lfsck, lfsck_should_stop(lfsck),
-					    lfsck->li_sleep_jif);
-		lfsck->li_new_scanned = 0;
-	}
+	lfsck_speed_wait(lfsck, &lfsck->li_new_scanned, &lfsck->li_speed_start,
+			 &lfsck->li_speed_limit);
 }
 
 void lfsck_control_speed_by_self(struct lfsck_component *com)
 {
-	struct lfsck_instance *lfsck = com->lc_lfsck;
-
-	if (lfsck->li_sleep_jif > 0 &&
-	    com->lc_new_scanned >= lfsck->li_sleep_rate) {
-		wait_var_event_idle_timeout(lfsck, lfsck_should_stop(lfsck),
-					    lfsck->li_sleep_jif);
-		com->lc_new_scanned = 0;
-	}
+	lfsck_speed_wait(com->lc_lfsck, &com->lc_new_scanned,
+			 &com->lc_speed_start, &com->lc_speed_limit);
 }
 
 static struct lfsck_thread_args *
@@ -3285,7 +3312,6 @@ trigger:
 	if (IS_ERR(lta))
 		GOTO(out, rc = PTR_ERR(lta));
 
-	__lfsck_set_speed(lfsck, bk->lb_speed_limit);
 	task = kthread_create(lfsck_master_engine, lta, "lfsck");
 	if (IS_ERR(task)) {
 		rc = PTR_ERR(task);

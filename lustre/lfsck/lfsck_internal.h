@@ -554,8 +554,14 @@ struct lfsck_component {
 	/* How many objects have been checked since last checkpoint. */
 	__u32			 lc_new_checked;
 
-	/* How many objects have been scanned since last sleep. */
+	/* How many objects have been scanned since lc_speed_start. */
 	__u32			 lc_new_scanned;
+
+	/* Start of the speed window of lc_new_scanned, in jiffies. */
+	unsigned long		 lc_speed_start;
+
+	/* The speed limit that the speed window started with. */
+	__u32			 lc_speed_limit;
 
 	__u16			 lc_type;
 };
@@ -716,14 +722,14 @@ struct lfsck_instance {
 	/* Arguments for namespace-based directory traversal. */
 	__u32			  li_args_dir;
 
-	/* Schedule for every N objects. */
-	__u32			  li_sleep_rate;
-
-	/* Sleep N jiffies for each schedule. */
-	__u32			  li_sleep_jif;
-
-	/* How many objects have been scanned since last sleep. */
+	/* How many objects have been scanned since li_speed_start. */
 	__u32			  li_new_scanned;
+
+	/* Start of the speed window of li_new_scanned, in jiffies. */
+	unsigned long		  li_speed_start;
+
+	/* The speed limit that the speed window started with. */
+	__u32			  li_speed_limit;
 
 	/* The status when the LFSCK stopped or paused. */
 	__u32			  li_status;

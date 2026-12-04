@@ -1187,6 +1187,8 @@ test_9a() {
 	local BASE_SPEED1=100
 	local RUN_TIME1=10
 	$START_LAYOUT -r -s $BASE_SPEED1 || error "(2) Fail to start LFSCK!"
+	stack_trap "$STOP_LFSCK > /dev/null 2>&1; do_nodes $(tgts_nodes) \
+		'$LCTL set_param -n *.*.lfsck_speed_limit=0'"
 
 	sleep $RUN_TIME1
 	STATUS=$($SHOW_LAYOUT | awk '/^status/ { print $2 }')
@@ -1283,6 +1285,8 @@ test_9b() {
 	local BASE_SPEED1=50
 	local RUN_TIME1=10
 	$START_NAMESPACE -s $BASE_SPEED1 || error "(6) Fail to start LFSCK!"
+	stack_trap "$STOP_LFSCK > /dev/null 2>&1; do_nodes $(tgts_nodes) \
+		'$LCTL set_param -n *.*.lfsck_speed_limit=0'"
 
 	sleep $RUN_TIME1
 	STATUS=$($SHOW_NAMESPACE | awk '/^status/ { print $2 }')
