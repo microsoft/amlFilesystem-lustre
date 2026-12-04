@@ -4269,10 +4269,12 @@ test_30()
 		$MAX_IQ_TIME $DIR || error "set grace time failed"
 	$LFS setquota -u $TSTUSR -b ${LIMIT}M -B 0 -i 0 -I 0 $DIR ||
 		error "set quota failed"
-	$RUNAS $DD of=$TESTFILE count=$((LIMIT * 2)) || true
+	$RUNAS $DD of=$TESTFILE count=$((LIMIT * 2)) ||
+		error "failed to exceed soft limit"
 	cancel_lru_locks osc
-	sleep $GRACE
-	$LFS setquota -u $TSTUSR -B 0 $DIR || error "clear quota failed"
+	wait_grace_time u block
+	$LFS setquota -u $TSTUSR -B 100M $DIR ||
+		error "update hard limit failed"
 	# over-quota flag has not yet settled since we do not trigger async
 	# events based on grace time period expiration
 	$SHOW_QUOTA_USER
