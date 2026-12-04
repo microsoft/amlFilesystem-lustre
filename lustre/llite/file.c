@@ -7536,7 +7536,6 @@ static int cl_falloc(struct file *file, struct inode *inode, int mode,
 	io = vvp_env_new_io(env);
 	io->ci_obj = ll_i2info(inode)->lli_clob;
 	ll_io_scope_snapshot(file, &ios);
-	ll_io_scope_init(io, file, &ios);
 
 	io->ci_verify_layout = 1;
 	io->u.ci_setattr.sa_parent_fid = lu_object_fid(&io->ci_obj->co_lu);
@@ -7571,6 +7570,7 @@ static int cl_falloc(struct file *file, struct inode *inode, int mode,
 	}
 
 	do {
+		ll_io_scope_init(io, file, &ios);
 		rc = cl_io_init(env, io, CIT_SETATTR, io->ci_obj);
 		if (!rc)
 			rc = cl_io_loop(env, io);

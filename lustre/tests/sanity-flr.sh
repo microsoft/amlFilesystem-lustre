@@ -6299,6 +6299,65 @@ test_213c() {
 }
 run_test 213c "I/O scope is DIO only and stable during an operation"
 
+# wait until an OST has hit the one-shot fail_loc $1; the client picks
+# the mirror it writes, so the OST is not known in advance
+flr_wait_ost_fail_loc() {
+	local hit=$(($1 | 0x40000000))
+	local i
+
+	for ((i = 0; i < 20; i++)); do
+		do_nodes $(osts_nodes) $LCTL get_param -n fail_loc |
+			grep -qw $hit && return 0
+		sleep 0.5
+	done
+	return 1
+}
+
+test_221() {
+	(( CLIENT_VERSION >= $(version_code 2.17.62.1) )) ||
+		skip "Need client version at least 2.17.62.1"
+	(( OSTCOUNT >= 2 )) || skip "need >= 2 OSTs"
+
+	local tf=$DIR/$tdir/$tfile
+	local punches
+	local pid
+	local rc
+
+	test_mkdir $DIR/$tdir
+	$LFS setstripe -N -c 1 -i 0 -N -c 1 -i 1 $tf ||
+		error "create mirrored file $tf failed"
+	verify_flr_state $tf "ro"
+
+	# hold the truncate after its write intent on the OST until the
+	# layout version of that intent reaches the objects
+	#define OBD_FAIL_OST_PAUSE_PUNCH	0x236
+	do_nodes $(osts_nodes) $LCTL set_param fail_val=60 fail_loc=0x80000236
+	stack_trap "do_nodes $(osts_nodes) $LCTL set_param fail_loc=0"
+
+	punches=$(do_nodes $(osts_nodes) $LCTL get_param -n \
+		ost.OSS.ost_io.stats | awk '/^ost_punch/ { print $2 }' |
+		calc_sum)
+
+	# truncate(2) by path, not ftruncate(2)
+	$TRUNCATE $tf 1048576 &
+	pid=$!
+	flr_wait_ost_fail_loc 0x80000236 || error "punch of $tf was not held"
+	wait_delete_completed_mds || error "OSP sync not done"
+	do_nodes $(osts_nodes) $LCTL set_param fail_loc=0
+	wait $pid
+	rc=$?
+	(( rc == 0 )) || error "truncate $tf failed: rc = $rc"
+	verify_flr_state $tf "wp"
+
+	# the VFS retries a truncate by path that fails with ESTALE, so
+	# count the punches to see whether the OST refused the first one
+	punches=$(( $(do_nodes $(osts_nodes) $LCTL get_param -n \
+		ost.OSS.ost_io.stats | awk '/^ost_punch/ { print $2 }' |
+		calc_sum) - punches ))
+	(( punches == 1 )) || error "truncate sent $punches punches, not 1"
+}
+run_test 221 "truncate by path of a mirrored file is not refused as stale"
+
 complete_test $SECONDS
 check_and_cleanup_lustre
 exit_status
