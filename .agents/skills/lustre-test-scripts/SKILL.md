@@ -13,7 +13,7 @@ https://wiki.lustre.org/Lustre_Script_Coding_Style.
 
 Run tests only on test nodes, never on the development host: they format
 devices, load modules and can crash the node.  The ltvm skill
-(https://github.com/lustre/lustre-test-vms) sets up VMs and runs
+(https://github.com/lustre-tools/lustre-test-vms) sets up VMs and runs
 suites on them.
 
 ```bash
@@ -338,6 +338,13 @@ changed regression test:
 3. Restore the fix (`git checkout HEAD -- .`), rebuild and redeploy, and
    confirm the subtest passes.
 4. Report both results with the patch.
+
+CI time is expensive, so test what you can locally before pushing.
+Run each new or changed subtest in a loop with `ONLY_REPEAT=32
+ONLY_MINUTES=10` (32 iterations, at most 10 minutes).  CI's
+review-dne-subtest-change sessions loop it for 30 minutes, and an
+intermittent failure found there costs another full CI run.  Report
+the number of iterations that ran.
 
 For intermittent bugs (races, timing), one passing run without the fix
 proves nothing.  Repeat with `ONLY_REPEAT=N`, up to about 100 iterations

@@ -8,8 +8,8 @@ description: Use for any work that takes a Lustre change from ticket to landed p
 The steps below apply to every patch.  The lustre-commit,
 lustre-coding-style and lustre-test-scripts skills hold the detail for
 their parts.  Tool usage (gc, jira, maloo, lreview, ltvm) is in the
-skills of https://github.com/lustre/llm_code_and_review_tools and
-https://github.com/lustre/lustre-test-vms.
+skills of https://github.com/lustre-tools/llm_code_and_review_tools and
+https://github.com/lustre-tools/lustre-test-vms.
 
 ## 1. Start
 

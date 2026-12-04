@@ -67,12 +67,12 @@ working in an unfamiliar part of the tree.
 Two companion projects provide the tooling.  Install them and use their
 skills; their instructions are not repeated here.
 
-- **ltvm** (https://github.com/lustre/lustre-test-vms): builds
+- **ltvm** (https://github.com/lustre-tools/lustre-test-vms): builds
   Lustre and kernels in a container and runs it in QEMU VMs, single node
   or clusters.  Its `ltvm` skill covers creating VMs, building and
   deploying a tree, mounting, running tests and collecting crashes.
 - **llm_code_and_review_tools**
-  (https://github.com/lustre/llm_code_and_review_tools): command-line
+  (https://github.com/lustre-tools/llm_code_and_review_tools): command-line
   tools for agents: `gc` (Gerrit), `jira`, `maloo` (test results),
   `jenkins`, `janitor`, `lreview` (AI patch review) and `lustre-crash`
   (vmcore analysis).  Its skills include gerrit-patch-workflow,

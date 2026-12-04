@@ -206,6 +206,10 @@ Choosing:
   session (e.g. sanity-sec) then times out.  For N more runs of a group,
   repeat the bare `testgroup=G` line N times; identical lines are not
   merged.
+- `ONLY=` also runs subtests that an `except/*.ex` file or a SLOW check
+  would skip.  An interop line that checks such a skip needs
+  `HONOR_EXCEPT=y` as well, e.g. `Test-Parameters: testlist=sanity-pcc
+  serverversion=2.16 env=ONLY=204,HONOR_EXCEPT=y`.
 - Use the keyword parameters (`ostcount=`, `mdtcount=`, `fstype=`,
   `ostsizegb=`), not `env=OSTCOUNT=...`.
 - `fortestonly` runs only the listed sessions and stops the patch from
