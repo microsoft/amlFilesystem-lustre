@@ -26,16 +26,15 @@
 #include "ofd_internal.h"
 
 /**
- * Restrict precreate batch count by its upper limit.
+ * ofd_precreate_batch() - Restrict precreate batch count by its upper limit.
+ * @ofd: OFD device
+ * @batch: number of updates in the batch
  *
  * The precreate batch count is a number of precreates to do in
  * single transaction. It has upper limit - ofd_device::ofd_precreate_batch
  * value which shouldn't be exceeded.
  *
- * \param[in] ofd	OFD device
- * \param[in] batch	number of updates in the batch
- *
- * \retval		\a batch limited by ofd_device::ofd_precreate_batch
+ * Returns @batch limited by ofd_device::ofd_precreate_batch
  */
 int ofd_precreate_batch(struct ofd_device *ofd, int batch)
 {
@@ -49,16 +48,16 @@ int ofd_precreate_batch(struct ofd_device *ofd, int batch)
 }
 
 /**
- * Get ofd_seq for \a seq.
+ * ofd_seq_get() - Get ofd_seq for @seq.
+ * @ofd: OFD device
+ * @seq: sequence number, FID sequence number usually
  *
- * Function finds appropriate structure by \a seq number and
+ * Function finds appropriate structure by @seq number and
  * increases the reference counter of that structure.
  *
- * \param[in] ofd	OFD device
- * \param[in] seq	sequence number, FID sequence number usually
- *
- * \retval		pointer to the requested ofd_seq structure
- * \retval		NULL if ofd_seq is not found
+ * Return:
+ * * %pointer to the requested ofd_seq structure
+ * * %NULL if ofd_seq is not found
  */
 struct ofd_seq *ofd_seq_get(struct ofd_device *ofd, u64 seq)
 {
@@ -77,13 +76,12 @@ struct ofd_seq *ofd_seq_get(struct ofd_device *ofd, u64 seq)
 }
 
 /**
- * Drop a reference to ofd_seq.
+ * ofd_seq_put() - Drop a reference to ofd_seq.
+ * @env: execution environment
+ * @oseq: ofd_seq structure to put
  *
  * The paired function to the ofd_seq_get(). It decrease the reference counter
  * of the ofd_seq structure and free it if that reference was last one.
- *
- * \param[in] env	execution environment
- * \param[in] oseq	ofd_seq structure to put
  */
 void ofd_seq_put(const struct lu_env *env, struct ofd_seq *oseq)
 {
@@ -96,19 +94,18 @@ void ofd_seq_put(const struct lu_env *env, struct ofd_seq *oseq)
 }
 
 /**
- * Add a new ofd_seq to the given OFD device.
+ * ofd_seq_add() - Add a new ofd_seq to the given OFD device.
+ * @env: execution environment
+ * @ofd: OFD device
+ * @new_seq: new ofd_seq to be added
  *
  * First it checks if there is already existent ofd_seq with the same
- * sequence number as used by \a new_seq.
- * If such ofd_seq is not found then the \a new_seq is added to the list
- * of all ofd_seq structures else the \a new_seq is dropped and the found
+ * sequence number as used by @new_seq.
+ * If such ofd_seq is not found then the @new_seq is added to the list
+ * of all ofd_seq structures else the @new_seq is dropped and the found
  * ofd_seq is returned back.
  *
- * \param[in] env	execution environment
- * \param[in] ofd	OFD device
- * \param[in] new_seq	new ofd_seq to be added
- *
- * \retval		ofd_seq structure
+ * Returns ofd_seq structure
  */
 static struct ofd_seq *ofd_seq_add(const struct lu_env *env,
 				   struct ofd_device *ofd,
@@ -134,11 +131,10 @@ static struct ofd_seq *ofd_seq_add(const struct lu_env *env,
 }
 
 /**
- * Get last object ID for the given sequence.
+ * ofd_seq_last_oid() - Get last object ID for the given sequence.
+ * @oseq: OFD sequence structure
  *
- * \param[in] oseq	OFD sequence structure
- *
- * \retval		the last object ID for this sequence
+ * Returns the last object ID for this sequence
  */
 u64 ofd_seq_last_oid(struct ofd_seq *oseq)
 {
@@ -152,10 +148,9 @@ u64 ofd_seq_last_oid(struct ofd_seq *oseq)
 }
 
 /**
- * Set new last object ID for the given sequence.
- *
- * \param[in] oseq	OFD sequence
- * \param[in] id	the new OID to set
+ * ofd_seq_last_oid_set() - Set new last object ID for the given sequence.
+ * @oseq: OFD sequence
+ * @id: the new OID to set
  */
 void ofd_seq_last_oid_set(struct ofd_seq *oseq, u64 id)
 {
@@ -170,19 +165,20 @@ void ofd_seq_last_oid_set(struct ofd_seq *oseq, u64 id)
 }
 
 /**
- * Update last used OID on disk for the given sequence.
+ * ofd_seq_last_oid_write() - Update last used OID on disk for the given
+ *                            sequence.
+ * @env: execution environment
+ * @ofd: OFD device
+ * @oseq: ofd_seq structure with data to write
  *
  * The last used object ID is stored persistently on disk and
  * must be written when updated. This function writes the sequence data.
  * The format is just an object ID of the latest used object FID.
  * Each ID is stored in per-sequence file.
  *
- * \param[in] env	execution environment
- * \param[in] ofd	OFD device
- * \param[in] oseq	ofd_seq structure with data to write
- *
- * \retval		0 on successful write of data from \a oseq
- * \retval		negative value on error
+ * Return:
+ * * %0 on successful write of data from @oseq
+ * * %negative value on error
  */
 int ofd_seq_last_oid_write(const struct lu_env *env, struct ofd_device *ofd,
 			   struct ofd_seq *oseq)
@@ -231,7 +227,8 @@ out:
 }
 
 /**
- * Deregister LWP items for FLDB and SEQ client on OFD.
+ * ofd_deregister_seq_exp() - Deregister LWP items for FLDB & SEQ client on OFD.
+ * @ofd: OFD device
  *
  * LWP is lightweight proxy - simplified connection between
  * servers. It is used for FID Location Database (FLDB) and
@@ -239,8 +236,6 @@ out:
  *
  * This function is used during server cleanup process to free
  * LWP items that were previously set up upon OFD start.
- *
- * \param[in]     ofd	OFD device
  */
 static void ofd_deregister_seq_exp(struct ofd_device *ofd)
 {
@@ -258,13 +253,11 @@ static void ofd_deregister_seq_exp(struct ofd_device *ofd)
 }
 
 /**
- * Stop FLDB server on OFD.
+ * ofd_fld_fini() - Stop FLDB server on OFD.
+ * @env: execution environment
+ * @ofd: OFD device
  *
  * This function is part of OFD cleanup process.
- *
- * \param[in] env	execution environment
- * \param[in] ofd	OFD device
- *
  */
 static void ofd_fld_fini(const struct lu_env *env, struct ofd_device *ofd)
 {
@@ -278,14 +271,13 @@ static void ofd_fld_fini(const struct lu_env *env, struct ofd_device *ofd)
 }
 
 /**
- * Free sequence structures on OFD.
+ * ofd_seqs_free() - Free sequence structures on OFD.
+ * @env: execution environment
+ * @ofd: OFD device
  *
  * This function is part of OFD cleanup process, it goes through
  * the list of ofd_seq structures stored in ofd_device structure
  * and frees them.
- *
- * \param[in] env	execution environment
- * \param[in] ofd	OFD device
  */
 void ofd_seqs_free(const struct lu_env *env, struct ofd_device *ofd)
 {
@@ -306,13 +298,11 @@ void ofd_seqs_free(const struct lu_env *env, struct ofd_device *ofd)
 }
 
 /**
- * Stop FLDB and SEQ services on OFD.
+ * ofd_seqs_fini() - Stop FLDB and SEQ services on OFD.
+ * @env: execution environment
+ * @ofd: OFD device
  *
  * This function is part of OFD cleanup process.
- *
- * \param[in] env	execution environment
- * \param[in] ofd	OFD device
- *
  */
 void ofd_seqs_fini(const struct lu_env *env, struct ofd_device *ofd)
 {
@@ -332,17 +322,17 @@ void ofd_seqs_fini(const struct lu_env *env, struct ofd_device *ofd)
 }
 
 /**
- * Return ofd_seq structure filled with valid data.
+ * ofd_seq_load() - Return ofd_seq structure filled with valid data.
+ * @env: execution environment
+ * @ofd: OFD device
+ * @seq: sequence number
  *
  * This function gets the ofd_seq by sequence number and read
  * corresponding data from disk.
  *
- * \param[in] env	execution environment
- * \param[in] ofd	OFD device
- * \param[in] seq	sequence number
- *
- * \retval		ofd_seq structure filled with data
- * \retval		ERR_PTR pointer on error
+ * Return:
+ * * %ofd_seq structure filled with data
+ * * %ERR_PTR pointer on error
  */
 struct ofd_seq *ofd_seq_load(const struct lu_env *env, struct ofd_device *ofd,
 			     u64 seq)
@@ -439,14 +429,14 @@ cleanup:
 }
 
 /**
- * initialize local FLDB server.
+ * ofd_fld_init() - initialize local FLDB server.
+ * @env: execution environment
+ * @uuid: unique name for this FLDS server
+ * @ofd: OFD device
  *
- * \param[in] env	execution environment
- * \param[in] uuid	unique name for this FLDS server
- * \param[in] ofd	OFD device
- *
- * \retval		0 on successful initialization
- * \retval		negative value on error
+ * Return:
+ * * %0 on successful initialization
+ * * %negative value on error
  */
 static int ofd_fld_init(const struct lu_env *env, const char *uuid,
 			struct ofd_device *ofd)
@@ -471,16 +461,16 @@ static int ofd_fld_init(const struct lu_env *env, const char *uuid,
 }
 
 /**
- * Update local FLDB copy from master server.
+ * ofd_register_lwp_callback() - Update local FLDB copy from master server.
+ * @data: OFD device
  *
  * This callback is called when LWP is connected to the server.
  * It retrieves its FLDB entries from MDT0, and it only happens
  * when upgrading the existing file system to 2.6.
  *
- * \param[in] data	OFD device
- *
- * \retval		0 on successful FLDB update
- * \retval		negative value in case if failure
+ * Return:
+ * * %0 on successful FLDB update
+ * * %negative value in case if failure
  */
 static int ofd_register_lwp_callback(void *data)
 {
@@ -516,15 +506,16 @@ out:
 }
 
 /**
- * Get LWP exports from LWP connection for local FLDB server and SEQ client.
+ * ofd_register_seq_exp() - Get LWP exports from LWP connection for local FLDB
+ *                          server and SEQ client.
+ * @ofd: OFD device
  *
  * This function is part of setup process and initialize FLDB server and SEQ
  * client, so they may work with remote servers.
  *
- * \param[in] ofd	OFD device
- *
- * \retval		0 on successful export get
- * \retval		negative value on error
+ * Return:
+ * * %0 on successful export get
+ * * %negative value on error
  */
 static int ofd_register_seq_exp(struct ofd_device *ofd)
 {
@@ -560,15 +551,15 @@ out_free:
 }
 
 /**
- * Initialize SEQ and FLD service on OFD.
+ * ofd_seqs_init() - Initialize SEQ and FLD service on OFD.
+ * @env: execution environment
+ * @ofd: OFD device
  *
  * This is part of OFD setup process.
  *
- * \param[in] env	execution environment
- * \param[in] ofd	OFD device
- *
- * \retval		0 on successful services initialization
- * \retval		negative value on error
+ * Return:
+ * * %0 on successful services initialization
+ * * %negative value on error
  */
 int ofd_seqs_init(const struct lu_env *env, struct ofd_device *ofd)
 {
@@ -607,17 +598,17 @@ out:
 }
 
 /**
- * Initialize storage for the OFD.
+ * ofd_fs_setup() - Initialize storage for the OFD.
+ * @env: execution environment
+ * @ofd: OFD device
+ * @obd: OBD device (unused now)
  *
  * This function sets up service files for OFD. Currently, the only
  * service file is "health_check".
  *
- * \param[in] env	execution environment
- * \param[in] ofd	OFD device
- * \param[in] obd	OBD device (unused now)
- *
- * \retval		0 on successful setup
- * \retval		negative value on error
+ * Return:
+ * * %0 on successful setup
+ * * %negative value on error
  */
 int ofd_fs_setup(const struct lu_env *env, struct ofd_device *ofd,
 		 struct obd_device *obd)
@@ -657,12 +648,11 @@ out:
 }
 
 /**
- * Cleanup service files on OFD.
+ * ofd_fs_cleanup() - Cleanup service files on OFD.
+ * @env: execution environment
+ * @ofd: OFD device
  *
  * This function syncs whole OFD device.
- *
- * \param[in] env	execution environment
- * \param[in] ofd	OFD device
  */
 void ofd_fs_cleanup(const struct lu_env *env, struct ofd_device *ofd)
 {
