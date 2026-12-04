@@ -158,7 +158,9 @@ static int tgt_check_export_grants(struct obd_export *exp, u64 *dirty,
 }
 
 /**
- * Perform extra sanity checks for grant accounting.
+ * tgt_grant_sanity_check() - Perform extra sanity checks for grant accounting.
+ * @obd: OBD device for which grant accounting should be verified
+ * @func: caller's function name
  *
  * This function scans the export list, sanity checks per-export grant counters
  * and verifies accuracy of global grant accounting. If an inconsistency is
@@ -167,10 +169,6 @@ static int tgt_check_export_grants(struct obd_export *exp, u64 *dirty,
  * value larger than any size the device has had since it was mounted).
  * Those sanity checks can be pretty expensive and are disabled if the OBD
  * device has more than 100 connected exports by default.
- *
- * \param[in] obd	OBD device for which grant accounting should be
- *			verified
- * \param[in] func	caller's function name
  */
 void tgt_grant_sanity_check(struct obd_device *obd, const char *func)
 {
@@ -276,22 +274,23 @@ void tgt_grant_sanity_check(struct obd_device *obd, const char *func)
 EXPORT_SYMBOL(tgt_grant_sanity_check);
 
 /**
- * Get file system statistics of target.
+ * tgt_statfs_internal() - Get file system statistics of target.
+ * @env: execution environment
+ * @lut: LU target
+ * @osfs: statistic data to return
+ * @max_age: maximum age for cached data
+ * @from_cache: show that data was get from cache or not
  *
  * Helper function for statfs(), also used by grant code.
  * Implements caching for statistics to avoid calling OSD device each time.
  *
- * \param[in]  env	  execution environment
- * \param[in]  lut	  LU target
- * \param[out] osfs	  statistic data to return
- * \param[in]  max_age	  maximum age for cached data
- * \param[in]  from_cache show that data was get from cache or not
- *
- * \retval		0 if successful
- * \retval		negative value on error
+ * Return:
+ * * %0 if successful
+ * * %negative value on error
  */
 int tgt_statfs_internal(const struct lu_env *env, struct lu_target *lut,
-			struct obd_statfs *osfs, time64_t max_age, int *from_cache)
+			struct obd_statfs *osfs, time64_t max_age,
+			int *from_cache)
 {
 	struct tg_grants_data *tgd = &lut->lut_tgd;
 	int rc = 0;
@@ -418,19 +417,16 @@ out:
 EXPORT_SYMBOL(tgt_statfs_internal);
 
 /**
- * Update cached statfs information from the OSD layer
+ * tgt_grant_statfs() - Update cached statfs information from the OSD layer
+ * @env: LU environment passed by the caller
+ * @exp: export used to print client info in debug messages
+ * @force: force a refresh of statfs information
+ * @from_cache: returns whether the statfs information are taken from cache
  *
  * Refresh statfs information cached in tgd::tgd_osfs if the cache is older
  * than 1s or if force is set. The OSD layer is in charge of estimating data &
  * metadata overhead.
  * This function can sleep so it should not be called with any spinlock held.
- *
- * \param[in] env		LU environment passed by the caller
- * \param[in] exp		export used to print client info in debug
- *				messages
- * \param[in] force		force a refresh of statfs information
- * \param[out] from_cache	returns whether the statfs information are
- *				taken from cache
  */
 static void tgt_grant_statfs(const struct lu_env *env, struct obd_export *exp,
 			     int force, int *from_cache)
@@ -463,6 +459,10 @@ static void tgt_grant_statfs(const struct lu_env *env, struct obd_export *exp,
 }
 
 /**
+ * tgt_grant_space_left() - Figure out how much space is available
+ * @exp: export associated with the device for which the amount of available
+ *       space is requested
+ *
  * Figure out how much space is available on the backend filesystem after
  * removing grant space already booked by clients.
  *
@@ -471,9 +471,7 @@ static void tgt_grant_statfs(const struct lu_env *env, struct obd_export *exp,
  * clients and the reserved space.
  * Caller must hold tgd_grant_lock spinlock.
  *
- * \param[in] exp	export associated with the device for which the amount
- *			of available space is requested
- * \retval		amount of non-allocated space, in bytes
+ * Returns amount of non-allocated space, in bytes
  */
 static u64 tgt_grant_space_left(struct obd_export *exp)
 {
@@ -529,6 +527,12 @@ static u64 tgt_grant_space_left(struct obd_export *exp)
 }
 
 /**
+ * tgt_grant_incoming() - Process grant information from obdo structure
+ * @env: LU environment supplying osfs storage
+ * @exp: export for which we received the request
+ * @oa: incoming obdo sent by the client [in,out]
+ * @chunk: Grant multiplier
+ *
  * Process grant information from obdo structure packed in incoming BRW
  * and inflate grant counters if required.
  *
@@ -537,10 +541,6 @@ static u64 tgt_grant_space_left(struct obd_export *exp)
  * support the grant parameters.
  * We will later calculate the client's new grant and return it.
  * Caller must hold tgd_grant_lock spinlock.
- *
- * \param[in] env	LU environment supplying osfs storage
- * \param[in] exp	export for which we received the request
- * \param[in,out] oa	incoming obdo sent by the client
  */
 static void tgt_grant_incoming(const struct lu_env *env, struct obd_export *exp,
 			       struct obdo *oa, long chunk)
@@ -627,18 +627,16 @@ static void tgt_grant_incoming(const struct lu_env *env, struct obd_export *exp,
 }
 
 /**
- * Grant shrink request handler.
+ * tgt_grant_shrink() - Grant shrink request handler.
+ * @exp: export releasing grant space
+ * @oa: incoming obdo sent by the client [in,out]
+ * @left_space: remaining free space with space already granted taken out
  *
  * Client nodes can explicitly release grant space (i.e. process called grant
  * shrinking). This function proceeds with the shrink request when there is
  * less ungranted space remaining than the amount all of the connected clients
  * would consume if they used their full grant.
  * Caller must hold tgd_grant_lock spinlock.
- *
- * \param[in] exp		export releasing grant space
- * \param[in,out] oa		incoming obdo sent by the client
- * \param[in] left_space	remaining free space with space already granted
- *				taken out
  */
 static void tgt_grant_shrink(struct obd_export *exp, struct obdo *oa,
 			     u64 left_space)
@@ -677,7 +675,12 @@ static void tgt_grant_shrink(struct obd_export *exp, struct obdo *oa,
 }
 
 /**
- * Calculate how much space is required to write a given network buffer
+ * tgt_grant_rnb_size() - Calculate how much space is required to write a given
+ *                        network buffer
+ * @exp: export associated which the write request if NULL, then size estimate
+ *       is done for server-side grant allocation.
+ * @lut: LU target handling the request
+ * @rnb: network buffer to estimate size of
  *
  * This function takes block alignment into account to estimate how much on-disk
  * space will be required to successfully write the whole niobuf.
@@ -685,14 +688,8 @@ static void tgt_grant_shrink(struct obd_export *exp, struct obdo *oa,
  * OBD_CONNECT_GRANT_PARAM and if the backend filesystem has a block size
  * larger than the minimal supported page size (i.e. 4KB).
  *
- * \param[in] exp	export associated which the write request
- *			if NULL, then size estimate is done for server-side
- *			grant allocation.
- * \param[in] lut	LU target handling the request
- * \param[in] rnb	network buffer to estimate size of
  *
- * \retval		space (in bytes) that will be consumed to write the
- *			network buffer
+ * Returns space (in bytes) that will be consumed to write the network buffer
  */
 static inline u64 tgt_grant_rnb_size(struct obd_export *exp,
 				     struct lu_target *lut,
@@ -735,7 +732,14 @@ static inline u64 tgt_grant_rnb_size(struct obd_export *exp,
 }
 
 /**
- * Validate grant accounting for each incoming remote network buffer.
+ * tgt_grant_check() - Validate grant accounting for each incoming remote
+ *                     network buffer.
+ * @env: LU environment passed by the caller
+ * @exp: export identifying the client which sent the RPC
+ * @oa: incoming obdo in which we should return the pack the additional grant
+ * @rnb: the list of network buffers [in,out]
+ * @niocount: the number of network buffers in the list
+ * @left: the remaining free space with space already granted taken out
  *
  * When clients have dirtied as much space as they've been granted they
  * fall through to sync writes. These sync writes haven't been expressed
@@ -747,15 +751,6 @@ static inline u64 tgt_grant_rnb_size(struct obd_export *exp,
  * buffer which has been granted enough space to proceed. Buffers without
  * this flag will fail to be written with -ENOSPC (see tgt_preprw_write().
  * Caller must hold tgd_grant_lock spinlock.
- *
- * \param[in] env	LU environment passed by the caller
- * \param[in] exp	export identifying the client which sent the RPC
- * \param[in] oa	incoming obdo in which we should return the pack the
- *			additional grant
- * \param[in,out] rnb	the list of network buffers
- * \param[in] niocount	the number of network buffers in the list
- * \param[in] left	the remaining free space with space already granted
- *			taken out
  */
 static void tgt_grant_check(const struct lu_env *env, struct obd_export *exp,
 			    struct obdo *oa, struct niobuf_remote *rnb,
@@ -923,25 +918,21 @@ static void tgt_grant_check(const struct lu_env *env, struct obd_export *exp,
 }
 
 /**
- * Allocate additional grant space to a client
+ * tgt_grant_alloc() - Allocate additional grant space to a client
+ * @exp: export of the client which sent the request
+ * @curgrant: current grant claimed by the client
+ * @want: how much grant space the client would like to have
+ * @left: remaining free space with granted space taken out
+ * @chunk: grant allocation unit
+ * @conservative: if set to true, the server should be cautious and limit how
+ *                much space is granted back to the client. Otherwise, the
+ *                server should try hard to satisfy the client request.
  *
  * Calculate how much grant space to return to client, based on how much space
  * is currently free and how much of that is already granted.
  * Caller must hold tgd_grant_lock spinlock.
  *
- * \param[in] exp		export of the client which sent the request
- * \param[in] curgrant		current grant claimed by the client
- * \param[in] want		how much grant space the client would like to
- *				have
- * \param[in] left		remaining free space with granted space taken
- *				out
- * \param[in] chunk		grant allocation unit
- * \param[in] conservative	if set to true, the server should be cautious
- *				and limit how much space is granted back to the
- *				client. Otherwise, the server should try hard to
- *				satisfy the client request.
- *
- * \retval			amount of grant space allocated
+ * Returns amount of grant space allocated
  */
 static long tgt_grant_alloc(struct obd_export *exp, u64 curgrant,
 			    u64 want, u64 left, long chunk,
@@ -1039,13 +1030,12 @@ static long tgt_grant_alloc(struct obd_export *exp, u64 curgrant,
 }
 
 /**
- * Deallocate space granted to a client
+ * tgt_grant_dealloc() - Deallocate space granted to a client
+ * @exp: export of the client which sent the request
+ * @oa: Pointer to struct obdo (holds atrributes passed to OST)
  *
  * This is used when write RPC fails. Server needs to update grant
  * counters as a client won't get addiitional grants.
- *
- * \param[in] exp		export of the client which sent the request
- * \param[in] granted		grants allocated via tgt_grant_prepare_write
  */
 void tgt_grant_dealloc(struct obd_export *exp, struct obdo *oa)
 {
@@ -1077,19 +1067,19 @@ void tgt_grant_dealloc(struct obd_export *exp, struct obdo *oa)
 EXPORT_SYMBOL(tgt_grant_dealloc);
 
 /**
- * Handle grant space allocation on client connection & reconnection.
+ * tgt_grant_connect() - Handle grant space allocation on client connection &
+ *                       reconnection.
+ * @env: LU environment provided by the caller
+ * @exp: client's export which is (re)connecting
+ * @data: obd_connect_data structure sent by the client in the connect
+ *        request [in,out]
+ * @new_conn: must set to true if this is a new connection and false for
+ *            a reconnection
  *
  * A new non-readonly connection gets an initial grant allocation equals to
  * tgt_grant_chunk() (i.e. twice the max BRW size in most of the cases).
  * On reconnection, grant counters between client & target are resynchronized
  * and additional space might be granted back if possible.
- *
- * \param[in] env	LU environment provided by the caller
- * \param[in] exp	client's export which is (re)connecting
- * \param[in,out] data	obd_connect_data structure sent by the client in the
- *			connect request
- * \param[in] new_conn	must set to true if this is a new connection and false
- *			for a reconnection
  */
 void tgt_grant_connect(const struct lu_env *env, struct obd_export *exp,
 		       struct obd_connect_data *data, bool new_conn)
@@ -1162,14 +1152,13 @@ refresh:
 EXPORT_SYMBOL(tgt_grant_connect);
 
 /**
- * Release all grant space attached to a given export.
+ * tgt_grant_discard() - Release all grant space attached to a given export.
+ * @exp: client's export to remove from grant accounting
  *
  * Remove a client from the grant accounting totals.  We also remove
  * the export from the obd device under the osfs and dev locks to ensure
  * that the tgt_grant_sanity_check() calculations are always valid.
  * The client should do something similar when it invalidates its import.
- *
- * \param[in] exp	client's export to remove from grant accounting
  */
 void tgt_grant_discard(struct obd_export *exp)
 {
@@ -1224,17 +1213,17 @@ void tgt_grant_discard(struct obd_export *exp)
 EXPORT_SYMBOL(tgt_grant_discard);
 
 /**
- * Process grant information from incoming bulk read request.
+ * tgt_grant_prepare_read() - Process grant information from incoming bulk read
+ *                            request.
+ * @env: is the lu environment provided by the caller
+ * @exp: is the export of the client which sent the request
+ * @oa: is the incoming obdo sent by the client [in,out]
  *
  * Extract grant information packed in obdo structure (OBD_MD_FLGRANT set in
  * o_valid). Bulk reads usually comes with grant announcements (number of dirty
  * blocks, remaining amount of grant space, ...) and could also include a grant
  * shrink request. Unlike bulk write, no additional grant space is returned on
  * bulk read request.
- *
- * \param[in] env	is the lu environment provided by the caller
- * \param[in] exp	is the export of the client which sent the request
- * \param[in,out] oa	is the incoming obdo sent by the client
  */
 void tgt_grant_prepare_read(const struct lu_env *env,
 			    struct obd_export *exp, struct obdo *oa)
@@ -1299,7 +1288,13 @@ void tgt_grant_prepare_read(const struct lu_env *env,
 EXPORT_SYMBOL(tgt_grant_prepare_read);
 
 /**
- * Process grant information from incoming bulk write request.
+ * tgt_grant_prepare_write() - Process grant information from incoming bulk
+ *                             write request.
+ * @env: LU environment provided by the caller
+ * @exp: export of the client which sent the request
+ * @oa: incoming obdo sent by the client
+ * @rnb: list of network buffers
+ * @niocount: number of network buffers in the list
  *
  * This function extracts client's grant announcements from incoming bulk write
  * request and attempts to allocate grant space for network buffers that need it
@@ -1313,11 +1308,6 @@ EXPORT_SYMBOL(tgt_grant_prepare_read);
  * which must be invoked once all buffers have been written to disk in order
  * to release space from the pending grant counter.
  *
- * \param[in] env	LU environment provided by the caller
- * \param[in] exp	export of the client which sent the request
- * \param[in] oa	incoming obdo sent by the client
- * \param[in] rnb	list of network buffers
- * \param[in] niocount	number of network buffers in the list
  */
 void tgt_grant_prepare_write(const struct lu_env *env,
 			     struct obd_export *exp, struct obdo *oa,
@@ -1454,7 +1444,10 @@ void tgt_grant_refuse_write(const struct lu_env *env, struct obd_export *exp,
 EXPORT_SYMBOL(tgt_grant_refuse_write);
 
 /**
- * Consume grant space reserved for object creation.
+ * tgt_grant_create() - Consume grant space reserved for object creation.
+ * @env: LU environment provided by the caller
+ * @exp: export holding the grant space for precreation (= self export currently)
+ * @nr: number of objects to be created
  *
  * Grant space is allocated to the local self export for object precreation.
  * This is required to prevent object precreation from consuming grant space
@@ -1463,13 +1456,9 @@ EXPORT_SYMBOL(tgt_grant_refuse_write);
  * more grant space to the self export for future precreation requests, if
  * possible.
  *
- * \param[in] env	LU environment provided by the caller
- * \param[in] exp	export holding the grant space for precreation (= self
- *			export currently)
- * \param[in] nr	number of objects to be created
- *
- * \retval >= 0		amount of grant space allocated to the precreate request
- * \retval -ENOSPC	on failure
+ * Return:
+ * * %positive amount of grant space allocated to the precreate request
+ * * %-ENOSPC on failure
  */
 long tgt_grant_create(const struct lu_env *env, struct obd_export *exp, s64 *nr)
 {
@@ -1565,13 +1554,13 @@ long tgt_grant_create(const struct lu_env *env, struct obd_export *exp, s64 *nr)
 EXPORT_SYMBOL(tgt_grant_create);
 
 /**
- * Release grant space added to the pending counter by tgt_grant_prepare_write()
+ * tgt_grant_commit() - Release grant space added to the pending counter by
+ *                      tgt_grant_prepare_write()
+ * @exp: export of the client which sent the request
+ * @pending: amount of reserved space to be released
+ * @rc: return code of pre-commit operations
  *
  * Update pending grant counter once buffers have been written to the disk.
- *
- * \param[in] exp	export of the client which sent the request
- * \param[in] pending	amount of reserved space to be released
- * \param[in] rc	return code of pre-commit operations
  */
 void tgt_grant_commit(struct obd_export *exp, unsigned long pending,
 		      int rc)
@@ -1646,14 +1635,13 @@ struct tgt_grant_cb {
 };
 
 /**
- * Callback function for grant releasing
+ * tgt_grant_commit_cb() - Callback function for grant releasing
+ * @env: execution environment
+ * @th: transaction handle
+ * @cb: callback data
+ * @err: error code
  *
  * Release grant space reserved by the client node.
- *
- * \param[in] env	execution environment
- * \param[in] th	transaction handle
- * \param[in] cb	callback data
- * \param[in] err	error code
  */
 static void tgt_grant_commit_cb(struct lu_env *env, struct thandle *th,
 				struct dt_txn_commit_cb *cb, int err)
@@ -1668,16 +1656,16 @@ static void tgt_grant_commit_cb(struct lu_env *env, struct thandle *th,
 }
 
 /**
- * Add callback for grant releasing
+ * tgt_grant_commit_cb_add() - Add callback for grant releasing
+ * @th: transaction handle
+ * @exp: OBD export of client
+ * @granted: amount of grant space to be released upon commit
  *
  * Register a commit callback to release grant space.
  *
- * \param[in] th	transaction handle
- * \param[in] exp	OBD export of client
- * \param[in] granted	amount of grant space to be released upon commit
- *
- * \retval		0 on successful callback adding
- * \retval		negative value on error
+ * Return:
+ * * %0 on successful callback adding
+ * * %negative value on error
  */
 int tgt_grant_commit_cb_add(struct thandle *th, struct obd_export *exp,
 			    unsigned long granted)
@@ -1711,14 +1699,14 @@ int tgt_grant_commit_cb_add(struct thandle *th, struct obd_export *exp,
 EXPORT_SYMBOL(tgt_grant_commit_cb_add);
 
 /**
- * Show estimate of total amount of dirty data on clients.
+ * tot_dirty_show() - Show estimate of total amount of dirty data on clients.
+ * @kobj: kobject embedded in obd_device
+ * @attr: unused
+ * @buf: buf used by sysfs to print out data
  *
- * @kobj		kobject embedded in obd_device
- * @attr		unused
- * @buf			buf used by sysfs to print out data
- *
- * Return:		0 on success
- *			negative value on error
+ * Return:
+ * * %0 on success
+ * * %negative value on error
  */
 ssize_t tot_dirty_show(struct kobject *kobj, struct attribute *attr,
 		       char *buf)
@@ -1733,14 +1721,14 @@ ssize_t tot_dirty_show(struct kobject *kobj, struct attribute *attr,
 EXPORT_SYMBOL(tot_dirty_show);
 
 /**
- * Show total amount of space granted to clients.
+ * tot_granted_show() - Show total amount of space granted to clients.
+ * @kobj: kobject embedded in obd_device
+ * @attr: unused
+ * @buf: buf used by sysfs to print out data
  *
- * @kobj		kobject embedded in obd_device
- * @attr		unused
- * @buf			buf used by sysfs to print out data
- *
- * Return:		0 on success
- *			negative value on error
+ * Return:
+ * * %0 on success
+ * * %negative value on error
  */
 ssize_t tot_granted_show(struct kobject *kobj, struct attribute *attr,
 			 char *buf)
@@ -1755,14 +1743,14 @@ ssize_t tot_granted_show(struct kobject *kobj, struct attribute *attr,
 EXPORT_SYMBOL(tot_granted_show);
 
 /**
- * Show total amount of space used by IO in progress.
+ * tot_pending_show() - Show total amount of space used by IO in progress.
+ * @kobj: kobject embedded in obd_device
+ * @attr: unused
+ * @buf: buf used by sysfs to print out data
  *
- * @kobj		kobject embedded in obd_device
- * @attr		unused
- * @buf			buf used by sysfs to print out data
- *
- * Return:		0 on success
- *			negative value on error
+ * Return:
+ * * %0 on success
+ * * %negative value on error
  */
 ssize_t tot_pending_show(struct kobject *kobj, struct attribute *attr,
 			 char *buf)
@@ -1777,7 +1765,10 @@ ssize_t tot_pending_show(struct kobject *kobj, struct attribute *attr,
 EXPORT_SYMBOL(tot_pending_show);
 
 /**
- * Show if grants compatibility mode is disabled.
+ * grant_compat_disable_show() - Show if grants compatibility mode is disabled.
+ * @kobj: kobject embedded in obd_device
+ * @attr: unused
+ * @buf: buf used by sysfs to print out data
  *
  * When tgd_grant_compat_disable is set, we don't grant any space to clients
  * not supporting OBD_CONNECT_GRANT_PARAM. Otherwise, space granted to such
@@ -1785,11 +1776,7 @@ EXPORT_SYMBOL(tot_pending_show);
  * block, (i.e. typically 4kB units), but underlaying file system might have
  * block size bigger than page size, e.g. ZFS. See LU-2049 for details.
  *
- * @kobj		kobject embedded in obd_device
- * @attr		unused
- * @buf			buf used by sysfs to print out data
- *
- * Return:		string length of @buf output on success
+ * Return string length of @buf output on success
  */
 ssize_t grant_compat_disable_show(struct kobject *kobj, struct attribute *attr,
 				  char *buf)
@@ -1803,20 +1790,18 @@ ssize_t grant_compat_disable_show(struct kobject *kobj, struct attribute *attr,
 EXPORT_SYMBOL(grant_compat_disable_show);
 
 /**
- * Change grant compatibility mode.
+ * grant_compat_disable_store() - Change grant compatibility mode.
+ * @kobj: kobject embedded in obd_device
+ * @attr: unused
+ * @buffer: string which represents mode
+ *          1: disable compatibility mode
+ *          0: enable compatibility mode
+ * @count: @buffer length
  *
  * Setting tgd_grant_compat_disable prohibit any space granting to clients
  * not supporting OBD_CONNECT_GRANT_PARAM. See details above.
  *
- * @kobj	kobject embedded in obd_device
- * @attr	unused
- * @buffer	string which represents mode
- *		1: disable compatibility mode
- *		0: enable compatibility mode
- * @count	@buffer length
- *
- * Return:	@count on success
- *		negative number on error
+ * Return @count on success or negative number on error
  */
 ssize_t grant_compat_disable_store(struct kobject *kobj,
 				   struct attribute *attr,
