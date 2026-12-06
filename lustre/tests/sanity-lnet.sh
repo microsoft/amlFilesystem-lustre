@@ -2028,16 +2028,14 @@ echo "Interface:IP are"
 for i in ${ARR_IF0_IP[@]}; do
 	echo "${INTERFACES[0]}:$i"
 done
-IF0_IP=${ARR_IF0_IP[0]}
-IF0_NET=$(awk -F. '{print $1"."$2"."$3}'<<<"${IF0_IP}")
-IF0_HOSTNUM=$(awk -F. '{print $4}'<<<"${IF0_IP}")
-if (((IF0_HOSTNUM + 5) > 254)); then
-	GW_HOSTNUM=1
-else
-	GW_HOSTNUM=$((IF0_HOSTNUM + 1))
-fi
-GW_NID="${IF0_NET}.${GW_HOSTNUM}@${NETTYPE}"
-echo "Using GW_NID:$GW_NID"
+# Gateways for the route configuration tests. Traffic to a loopback
+# address stays on this node. LNet refuses each connection at once,
+# because no local NI has the target NID. Do not use addresses on the
+# subnet of ${INTERFACES[0]}. Such an address can be a node of another
+# test session. LNet on that node then adds a peer for this node.
+GW_NET="127.0.0"
+GW_HOSTNUM=2
+echo "Using gateways ${GW_NET}.[${GW_HOSTNUM}-$((GW_HOSTNUM + 5))]@${NETTYPE}"
 
 test_101() {
 	[[ -n $ARR_IF0_IP ]] || skip "Need IPv4 NIDs"
@@ -2059,7 +2057,7 @@ EOF
 	for i in $(seq $GW_HOSTNUM $((GW_HOSTNUM + 4))); do
 		cat <<EOF >> $TMP/sanity-lnet-$testnum-expected.yaml
     - net: ${REMOTE_NET}
-      gateway: ${IF0_NET}.${i}@${NETTYPE}
+      gateway: ${GW_NET}.${i}@${NETTYPE}
       hop: -1
       priority: 0
 EOF
@@ -2068,15 +2066,15 @@ EOF
 	echo "peer:" >> $TMP/sanity-lnet-$testnum-expected.yaml
 	for i in $(seq $GW_HOSTNUM $((GW_HOSTNUM + 4))); do
 		cat <<EOF >> $TMP/sanity-lnet-$testnum-expected.yaml
-    - primary nid: ${IF0_NET}.${i}@${NETTYPE}
+    - primary nid: ${GW_NET}.${i}@${NETTYPE}
       Multi-Rail: False
       peer ni:
-        - nid: ${IF0_NET}.${i}@${NETTYPE}
+        - nid: ${GW_NET}.${i}@${NETTYPE}
 EOF
 	done
 	append_global_yaml
 
-	local gw="${IF0_NET}.[$GW_HOSTNUM-$((GW_HOSTNUM + 4))]@${NETTYPE}"
+	local gw="${GW_NET}.[$GW_HOSTNUM-$((GW_HOSTNUM + 4))]@${NETTYPE}"
 
 	compare_route_add "${REMOTE_NET}" "${gw}"
 }
@@ -2121,7 +2119,7 @@ test_103() {
 	local nid_expr
 
 	if [[ $NETTYPE =~ (tcp|o2ib)[0-9]* ]]; then
-		nid_expr="${IF0_NET}.[$GW_HOSTNUM-$((GW_HOSTNUM+5))/2]"
+		nid_expr="${GW_NET}.[$GW_HOSTNUM-$((GW_HOSTNUM+5))/2]"
 	else
 		nid_expr="${NUM_NID_EXPR}"
 	fi
@@ -6504,7 +6502,7 @@ test_255() {
 
 	cleanup_lnet || return $?
 
-	local routes_str="o2ib ${IF0_NET}.[$GW_HOSTNUM-$((GW_HOSTNUM+4))]"
+	local routes_str="o2ib ${GW_NET}.[$GW_HOSTNUM-$((GW_HOSTNUM+4))]"
 	local network_str="${NETTYPE}(${INTERFACES[0]})"
 
 	load_lnet "networks=\"${network_str}\" routes=\"${routes_str}\"" ||
@@ -6526,7 +6524,7 @@ EOF
 	for i in $(seq $GW_HOSTNUM $((GW_HOSTNUM + 4))); do
 		cat <<EOF >> $TMP/sanity-lnet-$testnum-expected.yaml
     - net: o2ib
-      gateway: ${IF0_NET}.${i}@${NETTYPE}
+      gateway: ${GW_NET}.${i}@${NETTYPE}
       hop: -1
       priority: 0
 EOF
@@ -6535,10 +6533,10 @@ EOF
 	echo "peer:" >> $TMP/sanity-lnet-$testnum-expected.yaml
 	for i in $(seq $GW_HOSTNUM $((GW_HOSTNUM + 4))); do
 		cat <<EOF >> $TMP/sanity-lnet-$testnum-expected.yaml
-    - primary nid: ${IF0_NET}.${i}@${NETTYPE}
+    - primary nid: ${GW_NET}.${i}@${NETTYPE}
       Multi-Rail: False
       peer ni:
-        - nid: ${IF0_NET}.${i}@${NETTYPE}
+        - nid: ${GW_NET}.${i}@${NETTYPE}
 EOF
 	done
 
@@ -7184,15 +7182,16 @@ test_294() {
 	local net="${NETTYPE}99"
 	local rnet="${NETTYPE}98"
 	local peer=${nid}99
-	local gw_nid2=${GW_NID%@*}@${net}
+	local gw_nid="${GW_NET}.${GW_HOSTNUM}@${NETTYPE}"
+	local gw_nid2="${GW_NET}.${GW_HOSTNUM}@${net}"
 
 	# ${net} is not a local net yet. Add a peer with a NID on ${net}, and
 	# a gateway with NIDs on ${NETTYPE} and ${net}.
 	do_lnetctl peer add --prim_nid ${peer} ||
 		error "Failed to add peer ${peer} rc = $?"
-	do_lnetctl peer add --prim_nid ${GW_NID} --nid ${gw_nid2} ||
-		error "Failed to add peer ${GW_NID} rc = $?"
-	do_lnetctl route add --net ${rnet} --gateway ${GW_NID} ||
+	do_lnetctl peer add --prim_nid ${gw_nid} --nid ${gw_nid2} ||
+		error "Failed to add peer ${gw_nid} rc = $?"
+	do_lnetctl route add --net ${rnet} --gateway ${gw_nid} ||
 		error "Failed to add route to ${rnet} rc = $?"
 
 	# fail the net add after the peer_nis are bound to ${net}
@@ -7209,9 +7208,9 @@ test_294() {
 	# the failed net add must keep the peers and the route
 	do_lnetctl peer show --nid ${peer} ||
 		error "Peer ${peer} is gone after the failed net add"
-	$LNETCTL peer show --nid ${GW_NID} | grep -q "${gw_nid2}" ||
-		error "Peer ${GW_NID} lost NID ${gw_nid2}"
-	$LNETCTL route show --net ${rnet} | grep -q "${GW_NID}" ||
+	$LNETCTL peer show --nid ${gw_nid} | grep -q "${gw_nid2}" ||
+		error "Peer ${gw_nid} lost NID ${gw_nid2}"
+	$LNETCTL route show --net ${rnet} | grep -q "${gw_nid}" ||
 		error "Route to ${rnet} is gone after the failed net add"
 
 	# the peer_nis must bind to ${net} when a later net add succeeds
