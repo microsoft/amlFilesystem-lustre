@@ -681,11 +681,23 @@ static int ll_prepare_partial_page(const struct lu_env *env, struct cl_io *io,
 		GOTO(out, result = 0);
 	}
 
+	/* another writer can dirty the page while the read has it unlocked,
+	 * and a dirty page must be the first one in the commit queue
+	 */
+	result = vvp_io_write_commit(env, io, IO_PRIO_NORMAL);
+	if (result < 0) {
+		cl_page_disown(env, io, pg);
+		GOTO(out, result);
+	}
+
+	/* cl_page_own() below may wait for a writer that needs our extent */
+	cl_io_extent_release(env, io, IO_PRIO_NORMAL);
 	result = ll_io_read_page(env, io, pg, file);
 	if (result)
 		GOTO(out, result);
 
 	/* ll_io_read_page() disowns the page */
+	CFS_FAIL_TIMEOUT(OBD_FAIL_LLITE_PARTIAL_PAGE_PAUSE, cfs_fail_val);
 	result = cl_page_own(env, io, pg);
 	if (!result) {
 		if (!folio_test_uptodate(pg->cp_folio)) {
@@ -864,6 +876,10 @@ again:
 		result = vvp_io_write_commit(env, io, IO_PRIO_NORMAL);
 		if (result < 0)
 			GOTO(out, result);
+
+		/* Writers waiting on our extent may hold pages we need */
+		if (IS_ERR_OR_NULL(folio) || folio_test_writeback(folio))
+			cl_io_extent_release(env, io, IO_PRIO_NORMAL);
 
 		if (IS_ERR_OR_NULL(folio)) {
 			folio = get_folio_write(mapping, index, flags,

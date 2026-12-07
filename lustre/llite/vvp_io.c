@@ -1274,6 +1274,8 @@ int vvp_io_write_commit(const struct lu_env *env, struct cl_io *io,
 	if (npages == 0)
 		RETURN(0);
 
+	CFS_FAIL_TIMEOUT(OBD_FAIL_LLITE_WRITE_COMMIT_PAUSE, cfs_fail_val);
+
 	CDEBUG(D_VFSTRACE, "commit async pages: %d, from %d, to %d prio %d\n",
 		npages, vio->u.readwrite.vui_from, vio->u.readwrite.vui_to,
 		prio);

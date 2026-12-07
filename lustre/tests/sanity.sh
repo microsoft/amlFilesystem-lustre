@@ -7345,6 +7345,108 @@ test_42e() { # bug22074
 }
 run_test 42e "verify sub-RPC writes are not done synchronously"
 
+test_42f() {
+	local osc=$FSNAME-OST0000-osc-$($LFS getname -i $DIR)
+	local gbs=$(import_param $osc grant_block_size)
+	local half=$((PAGE_SIZE / 2))
+	local deadline
+	local pids
+	local pid
+
+	(( ${gbs:-0} > PAGE_SIZE )) ||
+		skip "needs OST chunk larger than PAGE_SIZE, have '$gbs'"
+
+	$LFS setstripe -c 1 -i 0 $DIR/$tfile || error "(0) setstripe failed"
+	stack_trap "$LCTL set_param fail_loc=0 fail_val=0"
+
+	# the group lock lets both writers share page 1 (no range lock)
+	# writer 1 holds page 1 locked while its commit is delayed
+	#define OBD_FAIL_LLITE_WRITE_COMMIT_PAUSE	0x143d
+	$LCTL set_param fail_loc=0x8000143d fail_val=5
+	$MULTIOP $DIR/$tfile OG42z$((PAGE_SIZE + half))w${half}c &
+	pids=$!
+	sleep 1
+	# writer 2 commits page 0 into the same extent, then waits for page 1
+	$MULTIOP $DIR/$tfile OG42w$((PAGE_SIZE + half))c &
+	pids+=" $!"
+	sleep 1
+	# fsync flags the extent, so writer 1 must wait for it to be written
+	$MULTIOP $DIR/$tfile oyc &
+	pids+=" $!"
+
+	deadline=$((SECONDS + 60))
+	for pid in $pids; do
+		while kill -0 $pid 2>/dev/null; do
+			if (( SECONDS > deadline )); then
+				cat /proc/$pid/stack
+				error "(1) writers and fsync hung"
+			fi
+			sleep 1
+		done
+		wait $pid || error "(2) process $pid failed"
+	done
+
+	(( $(stat -c %s $DIR/$tfile) == 2 * PAGE_SIZE )) ||
+		error "(3) wrong size $(stat -c %s $DIR/$tfile)"
+}
+run_test 42f "writers sharing a page and an extent do not deadlock on fsync"
+
+test_42g() {
+	local osc=$FSNAME-OST0000-osc-$($LFS getname -i $DIR)
+	local pages=$((1048576 / PAGE_SIZE))
+	local half=$((PAGE_SIZE / 2))
+	local max_dirty
+	local deadline
+	local pids
+	local pid
+
+	$LFS setstripe -c 1 -i 0 $DIR/$tfile || error "(0) setstripe failed"
+	max_dirty=$($LCTL get_param -n osc.$osc.max_dirty_mb)
+	stack_trap "$LCTL set_param osc.$osc.max_dirty_mb=$max_dirty"
+	stack_trap "$LCTL set_param fail_loc=0 fail_val=0"
+	sync
+	$LCTL set_param osc.$osc.max_dirty_mb=1
+
+	# writer 2 opens first: an open clears S_NOSEC, and without it
+	# writer 2 would wait for writer 1 on the inode lock
+	$MULTIOP $DIR/$tfile OG42_z${PAGE_SIZE}w${PAGE_SIZE}c &
+	pid=$!
+	sleep 1
+	# all but one page of the dirty limit, beyond page 1 so it is read,
+	# under the group lock so that no lock cancel flushes it
+	$MULTIOP $DIR/$tfile \
+		OG42z$((2 * PAGE_SIZE))w$(((pages - 1) * PAGE_SIZE))c ||
+		error "(1) filling the cache failed"
+	# writer 1 queues page 0, reads page 1 and pauses before relocking it
+	#define OBD_FAIL_LLITE_PARTIAL_PAGE_PAUSE	0x143e
+	$LCTL set_param fail_loc=0x8000143e fail_val=30
+	$MULTIOP $DIR/$tfile OG42w$((PAGE_SIZE + half))c &
+	pids="$pid $!"
+	sleep 1
+	# writer 2 takes page 1 meanwhile and caches it, then clearing
+	# fail_loc wakes writer 1 at once, before background writeback can
+	# flush page 1; it then holds the cached page while page 0 waits
+	# for cache space
+	kill -USR1 $pid
+
+	deadline=$((SECONDS + 60))
+	for pid in $pids; do
+		while kill -0 $pid 2>/dev/null; do
+			if (( SECONDS > deadline )); then
+				cat /proc/$pid/stack
+				error "(2) writers hung"
+			fi
+			sleep 0.1
+		done
+		wait $pid || error "(3) process $pid failed"
+		$LCTL set_param fail_loc=0
+	done
+
+	(( $(stat -c %s $DIR/$tfile) == (pages + 1) * PAGE_SIZE )) ||
+		error "(4) wrong size $(stat -c %s $DIR/$tfile)"
+}
+run_test 42g "writer re-locking a page after a read does not deadlock"
+
 test_43A() { # was test_43
 	test_mkdir $DIR/$tdir
 	cp -p /bin/ls $DIR/$tdir/$tfile

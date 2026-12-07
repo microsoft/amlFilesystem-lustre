@@ -5235,6 +5235,17 @@ static int lov_io_submit(const struct lu_env *env,
 	RETURN(rc);
 }
 
+static void lov_io_extent_release(const struct lu_env *env,
+				  const struct cl_io_slice *ios,
+				  enum cl_io_priority prio)
+{
+	struct lov_io *lio = cl2lov_io(env, ios);
+	struct lov_io_sub *sub;
+
+	list_for_each_entry(sub, &lio->lis_subios, sub_list)
+		cl_io_extent_release(sub->sub_env, &sub->sub_io, prio);
+}
+
 static int lov_io_commit_async(const struct lu_env *env,
 			       const struct cl_io_slice *ios,
 			       struct cl_page_list *queue, int from, int to,
@@ -5878,6 +5889,7 @@ static const struct cl_io_operations lov_io_ops = {
 	.cio_submit			= lov_io_submit,
 	.cio_dio_submit			= lov_dio_submit,
 	.cio_commit_async		= lov_io_commit_async,
+	.cio_extent_release		= lov_io_extent_release,
 };
 
 /*
