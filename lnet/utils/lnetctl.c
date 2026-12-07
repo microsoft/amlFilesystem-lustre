@@ -1997,6 +1997,143 @@ old_api:
 	return rc;
 }
 
+/* Emit one "lnd tunables" entry, starting the mapping on the first one */
+static int yaml_add_lnd_tunable(yaml_emitter_t *output, bool *started,
+				const char *key, const char *value)
+{
+	yaml_event_t event;
+	int rc;
+
+	if (!*started) {
+		yaml_scalar_event_initialize(&event, NULL,
+					     (yaml_char_t *)YAML_STR_TAG,
+					     (yaml_char_t *)"lnd tunables",
+					     strlen("lnd tunables"), 1, 0,
+					     YAML_PLAIN_SCALAR_STYLE);
+		rc = yaml_emitter_emit(output, &event);
+		if (rc == 0)
+			return rc;
+
+		yaml_mapping_start_event_initialize(&event, NULL,
+						    (yaml_char_t *)YAML_MAP_TAG,
+						    1, YAML_ANY_MAPPING_STYLE);
+		rc = yaml_emitter_emit(output, &event);
+		if (rc == 0)
+			return rc;
+		*started = true;
+	}
+
+	yaml_scalar_event_initialize(&event, NULL, (yaml_char_t *)YAML_STR_TAG,
+				     (yaml_char_t *)key, strlen(key), 1, 0,
+				     YAML_PLAIN_SCALAR_STYLE);
+	rc = yaml_emitter_emit(output, &event);
+	if (rc == 0)
+		return rc;
+
+	yaml_scalar_event_initialize(&event, NULL, (yaml_char_t *)YAML_INT_TAG,
+				     (yaml_char_t *)value, strlen(value), 1, 0,
+				     YAML_PLAIN_SCALAR_STYLE);
+	return yaml_emitter_emit(output, &event);
+}
+
+static int yaml_add_lnd_tunable_num(yaml_emitter_t *output, bool *started,
+				    const char *key, long long value)
+{
+	char num[INT_STRING_LEN];
+
+	snprintf(num, sizeof(num), "%lld", value);
+	return yaml_add_lnd_tunable(output, started, key, num);
+}
+
+/**
+ * yaml_add_lnd_tunables() - emit the LND tunables that are set
+ * @output: netlink YAML emitter
+ * @tun: LND tunables, a union selected by the LND of @net_id
+ * @net_id: network of the NI
+ *
+ * Only read the union member of the NI's LND: the members overlap, so
+ * the fields of another LND hold unrelated values.  Zero means unset
+ * for the o2iblnd values, as the kernel uses its defaults for them.
+ * map_on_demand is not sent, the kernel always enables it.
+ *
+ * Return: 1 on success, 0 on emitter error
+ */
+static int yaml_add_lnd_tunables(yaml_emitter_t *output,
+				 struct lnet_lnd_tunables *tun, __u32 net_id)
+{
+	__u32 net_type = LNET_NETTYP(net_id);
+	bool started = false;
+	yaml_event_t event;
+	int rc = 1;
+
+	if (net_id == LNET_NET_ANY)
+		net_type = SOCKLND;
+
+	if (net_type == SOCKLND) {
+		struct lnet_ioctl_config_socklnd_tunables *sock =
+			&tun->lnd_tun_u.lnd_sock;
+
+		if (sock->lnd_conns_per_peer > 0)
+			rc = yaml_add_lnd_tunable_num(output, &started,
+						      "conns_per_peer",
+						      sock->lnd_conns_per_peer);
+		if (rc && sock->lnd_tos >= 0)
+			rc = yaml_add_lnd_tunable_num(output, &started, "tos",
+						      sock->lnd_tos);
+	} else if (net_type == O2IBLND) {
+		struct lnet_ioctl_config_o2iblnd_tunables *o2ib =
+			&tun->lnd_tun_u.lnd_o2ib;
+		const struct {
+			const char *key;
+			__u32 value;
+		} o2ib_tun[] = {
+			{ "peercredits_hiw", o2ib->lnd_peercredits_hiw },
+			{ "concurrent_sends", o2ib->lnd_concurrent_sends },
+			{ "fmr_pool_size", o2ib->lnd_fmr_pool_size },
+			{ "fmr_flush_trigger", o2ib->lnd_fmr_flush_trigger },
+			{ "fmr_cache", o2ib->lnd_fmr_cache },
+			{ "ntx", o2ib->lnd_ntx },
+			{ NULL, 0 }
+		};
+		unsigned int i;
+
+		for (i = 0; rc && o2ib_tun[i].key; i++) {
+			if (!o2ib_tun[i].value)
+				continue;
+			rc = yaml_add_lnd_tunable_num(output, &started,
+						      o2ib_tun[i].key,
+						      o2ib_tun[i].value);
+		}
+		if (rc && o2ib->lnd_conns_per_peer > 0)
+			rc = yaml_add_lnd_tunable_num(output, &started,
+						      "conns_per_peer",
+						      o2ib->lnd_conns_per_peer);
+		if (rc && o2ib->lnd_tos >= 0)
+			rc = yaml_add_lnd_tunable_num(output, &started, "tos",
+						      o2ib->lnd_tos);
+#ifdef HAVE_KFILND
+	} else if (net_type == KFILND) {
+		struct lnet_ioctl_config_kfilnd_tunables *kfi =
+			&tun->lnd_tun_u.lnd_kfi;
+
+		if (kfi->lnd_auth_key > 0)
+			rc = yaml_add_lnd_tunable_num(output, &started,
+						      "auth_key",
+						      kfi->lnd_auth_key);
+		if (rc && kfi->lnd_traffic_class_str[0])
+			rc = yaml_add_lnd_tunable(output, &started,
+						  "traffic_class",
+						  kfi->lnd_traffic_class_str);
+#endif
+	}
+
+	if (rc == 0 || !started)
+		return rc;
+
+	yaml_mapping_end_event_initialize(&event);
+	return yaml_emitter_emit(output, &event);
+}
+
 static int yaml_add_ni_tunables(yaml_emitter_t *output,
 				struct lnet_ioctl_config_lnd_tunables *tunables,
 				struct lnet_dlc_network_descr *nw_descr)
@@ -2121,139 +2258,8 @@ static int yaml_add_ni_tunables(yaml_emitter_t *output,
 		goto error;
 
 skip_general_settings:
-	if (tunables->lt_tun.lnd_tun_u.lnd_sock.lnd_conns_per_peer > 0 ||
-	    tunables->lt_tun.lnd_tun_u.lnd_sock.lnd_tos >= 0 ||
-#ifdef HAVE_KFILND
-	    tunables->lt_tun.lnd_tun_u.lnd_kfi.lnd_auth_key > 0 ||
-	    tunables->lt_tun.lnd_tun_u.lnd_kfi.lnd_traffic_class_str[0] ||
-#endif
-	    tunables->lt_tun.lnd_tun_u.lnd_o2ib.lnd_conns_per_peer > 0 ||
-	    tunables->lt_tun.lnd_tun_u.lnd_o2ib.lnd_tos >= 0) {
-		yaml_scalar_event_initialize(&event, NULL,
-					     (yaml_char_t *)YAML_STR_TAG,
-					     (yaml_char_t *)"lnd tunables",
-					     strlen("lnd tunables"), 1, 0,
-					     YAML_PLAIN_SCALAR_STYLE);
-		rc = yaml_emitter_emit(output, &event);
-		if (rc == 0)
-			goto error;
-
-		yaml_mapping_start_event_initialize(&event, NULL,
-						    (yaml_char_t *)YAML_MAP_TAG,
-						    1, YAML_ANY_MAPPING_STYLE);
-		rc = yaml_emitter_emit(output, &event);
-		if (rc == 0)
-			goto error;
-#ifdef HAVE_KFILND
-		if (tunables->lt_tun.lnd_tun_u.lnd_kfi.lnd_auth_key > 0) {
-			yaml_scalar_event_initialize(&event, NULL,
-						     (yaml_char_t *)YAML_STR_TAG,
-						     (yaml_char_t *)"auth_key",
-						     strlen("auth_key"), 1, 0,
-						     YAML_PLAIN_SCALAR_STYLE);
-			rc = yaml_emitter_emit(output, &event);
-			if (rc == 0)
-				goto error;
-
-			snprintf(num, sizeof(num), "%u",
-				 tunables->lt_tun.lnd_tun_u.lnd_kfi.lnd_auth_key);
-
-			yaml_scalar_event_initialize(&event, NULL,
-						     (yaml_char_t *)YAML_INT_TAG,
-						     (yaml_char_t *)num,
-						     strlen(num), 1, 0,
-						     YAML_PLAIN_SCALAR_STYLE);
-			rc = yaml_emitter_emit(output, &event);
-			if (rc == 0)
-				goto error;
-		}
-
-		if (tunables->lt_tun.lnd_tun_u.lnd_kfi.lnd_traffic_class_str[0]) {
-			char *tc = &tunables->lt_tun.lnd_tun_u.lnd_kfi.lnd_traffic_class_str[0];
-
-			yaml_scalar_event_initialize(&event, NULL,
-						     (yaml_char_t *)YAML_STR_TAG,
-						     (yaml_char_t *)"traffic_class",
-						     strlen("traffic_class"), 1, 0,
-						     YAML_PLAIN_SCALAR_STYLE);
-			rc = yaml_emitter_emit(output, &event);
-			if (rc == 0)
-				goto error;
-
-			yaml_scalar_event_initialize(&event, NULL,
-						     (yaml_char_t *)YAML_INT_TAG,
-						     (yaml_char_t *)tc,
-						     strlen(tc), 1, 0,
-						     YAML_PLAIN_SCALAR_STYLE);
-
-			rc = yaml_emitter_emit(output, &event);
-			if (rc == 0)
-				goto error;
-		}
-#endif
-		if (tunables->lt_tun.lnd_tun_u.lnd_sock.lnd_conns_per_peer > 0 ||
-		    tunables->lt_tun.lnd_tun_u.lnd_o2ib.lnd_conns_per_peer > 0) {
-			int cpp = 0;
-
-			yaml_scalar_event_initialize(&event, NULL,
-						     (yaml_char_t *)YAML_STR_TAG,
-						     (yaml_char_t *)"conns_per_peer",
-						     strlen("conns_per_peer"), 1, 0,
-						     YAML_PLAIN_SCALAR_STYLE);
-			rc = yaml_emitter_emit(output, &event);
-			if (rc == 0)
-				goto error;
-
-			if (nw_descr->nw_id == LNET_NET_ANY)
-				cpp = tunables->lt_tun.lnd_tun_u.lnd_sock.lnd_conns_per_peer;
-			else if (LNET_NETTYP(nw_descr->nw_id) == SOCKLND)
-				cpp = tunables->lt_tun.lnd_tun_u.lnd_sock.lnd_conns_per_peer;
-			else if (LNET_NETTYP(nw_descr->nw_id) == O2IBLND)
-				cpp = tunables->lt_tun.lnd_tun_u.lnd_o2ib.lnd_conns_per_peer;
-			snprintf(num, sizeof(num), "%u", cpp);
-
-			yaml_scalar_event_initialize(&event, NULL,
-						     (yaml_char_t *)YAML_INT_TAG,
-						     (yaml_char_t *)num,
-						     strlen(num), 1, 0,
-						     YAML_PLAIN_SCALAR_STYLE);
-			rc = yaml_emitter_emit(output, &event);
-			if (rc == 0)
-				goto error;
-		}
-
-		if (tunables->lt_tun.lnd_tun_u.lnd_sock.lnd_tos >= 0 ||
-		    tunables->lt_tun.lnd_tun_u.lnd_o2ib.lnd_tos >= 0) {
-			int tos = 0;
-
-			yaml_scalar_event_initialize(&event, NULL,
-						     (yaml_char_t *)YAML_STR_TAG,
-						     (yaml_char_t *)"tos",
-						     strlen("tos"), 1, 0,
-						     YAML_PLAIN_SCALAR_STYLE);
-			rc = yaml_emitter_emit(output, &event);
-			if (rc == 0)
-				goto error;
-
-			if (LNET_NETTYP(nw_descr->nw_id) == SOCKLND)
-				tos = tunables->lt_tun.lnd_tun_u.lnd_sock.lnd_tos;
-			else if (LNET_NETTYP(nw_descr->nw_id) == O2IBLND)
-				tos = tunables->lt_tun.lnd_tun_u.lnd_o2ib.lnd_tos;
-			snprintf(num, sizeof(num), "%d", tos);
-
-			yaml_scalar_event_initialize(&event, NULL,
-						     (yaml_char_t *)YAML_INT_TAG,
-						     (yaml_char_t *)num,
-						     strlen(num), 1, 0,
-						     YAML_PLAIN_SCALAR_STYLE);
-			rc = yaml_emitter_emit(output, &event);
-			if (rc == 0)
-				goto error;
-		}
-
-		yaml_mapping_end_event_initialize(&event);
-		rc = yaml_emitter_emit(output, &event);
-	}
+	rc = yaml_add_lnd_tunables(output, &tunables->lt_tun,
+				   nw_descr->nw_id);
 error:
 	return rc;
 }

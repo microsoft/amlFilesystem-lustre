@@ -3513,6 +3513,42 @@ test_173() {
 }
 run_test 173 "Import of 'net show' output with lo net (old API)"
 
+test_174() {
+	[[ ${NETTYPE} == o2ib* ]] || skip "Need o2ib NETTYPE"
+
+	reinit_dlc || return $?
+
+	local yaml=$TMP/sanity-lnet-$testnum.yaml
+	local show
+	local t
+
+	cat <<EOF > $yaml
+net:
+    - net type: ${NETTYPE}
+      local NI(s):
+        - interfaces:
+                0: ${INTERFACES[0]}
+          tunables:
+                peer_credits: 16
+          lnd tunables:
+                peercredits_hiw: 12
+                concurrent_sends: 24
+                ntx: 1024
+                fmr_pool_size: 1024
+                fmr_flush_trigger: 768
+EOF
+	do_lnetctl import < $yaml || error "Import failed $?"
+	show=$($LNETCTL net show -v --net ${NETTYPE}) ||
+		error "net show failed $?"
+	echo "$show"
+	for t in "peercredits_hiw: 12" "concurrent_sends: 24" "ntx: 1024" \
+		 "fmr_pool_size: 1024" "fmr_flush_trigger: 768"; do
+		grep -q "$t" <<< "$show" || error "'$t' not applied"
+	done
+	reinit_dlc
+}
+run_test 174 "Check o2iblnd tunables are applied when importing net"
+
 test_180() {
 	[[ $NETTYPE == o2ib* ]] || skip "Need o2ib NETTYPE"
 
