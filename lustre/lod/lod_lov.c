@@ -249,6 +249,7 @@ int lod_add_device(const struct lu_env *env, struct lod_device *lod,
 					   OBD_CONNECT_FULL20 |
 					   OBD_CONNECT_LFSCK |
 					   OBD_CONNECT_BULK_MBITS;
+		data->ocd_connect_flags2 = OBD_CONNECT2_REP_MBITS;
 		set_bit(IMPF_SERVER_TIMEOUT, imp->imp_flags);
 		imp->imp_client->cli_request_portal = OUT_PORTAL;
 		CDEBUG(D_OTHER, "%s: Set 'mds' portal and timeout\n",
