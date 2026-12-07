@@ -3992,12 +3992,18 @@ test_51a() {
 	dd if=$origfile of=$DIR1/$tfile conv=notrunc > /dev/null ||
 		error "dd $DIR1/$tfile failed"
 
-	# MULTIOP proc should be able to read enough bytes and exit
-	for ((i = 0; i < 6; i++)); do
+	# MULTIOP proc should be able to read enough bytes and exit. The read
+	# waits for the other mount to flush the dd data, which can be slow
+	# on a loaded OST.
+	for ((i = 0; i < 30; i++)); do
 		sleep 1
-		kill -0 $pid || break
+		kill -0 $pid 2> /dev/null || break
 	done
-	kill -0 $pid 2> /dev/null && error "multiop is still there"
+	if kill -0 $pid 2> /dev/null; then
+		kill -9 $pid
+		error "multiop is still there"
+	fi
+	wait $pid
 	cmp $origfile $DIR2/$tfile || error "$origfile and $DIR2/$tfile differs"
 
 	rm -f $DIR1/$tfile
