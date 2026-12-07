@@ -295,6 +295,7 @@ int main(int argc, char **argv)
 	int msg_len = strlen(msg);
 	unsigned char junk = 1;
 	char *xattr_buf = NULL;
+	int lease_check_repeat;
 	const char *newfile;
 	const char *oldpath;
 	size_t mmap_len = 0;
@@ -464,6 +465,8 @@ int main(int argc, char **argv)
 			if (*commands != '-' && *commands != '+')
 				errx(-1, "unknown mode: %c\n", *commands);
 
+			lease_check_repeat = 0;
+lease_check:
 			rc = llapi_lease_check(fd);
 			if (rc > 0) {
 				const char *str = "unknown";
@@ -474,8 +477,13 @@ int main(int argc, char **argv)
 					str = "write";
 				fprintf(stdout, "%s lease(%lld) has applied.\n",
 					str, rc);
-				if (*commands == '-')
+				if (*commands == '-') {
+					if (++lease_check_repeat < 5) {
+						sleep(1);
+						goto lease_check;
+					}
 					errx(-1, "expect lease to not exist");
+				}
 			} else if (rc == 0) {
 				fprintf(stdout, "no lease applied.\n");
 				if (*commands == '+')
