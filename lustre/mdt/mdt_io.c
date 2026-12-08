@@ -940,7 +940,7 @@ mdt_object_fallocate_zero(const struct lu_env *env, struct obd_export *exp,
 	struct tgt_thread_big_cache *tbc = NULL;
 	struct dt_object *dob = mdt_obj2dt(mo);
 	struct niobuf_local *lnbs = NULL;
-	struct obdo oa;
+	struct obdo oa = {};
 	int npages = 0;
 	int rc = 0;
 
@@ -953,7 +953,6 @@ mdt_object_fallocate_zero(const struct lu_env *env, struct obd_export *exp,
 		__u64 next_end = 0;
 		int i = 0;
 
-		oa.o_size = 0;
 		lnbs = NULL;
 		npages = 0;
 
