@@ -7663,7 +7663,7 @@ formatted_obd_timeout() {
 	num=$(do_facet mgs "$LCTL --device MGS llog_print $FSNAME-client" |
 	      sed -n 's/.*event: set_timeout, num: \(0x[0-9a-f]*\).*/\1/p' |
 	      tail -n 1)
-	[[ -n "$num" ]] && echo $((num))
+	[[ -z "$num" ]] || echo $((num))
 }
 
 # The recovery window is 3 * obd_timeout, and a test that drops a client waits
