@@ -130,16 +130,20 @@
  *
  * Constants determine how memory is used to buffer incoming service requests.
  *
- * ?_NBUFS              # buffers to allocate when growing the pool
+ * ?_NBUFS              # buffers to allocate when growing the pool, per CPT,
+ *                      scaled down by ptlrpc_nbufs_for_ram() on small nodes
+ *                      if ?_BUFSIZE >= PTLRPC_NBUFS_SCALE_MIN_SIZE
  * ?_BUFSIZE            # bytes in a single request buffer
  * ?_MAXREQSIZE         # maximum request service will receive
  *
- * When fewer than ?_NBUFS/2 buffers are posted for receive, another chunk
- * of ?_NBUFS is added to the pool.
+ * When fewer than half of the (scaled) ?_NBUFS buffers are posted for
+ * receive, another chunk of that many is added to the pool.
  *
  * Messages larger than ?_MAXREQSIZE are dropped.  Request buffers are
  * considered full when less than ?_MAXREQSIZE is left in them.
  */
+#define PTLRPC_NBUFS_SCALE_MIN_SIZE	(64 * 1024)
+
 /**
  * Thread Constants
  *

@@ -117,6 +117,37 @@ static void ptlrpc_free_rqbd(struct ptlrpc_request_buffer_desc *rqbd)
 	OBD_FREE_PTR(rqbd);
 }
 
+/**
+ * ptlrpc_nbufs_for_ram() - scale request buffers per CPT to the node's RAM
+ * @nbufs: number of buffers per CPT the service asks for
+ * @buf_size: size of each request buffer
+ *
+ * Request buffers are preallocated at service start so that a burst of
+ * RPCs from many clients is not dropped by LNet.  A node with 16GiB of RAM
+ * or more keeps @nbufs.  Below that, each halving of RAM removes a quarter
+ * of @nbufs, down to a quarter of @nbufs at 2GiB or less, since a small
+ * node serves few clients and needs the memory more.  RAM is rounded up
+ * by 25% so a 16GiB node, whose usable RAM is a bit lower, is not scaled.
+ * Services with small buffers (e.g. ldlm_canceld) use little memory but
+ * may get bursts of many small RPCs, so they are not scaled.
+ * ptlrpc_grow_req_bufs() still adds buffers if more are needed.
+ *
+ * Return: number of buffers to allocate per CPT, at least 1
+ */
+static int ptlrpc_nbufs_for_ram(int nbufs, int buf_size)
+{
+	unsigned long ram_mb = totalram_pages() >> (20 - PAGE_SHIFT);
+	unsigned long ram_gb = (ram_mb + ram_mb / 4) >> 10;
+	int quarters;
+
+	if (buf_size < PTLRPC_NBUFS_SCALE_MIN_SIZE)
+		return nbufs;
+
+	quarters = ram_gb >= 2 ? min(ilog2(ram_gb), 4) : 1;
+
+	return max(nbufs * quarters / 4, 1);
+}
+
 static int ptlrpc_grow_req_bufs(struct ptlrpc_service_part *svcpt, int post)
 {
 	struct ptlrpc_service *svc = svcpt->scp_service;
@@ -780,8 +811,12 @@ struct ptlrpc_service *ptlrpc_register_service(struct ptlrpc_service_conf *conf,
 	INIT_LIST_HEAD(&service->srv_list); /* for safty of cleanup */
 
 	/* buffer configuration */
-	service->srv_nbuf_per_group	= test_req_buffer_pressure ?
-					  1 : conf->psc_buf.bc_nbufs;
+	if (test_req_buffer_pressure)
+		service->srv_nbuf_per_group = 1;
+	else
+		service->srv_nbuf_per_group =
+			ptlrpc_nbufs_for_ram(conf->psc_buf.bc_nbufs,
+					     conf->psc_buf.bc_buf_size);
 	/* do not limit max number of rqbds by default */
 	service->srv_nrqbds_max		= 0;
 
