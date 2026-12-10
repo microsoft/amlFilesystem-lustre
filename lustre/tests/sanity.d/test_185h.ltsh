@@ -1,0 +1,50 @@
+# ---
+# summary: a volatile file name cannot be given to a real file
+# jira: LU-18844
+# description: >
+#   A volatile create skips the name lookup on the MDT, so a real entry
+#   with a volatile name would be opened through the client's dentry
+#   cache by a later volatile create of the same name on that client.
+#   Check that rename, link, symlink, mkdir and mknod to a volatile name
+#   are refused, and that volatile creates and lfs migrate still work.
+# keywords: [mdd, volatile, rename, link, migrate]
+# requires:
+#   mds1_version: 2.17.63
+#   reason: volatile names refused for real files
+# modifies: []
+# observes: []
+# ...
+
+test_185h() {
+	local dir=$DIR/$tdir
+	local vol=$'.\x0c\x13\x14\x12:VOLATILE'"::1234"
+	local entries
+
+	mkdir_on_mdt0 $dir || error "mkdir $dir failed"
+	echo data > $dir/$tfile || error "write $tfile failed"
+	mkdir $dir/subdir || error "mkdir subdir failed"
+
+	mv $dir/$tfile "$dir/$vol" &&
+		error "rename file to a volatile name succeeded"
+	mv $dir/subdir "$dir/$vol" &&
+		error "rename dir to a volatile name succeeded"
+	ln $dir/$tfile "$dir/$vol" &&
+		error "link to a volatile name succeeded"
+	ln -s $tfile "$dir/$vol" &&
+		error "symlink with a volatile name succeeded"
+	mkdir "$dir/$vol" &&
+		error "mkdir with a volatile name succeeded"
+	mknod "$dir/$vol" p &&
+		error "mknod fifo with a volatile name succeeded"
+	mcreate "$dir/$vol" &&
+		error "mcreate with a volatile name succeeded"
+
+	entries=$(ls -A $dir | tr '\n' ' ')
+	[[ "$entries" == "$tfile subdir " ]] ||
+		error "unexpected entries in $dir: '$entries'"
+
+	# volatile creates and lfs migrate (which uses one) still work
+	$MULTIOP $dir VFw4096c || error "volatile create in $dir failed"
+	$LFS migrate -c 1 $dir/$tfile || error "migrate $tfile failed"
+	[[ "$(cat $dir/$tfile)" == "data" ]] || error "$tfile data changed"
+}

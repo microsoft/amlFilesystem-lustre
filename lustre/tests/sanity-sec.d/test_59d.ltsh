@@ -1,0 +1,73 @@
+# ---
+# jira: LU-18844
+# keywords: [llite, volatile, encryption, flr]
+# observes: []
+# subtests:
+#   59d:
+#     summary: volatile file reference descriptor must be on the same mount
+#     modifies: [mount]
+#   59e:
+#     summary: mirror split victim file must be on the same mount
+#     modifies: []
+#     requires:
+#       ostcount: 2
+# ...
+
+test_59d() {
+	local vol=$'.\x0c\x13\x14\x12:VOLATILE'":0000:$RANDOM"
+	local ref=$TMP/$tfile.ref
+	local fd
+
+	$LCTL get_param mdc.*.import | grep -q client_encryption ||
+		skip "client encryption not supported"
+	mount.lustre --help |& grep -q "test_dummy_encryption:" ||
+		skip "need dummy encryption support"
+
+	stack_trap "cleanup_for_enc_tests $ref"
+	setup_for_enc_tests
+
+	# the encryption context comes from the reference file, which has to
+	# be a regular file of this mount: not a pipe or another filesystem
+	exec {fd}< <(:)
+	touch "$DIR/$tdir/$vol:fd=$fd" &&
+		error "volatile create with a pipe as reference succeeded"
+	exec {fd}<&-
+
+	echo data > $ref || error "write $ref failed"
+	exec {fd}< $ref
+	touch "$DIR/$tdir/$vol:fd=$fd" &&
+		error "volatile create with a $TMP file as reference succeeded"
+	exec {fd}<&-
+
+	exec {fd}< $DIR/$tdir
+	touch "$DIR/$tdir/$vol:fd=$fd" &&
+		error "volatile create with a directory as reference succeeded"
+	exec {fd}<&-
+
+	# a regular file of the same mount is still a valid reference
+	echo data > $DIR/$tdir/$tfile || error "write $tfile failed"
+	exec {fd}< $DIR/$tdir/$tfile
+	touch "$DIR/$tdir/$vol:fd=$fd" ||
+		error "volatile create with $tfile as reference failed"
+	exec {fd}<&-
+	return 0
+}
+
+test_59e() {
+	local file=$DIR/$tfile
+	local victim=$TMP/$tfile.victim
+
+	stack_trap "rm -f $file $victim $TMP/$tfile.log"
+	$LFS mirror create -N -i0 -N -i1 $file || error "mirror create failed"
+	echo data > $file || error "write $file failed"
+	$LFS mirror resync $file || error "mirror resync failed"
+
+	# the split mirror's layout goes to the victim file, which has to be
+	# a Lustre file of the same mount
+	$LFS mirror split --mirror-id 2 -f $victim $file 2>&1 |
+		tee $TMP/$tfile.log
+	grep -q "cross-device" $TMP/$tfile.log ||
+		error "mirror split to a $TMP victim did not fail with EXDEV"
+	[[ $($LFS getstripe -N $file) == 2 ]] ||
+		error "mirror count changed after a failed split"
+}

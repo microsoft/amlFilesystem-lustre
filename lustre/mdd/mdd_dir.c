@@ -46,6 +46,11 @@ mdd_name_check(const struct lu_env *env, struct mdd_device *m,
 
 	if (!lu_name_is_valid(ln))
 		return -EINVAL;
+	/* only a volatile create may use a volatile name, and it is never
+	 * inserted into the namespace
+	 */
+	else if (filename_is_volatile(ln->ln_name, ln->ln_namelen, NULL))
+		return -EPERM;
 	else if (!enc && ln->ln_namelen > m->mdd_dt_conf.ddp_max_name_len)
 		return -ENAMETOOLONG;
 	else
@@ -2639,9 +2644,11 @@ out_err:
 		cattr->la_valid |= LA_PROJID;
 	}
 
-	rc = mdd_name_check(env, m, lname);
-	if (rc < 0)
-		RETURN(rc);
+	if (!(spec->sp_cr_flags & MDS_OPEN_VOLATILE)) {
+		rc = mdd_name_check(env, m, lname);
+		if (rc < 0)
+			RETURN(rc);
+	}
 
 	switch (cattr->la_mode & S_IFMT) {
 	case S_IFLNK: {

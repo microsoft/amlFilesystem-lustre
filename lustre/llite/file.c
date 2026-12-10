@@ -5202,6 +5202,9 @@ static long ll_file_unlock_lease(struct file *file, struct ll_ioc_lease *ioc,
 				(layout_file->f_flags & O_ACCMODE) == O_RDONLY)
 			GOTO(out_lease_close, rc2 = -EPERM);
 
+		if (file_inode(layout_file)->i_sb != inode->i_sb)
+			GOTO(out_lease_close, rc2 = -EXDEV);
+
 		mrp.mrp_inode = file_inode(layout_file);
 		mrp.mrp_merge_flags = ioc->lil_flags & LL_LEASE_ALLOW_STALE ?
 				      CD_MERGE_STALE : 0;
@@ -5227,6 +5230,9 @@ static long ll_file_unlock_lease(struct file *file, struct ll_ioc_lease *ioc,
 		layout_file = fget(fdv);
 		if (!layout_file)
 			GOTO(out_lease_close, rc2 = -EBADF);
+
+		if (file_inode(layout_file)->i_sb != inode->i_sb)
+			GOTO(out_lease_close, rc2 = -EXDEV);
 
 		/* if layout_file == file, it means to destroy the mirror */
 		mrp.mrp_inode = file_inode(layout_file);

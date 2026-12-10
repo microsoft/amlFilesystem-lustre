@@ -1666,8 +1666,8 @@ void ll_kill_super(struct super_block *sb);
 struct inode *ll_inode_from_resource_lock(struct ldlm_lock *lock);
 void ll_dir_clear_lsm_md(struct inode *inode);
 void ll_clear_inode(struct inode *inode);
-int volatile_ref_file(const char *volatile_name, int volatile_len,
-		      struct file **ref_file);
+int volatile_ref_file(struct super_block *sb, const char *volatile_name,
+		      int volatile_len, struct file **ref_file);
 int ll_setattr_raw(struct dentry *dentry, struct iattr *attr,
 		   enum op_xvalid xvalid, bool hsm_import);
 int ll_setattr(ll_idmap_const struct mnt_idmap *map, struct dentry *de,

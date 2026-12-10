@@ -1218,22 +1218,20 @@ static struct dentry *ll_lookup_it(struct inode *parent, struct dentry *dentry,
 			struct inode *ref_inode;
 			void *ctx;
 
-			rc = volatile_ref_file(dentry->d_name.name,
+			rc = volatile_ref_file(parent->i_sb,
+					       dentry->d_name.name,
 					       dentry->d_name.len,
 					       &ref_file);
 			if (rc)
 				GOTO(out, retval = ERR_PTR(rc));
 
 			ref_inode = file_inode(ref_file);
-			if (!ref_inode) {
-				fput(ref_file);
-				GOTO(inherit, rc = -EINVAL);
-			}
-
 getctx:
 			OBD_ALLOC(ctx, ctx_size);
-			if (!ctx)
+			if (!ctx) {
+				fput(ref_file);
 				GOTO(out, retval = ERR_PTR(-ENOMEM));
+			}
 
 #ifdef CONFIG_LL_ENCRYPTION
 			rc = s2lsi(ref_inode->i_sb)->lsi_cop->get_context(

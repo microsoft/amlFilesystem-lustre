@@ -2917,21 +2917,25 @@ putenv:
 
 /**
  * volatile_ref_file() - Get reference file from volatile file name.
+ * @sb: superblock the reference file must be on
  * @volatile_name: volatile file name
  * @volatile_len: volatile file name length
  * @ref_file: pointer to struct file of reference file
  *
  * Volatile file name may look like:
  * <parent>/LUSTRE_VOLATILE_HDR:<mdt_index>:<random>:fd=<fd>
- * where fd is opened descriptor of reference file.
+ * where fd is opened descriptor of reference file, which must be a
+ * regular file of the same Lustre mount.
  *
  * Return:
  * * %0 on success
- * * %negative errno on failure
+ * * %-EXDEV if the reference file is on another mount
+ * * %negative errno on other failures
  */
-int volatile_ref_file(const char *volatile_name, int volatile_len,
-		      struct file **ref_file)
+int volatile_ref_file(struct super_block *sb, const char *volatile_name,
+		      int volatile_len, struct file **ref_file)
 {
+	struct inode *ref_inode;
 	char *p, *q, *fd_str;
 	int fd, rc;
 
@@ -2951,7 +2955,18 @@ int volatile_ref_file(const char *volatile_name, int volatile_len,
 	*ref_file = fget(fd);
 	if (!(*ref_file))
 		return -EINVAL;
-	return 0;
+
+	ref_inode = file_inode(*ref_file);
+	if (ref_inode->i_sb != sb)
+		rc = -EXDEV;
+	else if (!S_ISREG(ref_inode->i_mode))
+		rc = -EINVAL;
+	if (rc) {
+		fput(*ref_file);
+		*ref_file = NULL;
+	}
+
+	return rc;
 }
 
 /* If this inode has objects allocated to it (lsm != NULL), then the OST
@@ -3157,6 +3172,7 @@ int ll_setattr_raw(struct dentry *dentry, struct iattr *attr,
 					__u16 refcheck;
 
 					rc = volatile_ref_file(
+						inode->i_sb,
 						dentry->d_name.name,
 						dentry->d_name.len,
 						&ref_file);
@@ -3164,14 +3180,11 @@ int ll_setattr_raw(struct dentry *dentry, struct iattr *attr,
 						GOTO(out, rc);
 
 					ref_inode = file_inode(ref_file);
-					if (!ref_inode) {
-						fput(ref_file);
-						GOTO(out, rc = -EINVAL);
-					}
-
 					env = cl_env_get(&refcheck);
-					if (IS_ERR(env))
+					if (IS_ERR(env)) {
+						fput(ref_file);
 						GOTO(out, rc = PTR_ERR(env));
+					}
 
 					ref_lli = ll_i2info(ref_inode);
 					ref_obj = ref_lli->lli_clob;
