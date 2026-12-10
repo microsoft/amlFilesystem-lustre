@@ -1351,26 +1351,32 @@ fail:
  */
 int ptlrpc_service_nrs_setup(struct ptlrpc_service *svc)
 {
-	struct ptlrpc_service_part	       *svcpt;
-	const struct ptlrpc_nrs_pol_desc       *desc;
-	int					i;
-	int					rc = 0;
+	struct ptlrpc_service_part *svcpt;
+	int i, rc = 0;
 
+	/* Initialize NRS heads on all service CPTs. */
 	mutex_lock(&nrs_core.nrs_mutex);
 
-	/**
-	 * Initialize NRS heads on all service CPTs.
-	 */
 	ptlrpc_service_for_each_part(svcpt, i, svc) {
 		rc = nrs_svcpt_setup_locked(svcpt);
 		if (rc != 0)
-			GOTO(failed, rc);
+			break;
 	}
+	mutex_unlock(&nrs_core.nrs_mutex);
 
-	/**
-	 * Set up lprocfs interfaces for all supported policies for the
-	 * service.
+	RETURN(rc);
+}
+
+int ptlrpc_service_nrs_lprocfs_init(struct ptlrpc_service *svc)
+{
+	const struct ptlrpc_nrs_pol_desc *desc;
+	int rc = 0;
+
+	/*
+	 * Set up lprocfs interfaces for all supported
+	 * policies for the service.
 	 */
+	mutex_lock(&nrs_core.nrs_mutex);
 	list_for_each_entry(desc, &nrs_core.nrs_policies, pd_list) {
 		if (!nrs_policy_compatible(svc, desc))
 			continue;
@@ -1378,14 +1384,10 @@ int ptlrpc_service_nrs_setup(struct ptlrpc_service *svc)
 		if (desc->pd_ops->op_lprocfs_init != NULL) {
 			rc = desc->pd_ops->op_lprocfs_init(svc);
 			if (rc != 0)
-				GOTO(failed, rc);
+				break;
 		}
 	}
-
-failed:
-
 	mutex_unlock(&nrs_core.nrs_mutex);
-
 	RETURN(rc);
 }
 

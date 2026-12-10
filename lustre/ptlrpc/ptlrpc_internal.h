@@ -189,6 +189,7 @@ struct nrs_core {
 
 int ptlrpc_service_nrs_setup(struct ptlrpc_service *svc);
 void ptlrpc_service_nrs_cleanup(struct ptlrpc_service *svc);
+int ptlrpc_service_nrs_lprocfs_init(struct ptlrpc_service *svc);
 
 void ptlrpc_nrs_req_initialize(struct ptlrpc_service_part *svcpt,
 			       struct ptlrpc_request *req, bool hp);

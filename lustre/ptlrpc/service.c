@@ -853,9 +853,13 @@ struct ptlrpc_service *ptlrpc_register_service(struct ptlrpc_service_conf *conf,
 		}
 	}
 
+	rc = ptlrpc_service_nrs_setup(service);
+	if (rc != 0)
+		GOTO(failed, rc);
+
 	ptlrpc_ldebugfs_register_service(debugfs_entry, param, service);
 
-	rc = ptlrpc_service_nrs_setup(service);
+	rc = ptlrpc_service_nrs_lprocfs_init(service);
 	if (rc != 0)
 		GOTO(failed, rc);
 
@@ -4165,9 +4169,9 @@ int ptlrpc_unregister_service(struct ptlrpc_service *service)
 
 	ptlrpc_service_unlink_rqbd(service);
 	ptlrpc_service_purge_all(service);
-	ptlrpc_service_nrs_cleanup(service);
 
 	ptlrpc_lprocfs_unregister_service(service);
+	ptlrpc_service_nrs_cleanup(service);
 
 	ptlrpc_service_free(service);
 
