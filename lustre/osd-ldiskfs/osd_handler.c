@@ -7266,6 +7266,7 @@ struct osd_it_ea *osd_it_dir_init(const struct lu_env *env,
 			GOTO(out_free, rc);
 	}
 	oie->oie_obj = NULL;
+	oie->oie_dev = dev;
 
 	file = &oie->oie_file;
 	rc = security_file_alloc(file);
@@ -7436,7 +7437,7 @@ static FILLDIR_TYPE do_osd_ldiskfs_filldir(struct dir_context *ctx,
 		int rc = -EIO;
 
 		CERROR("%s: ldiskfs return invalid namelen %d: rc = %d\n",
-		       osd_obj2dev(obj)->od_svname, namelen, rc);
+		       it->oie_dev->od_svname, namelen, rc);
 		RETURN(rc);
 	}
 

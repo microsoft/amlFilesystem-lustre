@@ -583,6 +583,7 @@ struct osd_it_ea_dirent {
  */
 struct osd_it_ea {
 	struct osd_object	*oie_obj;
+	struct osd_device	*oie_dev;
 	/** used in ldiskfs iterator, to stored file pointer */
 	struct file		oie_file;
 	/** how many entries have been read-cached from storage */
