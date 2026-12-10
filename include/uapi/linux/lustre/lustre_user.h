@@ -486,6 +486,11 @@ enum lov_comp_md_entry_flags {
 	LCME_FL_NOCOMPR   = 0x00000400, /* the component should not be
 					 * compressed
 					 */
+	LCME_FL_IMMEDIATE = 0x00002000, /* FLR: immediate mirror, reserved */
+	LCME_FL_INFLIGHT  = 0x00004000, /* FLR: write in progress, mirror may
+					 * differ until the write epoch closes,
+					 * reserved
+					 */
 	LCME_FL_IS_LINK_ID = 0x40000000, /* EC: llc_protected_ref is link ID;
 					  * transient on a file layout (resolved
 					  * to mirror_id_of(id) at create), but
