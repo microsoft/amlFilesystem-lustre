@@ -292,6 +292,20 @@ static const struct lu_device_operations lwp_lu_ops = {
 };
 
 /**
+ * lwp_client_cleanup() - Release the LWP client resources.
+ * @obd: LWP device with completed client setup
+ *
+ * Stop and drain the namespace before freeing it. LWP disconnect and
+ * initialization failure do not go through client_disconnect_export().
+ */
+static void lwp_client_cleanup(struct obd_device *obd)
+{
+	ldlm_namespace_free_prior(obd->obd_namespace, obd->u.cli.cl_import,
+				  test_bit(OBDF_FORCE, obd->obd_flags));
+	client_obd_cleanup(obd);
+}
+
+/**
  * lwp_init0() - Initialize LWP device.
  * @env: environment passed by caller
  * @lwp: device to be initialized
@@ -324,15 +338,14 @@ static int lwp_init0(const struct lu_env *env, struct lwp_device *lwp,
 	if (rc) {
 		CERROR("%s: ptlrpcd addref error: rc =%d\n",
 		       lwp->lpd_obd->obd_name, rc);
-		RETURN(rc);
+		GOTO(out_dev, rc);
 	}
 
 	rc = lwp_setup(env, lwp, lustre_cfg_string(cfg, 1));
 	if (rc) {
 		CERROR("%s: setup lwp failed. %d\n",
 		       lwp->lpd_obd->obd_name, rc);
-		ptlrpcd_decref();
-		RETURN(rc);
+		GOTO(out_ref, rc);
 	}
 
 	lwp->lpd_obd->obd_debugfs_vars = ldebugfs_lwp_obd_vars;
@@ -341,22 +354,29 @@ static int lwp_init0(const struct lu_env *env, struct lwp_device *lwp,
 	if (rc) {
 		CERROR("%s: lprocfs_obd_setup failed. %d\n",
 		       lwp->lpd_obd->obd_name, rc);
-		client_obd_cleanup(lwp->lpd_obd);
-		ptlrpcd_decref();
-		RETURN(rc);
+		GOTO(out_client, rc);
 	}
 
 	rc = sptlrpc_lprocfs_cliobd_attach(lwp->lpd_obd);
 	if (rc) {
 		CERROR("%s: sptlrpc_lprocfs_cliobd_attached failed. %d\n",
 		       lwp->lpd_obd->obd_name, rc);
-		ptlrpcd_decref();
-		RETURN(rc);
+		GOTO(out_lprocfs, rc);
 	}
 
 	ptlrpc_lprocfs_register_obd(lwp->lpd_obd);
 
 	RETURN(0);
+
+out_lprocfs:
+	lprocfs_obd_cleanup(lwp->lpd_obd);
+out_client:
+	lwp_client_cleanup(lwp->lpd_obd);
+out_ref:
+	ptlrpcd_decref();
+out_dev:
+	lwp->lpd_obd->obd_lu_dev = NULL;
+	RETURN(rc);
 }
 
 /**
@@ -455,12 +475,8 @@ static struct lu_device *lwp_device_fini(const struct lu_env *env,
 		class_disconnect(m->lpd_exp);
 
 	LASSERT(m->lpd_obd);
-	/* lwp_disconnect() never reaches free_prior; do it here */
-	ldlm_namespace_free_prior(m->lpd_obd->obd_namespace,
-				  m->lpd_obd->u.cli.cl_import,
-				  test_bit(OBDF_FORCE, m->lpd_obd->obd_flags));
-	client_obd_cleanup(m->lpd_obd);
 	ptlrpc_lprocfs_unregister_obd(m->lpd_obd);
+	lwp_client_cleanup(m->lpd_obd);
 	ptlrpcd_decref();
 	RETURN(NULL);
 }
@@ -610,6 +626,7 @@ out_dis:
 		class_disconnect(*exp);
 		*exp = NULL;
 		lwp->lpd_exp = NULL;
+		lwp->lpd_connects--;
 	}
 
 out_sem:
