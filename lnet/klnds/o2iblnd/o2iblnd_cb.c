@@ -4768,6 +4768,14 @@ kiblnd_qp_event(struct ib_event *event, void *arg)
 		kiblnd_qp_set_fatal(conn, 0);
 		return;
 
+	case IB_EVENT_QP_FATAL:
+	case IB_EVENT_QP_REQ_ERR:
+	case IB_EVENT_QP_ACCESS_ERR:
+		CNETERR("%s: Fatal QP event type %d\n",
+			libcfs_nidstr(&conn->ibc_peer->ibp_nid), event->event);
+		kiblnd_close_conn(conn, -EIO);
+		return;
+
 	default:
 		CERROR("%s: Async QP event type %d\n",
 		       libcfs_nidstr(&conn->ibc_peer->ibp_nid), event->event);
