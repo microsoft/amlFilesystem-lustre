@@ -854,8 +854,8 @@ SERVER_ONLY int target_name2index(const char *tgtname, u32 *idx, const char **en
 	if (strlen(dash) != len) {
 		char num[5];
 
-		num[4] = '\0';
-		memcpy(num, dash, sizeof(num) - 1);
+		/* stop at the NUL, which may come before num[3] */
+		strscpy(num, dash, sizeof(num));
 		rc = kstrtou16(num, 16, &index);
 		if (rc < 0)
 			return rc;
