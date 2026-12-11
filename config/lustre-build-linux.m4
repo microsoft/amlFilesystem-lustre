@@ -1,13 +1,4 @@
 #
-# LB_LINUX_VERSION
-#
-# Set things accordingly for a linux kernel
-#
-AC_DEFUN([LB_LINUX_VERSION], [
-makerule="_module_$PWD/kconftest.dir"
-])
-
-#
 # LB_LINUX_UTSRELEASE
 #
 # Determine the Linux kernel version string from the utsrelease
@@ -358,9 +349,6 @@ Consult build/README.kernel-source for details.
 ])
 
 
-# this is needed before we can build modules
-LB_LINUX_VERSION
-
 # --- check that we can build modules at all
 LB_CHECK_COMPILE([that modules can be built at all], build_modules,
 	[], [], [], [
@@ -569,14 +557,11 @@ AC_DEFUN([LB_LINUX_COMPILE_IFELSE],
 [m4_ifvaln([$1], [AC_LANG_CONFTEST([AC_LANG_SOURCE([$1])])])dnl
 mkdir -p kconftest.dir/
 rm -f kconftest.dir/conftest.o kconftest.dir/conftest.mod.c kconftest.dir/conftest.ko
-echo "obj-m := conftest.o" >> kconftest.dir/Kbuild
+echo "obj-m := conftest.o" > kconftest.dir/Kbuild
 AS_IF([AC_TRY_COMMAND(cp conftest.c kconftest.dir && make -d [$2] LDFLAGS= ${LD:+LD="$LD"} CC="$CC" LINUXINCLUDE="$EXTRA_CHECK_INCLUDE -I$LINUX/arch/$SUBARCH/include -Iinclude -Iarch/$SUBARCH/include/generated -I$LINUX/include -Iinclude2 -I$LINUX/include/uapi -Iinclude/generated -I$LINUX/arch/$SUBARCH/include/uapi -Iarch/$SUBARCH/include/generated/uapi -I$LINUX/include/uapi -Iinclude/generated/uapi -I$LINUX/arch/$SUBARCH/include/generated -I$LINUX/arch/$SUBARCH/include/generated/uapi -I$LINUX/include/generated -I$LINUX/include/generated/uapi -I$LINUX_OBJ/include -I$LINUX_OBJ/include/generated/uapi -I$LINUX_OBJ/arch/$SUBARCH/include/generated -I$LINUX_OBJ/arch/$SUBARCH/include/generated/uapi ${SPL_OBJ:+-include $SPL_OBJ/spl_config.h} ${ZFS_OBJ:+-include $ZFS_OBJ/zfs_config.h} ${SPL:+-I$SPL/include } ${ZFS:+-I$ZFS -I$ZFS/include -I$ZFS/include/os/linux/kernel -I$ZFS/include/os/linux/spl -I$ZFS/include/os/linux/zfs -I${SPL:-$ZFS/include/spl}} -include $LINUX/include/linux/kconfig.h" KBUILD_EXTRA_SYMBOLS="$EXTRA_SYMBOLS $KBUILD_EXTRA_SYMBOLS" -o tmp_include_depends -o scripts -o include/config/MARKER -C $LINUX_OBJ EXTRA_CFLAGS="-Werror-implicit-function-declaration $EXTRA_KCFLAGS" M=$PWD/kconftest.dir) >/dev/null && AC_TRY_COMMAND([$3])],
 	[$4],
 	[_AC_MSG_LOG_CONFTEST
 m4_ifvaln([$5],[$5])dnl])
-export RES_DIR=$RANDOM
-mkdir -p kconftest.results/$RES_DIR
-cp -r kconftest.dir/* kconftest.results/$RES_DIR
 rm -f kconftest.dir/conftest.o kconftest.dir/conftest.mod.c kconftest.dir/conftest.mod.o kconftest.dir/conftest.ko m4_ifval([$1], [kconftest.dir/conftest.c conftest.c])[]dnl
 ])
 
@@ -590,17 +575,6 @@ LB_LINUX_COMPILE_IFELSE(
 	[AC_LANG_SOURCE([LB_LANG_PROGRAM([[$1]], [[$2]])])],
 	[modules], [test -s kconftest.dir/conftest.o],
 	[$3], [$4])
-])
-
-#
-# LB_LINUX_TRY_MAKE
-#
-# like LB_LINUX_TRY_COMPILE, but with different arguments
-#
-AC_DEFUN([LB_LINUX_TRY_MAKE], [
-LB_LINUX_COMPILE_IFELSE(
-	[AC_LANG_SOURCE([LB_LANG_PROGRAM([[$1]], [[$2]])])],
-	[$3], [$4], [$5], [$6])
 ])
 
 #
@@ -622,23 +596,6 @@ AC_CACHE_CHECK([$1], lb_compile, [
 AS_VAR_IF([lb_compile], [yes], [$5], [$6])[]dnl
 AS_VAR_POPDEF([lb_compile])dnl
 ]) # LB_CHECK_COMPILE
-
-#
-# LB_CHECK_LINUX_HEADER
-#
-# Like AC_CHECK_HEADER but checks for a kernel-space header
-#
-AC_DEFUN([LB_CHECK_LINUX_HEADER], [
-	AS_VAR_PUSHDEF([lb_header], [lb_cv_header_$1])
-	AC_CACHE_CHECK([for $1], lb_header, [
-		LB_LINUX_COMPILE_IFELSE([LB_LANG_PROGRAM([@%:@include <$1>])],
-			[modules], [test -s conftest/conftest.o],
-			[AS_VAR_SET([lb_header], [yes])],
-			[AS_VAR_SET([lb_header], [no])])
-	])
-	AS_VAR_IF([lb_header], [yes], [$2], [$3])
-	AS_VAR_POPDEF([lb_header])
-]) # LB_CHECK_LINUX_HEADER
 
 # ------------------------------------------------------------------------------
 # Support 2 stage: parallel compile then checked test results
