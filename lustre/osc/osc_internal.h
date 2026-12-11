@@ -114,14 +114,6 @@ int osc_tunables_init(struct obd_device *obd);
 
 extern struct lu_device_type osc_device_type;
 
-static inline struct cl_io *osc_env_new_io(const struct lu_env *env)
-{
-	struct cl_io *io = &osc_env_info(env)->oti_io;
-
-	memset(io, 0, sizeof(*io));
-	return io;
-}
-
 int osc_lock_init(const struct lu_env *env, struct cl_object *obj,
 		  struct cl_lock *lock, const struct cl_io *io);
 int osc_io_init(const struct lu_env *env, struct cl_object *obj,

@@ -209,7 +209,7 @@ if [[ "$FSTYPE" = "wbcfs" ]]; then
 	# MGC locks and client umount
 	always_except LU-18813 901
 	# destroy takes too much time
-	always_except LU-18813 903
+	always_except LU-18813 903a
 fi
 
 # Although every sanity.sh test has been run, we stop sooner for
@@ -43992,21 +43992,6 @@ test_902() {
 	rm -f $DIR/$tfile
 }
 run_test 902 "test short write doesn't hang lustre"
-
-# LU-14711
-test_903() {
-	$LFS setstripe -i 0 -c 1 $DIR/$tfile $DIR/${tfile}-2
-	echo "blah" > $DIR/${tfile}-2
-	dd if=/dev/zero of=$DIR/$tfile bs=1M count=6 conv=fsync
-	#define OBD_FAIL_OSC_SLOW_PAGE_EVICT 0x417
-	$LCTL set_param fail_loc=0x417 fail_val=20
-
-	mv $DIR/${tfile}-2 $DIR/$tfile # Destroys the big object
-	sleep 1 # To start the destroy
-	wait_destroy_complete 150 || error "Destroy taking too long"
-	cat $DIR/$tfile > /dev/null || error "Evicted"
-}
-run_test 903 "Test long page discard does not cause evictions"
 
 test_904() {
 	[ "$mds1_FSTYPE" == "ldiskfs" ] || skip "ldiskfs only test"

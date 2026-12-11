@@ -225,7 +225,7 @@ static int mdc_lock_discard_pages(const struct lu_env *env,
 				  bool discard)
 {
 	struct osc_thread_info *info = osc_env_info(env);
-	struct cl_io *io = &info->oti_io;
+	struct cl_io *io = osc_env_new_io(env);
 	osc_page_gang_cbt cb;
 	int result;
 
@@ -233,7 +233,8 @@ static int mdc_lock_discard_pages(const struct lu_env *env,
 
 	io->ci_obj = cl_object_top(osc2cl(osc));
 	io->ci_ignore_layout = 1;
-	io->u.ci_misc.lm_next_rpc_time = 0;
+	io->u.ci_misc.lm_next_rpc_time = ktime_get_seconds() +
+					 osc_lock_refresh_interval(osc);
 
 	result = cl_io_init(env, io, CIT_MISC, io->ci_obj);
 	if (result != 0)

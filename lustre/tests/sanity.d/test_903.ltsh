@@ -1,0 +1,115 @@
+# ---
+# keywords: [osc, mdc, ldlm, eviction]
+# modifies: [fail_loc, tunables, mount]
+# observes: []
+# ...
+
+# Shorten the lock callback timeout to 30 s, cache the pages of a file,
+# and make the client discard them for about twice that while the
+# server waits for the lock.
+sub_test_903() {
+	local facet=$1
+	local param=$2
+	local imp=$3
+	local trigger=$4
+	local nodes=$(comma_list $(all_nodes))
+	local timeout=$($LCTL get_param -n timeout)
+	local enqueue_min=$(do_facet $facet $LCTL get_param -n $param)
+
+	shift 4
+	# an export's callback timeout starts at the server's timeout, so
+	# remount for a new export after changing it, and again after
+	stack_trap "remount_client $MOUNT"
+	do_nodes $nodes $LCTL set_param timeout=20
+	stack_trap "do_nodes $nodes $LCTL set_param timeout=$timeout"
+	do_facet $facet $LCTL set_param $param=20
+	stack_trap "do_facet $facet $LCTL set_param $param=$enqueue_min"
+	remount_client $MOUNT || error "(0) remount $MOUNT failed"
+	imp=$imp-$($LFS getname -i $DIR)
+
+	$LFS setstripe "$@" $DIR/$tfile $DIR/${tfile}-2 ||
+		error "(1) setstripe $* failed"
+	# the MDT makes a DoM component smaller when it is short of space
+	[[ $($LFS getstripe -I1 -L $DIR/$tfile) != mdt ]] ||
+		(( $($LFS getstripe -I1 -E $DIR/$tfile) >= 16777216 )) ||
+		skip "DoM component is smaller than 16M"
+	echo "blah" > $DIR/${tfile}-2
+	dd if=/dev/zero of=$DIR/$tfile bs=1M count=16 conv=fsync ||
+		error "(2) write $DIR/$tfile failed"
+	#define OBD_FAIL_OSC_SLOW_PAGE_EVICT 0x417
+	$LCTL set_param fail_loc=0x417 fail_val=4
+	stack_trap "$LCTL set_param fail_loc=0 fail_val=0"
+
+	$trigger
+	$LCTL set_param fail_loc=0 fail_val=0
+	$LCTL get_param $imp.state
+	! $LCTL get_param -n $imp.state | grep -q EVICTED ||
+		error "(4) evicted during the page discard"
+	cat $DIR/$tfile > /dev/null || error "(5) read $DIR/$tfile failed"
+}
+
+# the OST cancels the locks of a destroyed object and waits for them
+sub_test_903_destroy() {
+	mv $DIR/${tfile}-2 $DIR/$tfile # Destroys the big object
+	sleep 1 # To start the destroy
+	wait_destroy_complete 150 || error "(3) destroy taking too long"
+}
+
+# the MDT does not wait for the DoM lock of a destroyed object, so
+# conflict with it from a second mount instead
+sub_test_903_read() {
+	if ! is_mounted $MOUNT2; then
+		mount_client $MOUNT2 || error "(3) mount $MOUNT2 failed"
+		stack_trap "umount_client $MOUNT2"
+	fi
+	cat $DIR2/$tfile > /dev/null || error "(3) read $DIR2/$tfile failed"
+}
+
+# ---
+# summary: Test long page discard does not cause evictions
+# commit:
+#   - 'c0a7f78529e2 ("LU-14711 tests: Ensure there''s no eviction with long cache discard")'
+# description: >
+#   Discarding a large number of cached pages under one lock can take
+#   longer than the server waits for the lock to be cancelled, and no
+#   I/O RPC refreshes the lock meanwhile.  The client sends an empty
+#   read RPC that refreshes it.  Destroy a file with its pages cached and
+#   slow the discard down, and check the client is not evicted.
+# duration: 80
+# requires:
+#   ost1_version: v2_17_51-8-gb1da541f7aa8
+#   client_version: v2_14_54-46-gc0a7f78529e2
+#   reason: per-target ldlm_enqueue_min
+# ...
+test_903a() {
+	sub_test_903 ost1 obdfilter.$FSNAME-OST0000.ldlm_enqueue_min \
+		osc.$FSNAME-OST0000-osc sub_test_903_destroy -i 0 -c 1
+}
+
+# ---
+# summary: Test long DoM page discard does not cause evictions
+# jira: LU-21550
+# description: >
+#   The same as 903a for the pages of a DoM component, which the MDC
+#   discards and must refresh the DoM lock for on the MDT.  The MDT does
+#   not wait for the client to discard the pages of a destroyed DoM
+#   object, so a read from a second mount conflicts with the lock.
+# keywords: [dom]
+# duration: 70
+# requires:
+#   mds1_version: v2_17_51-8-gb1da541f7aa8
+#   client_version: 2.17.63.106
+#   reason: per-target ldlm_enqueue_min, MDC lock refresh
+# ...
+test_903b() {
+	local lod="lod.$FSNAME-MDT0000-mdtlov"
+	local dom_limit=$(do_facet mds1 $LCTL get_param -n $lod.dom_stripesize)
+
+	do_facet mds1 $LCTL set_param -n $lod.dom_stripesize=16M
+	stack_trap "do_facet mds1 $LCTL set_param -n \
+		    $lod.dom_stripesize=$dom_limit"
+
+	sub_test_903 mds1 mdt.$FSNAME-MDT0000.ldlm_enqueue_min \
+		mdc.$FSNAME-MDT0000-mdc sub_test_903_read \
+		-E 16M -L mdt -E -1 -c 1
+}

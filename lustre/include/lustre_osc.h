@@ -712,6 +712,14 @@ static inline struct osc_thread_info *osc_env_info(const struct lu_env *env)
 	return info;
 }
 
+static inline struct cl_io *osc_env_new_io(const struct lu_env *env)
+{
+	struct cl_io *io = &osc_env_info(env)->oti_io;
+
+	memset(io, 0, sizeof(*io));
+	return io;
+}
+
 static inline struct osc_session *osc_env_session(const struct lu_env *env)
 {
 	struct osc_session *ses;
@@ -734,6 +742,23 @@ static inline struct osc_device *lu2osc_dev(const struct lu_device *d)
 static inline struct obd_export *osc_export(const struct osc_object *obj)
 {
 	return lu2osc_dev(obj->oo_cl.co_lu.lo_dev)->osc_exp;
+}
+
+/*
+ * How often to refresh a lock the server is waiting for: half the least
+ * time the server gives us as far as the client knows it, but at most
+ * 10 s, since the server's own ldlm_enqueue_min may be lower.
+ */
+static inline time64_t osc_lock_refresh_interval(const struct osc_object *osc)
+{
+	struct obd_device *obd = osc_export(osc)->exp_obd;
+	time64_t half;
+
+	if (obd_at_off(obd))
+		half = obd_timeout / 4;
+	else
+		half = obd_get_ldlm_enqueue_min(obd) / 2;
+	return clamp_t(time64_t, half, 1, 10);
 }
 
 static inline struct client_obd *osc_cli(const struct osc_object *obj)
