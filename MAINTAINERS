@@ -86,7 +86,7 @@ Maintainers List (try to look for most precise areas first)
 Lustre AI Agent Guidance
 R:	Andreas Dilger <adilger@thelustrecollective.com>
 R:	Oleg Drokin <green@whamcloud.com>
-R:	Patrick Farrell <pfarrell@thelustrecollective.com>
+R:	Patrick Farrell <patrick@thelustrecollective.com>
 R:	Marc Vef <mvef@whamcloud.com>
 S:	Maintained
 F:	.agents/
@@ -96,8 +96,8 @@ F:	Documentation/internals.md
 F:	rustreapi/AGENTS.md
 
 Lustre Build System
-R:	Shaun Tancheff <shaun.tancheff@hpe.com>
-R:	Minh Diep <mdiep@whamcloud.com>
+R:	Shaun Tancheff <shaun@tancheff.com>
+R:	Minh Diep <mdiep@thelustrecollective.com>
 S:	Supported
 F:	*/Makefile.am
 F:	*/Makefile.in
@@ -114,7 +114,7 @@ F:	lustre/obdclass/
 
 Lustre Client IO stack - CLIO
 R:	Bobijam Xu <bobijam@whamcloud.com>
-R:	Patrick Farrell <pfarrell@thelustrecollective.com>
+R:	Patrick Farrell <patrick@thelustrecollective.com>
 S:	Supported
 F:	Documentation/clio.txt
 F:	lustre/include/cl_object.h
@@ -135,7 +135,7 @@ F:	lustre/include/lustre_mdc.h
 F:	lustre/mdc/
 
 Lustre Client Side Encryption
-R:	Sebastien Buisson <sbuisson@whamcloud.com>
+R:	Sebastien Buisson <sbuisson@ddn.com>
 S:	Supported
 F:	Documentation/client_side_encryption/*.txt
 F:	include/lustre_compat/linux/llcrypt.h
@@ -150,8 +150,8 @@ K:	HAVE_LUSTRE_CRYPTO
 Lustre Client VFS Interface
 R:	Oleg Drokin <green@whamcloud.com>
 R:	Lai Siyao <lai.siyao@whamcloud.com>
-R:	Vladimir Saveliev <vlaidimir.saveliev@hpe.com>
-R:	Patrick Farrell <pfarrell@thelustrecollective.com>
+R:	Vladimir Saveliev <vladimir.saveliev@hpe.com>
+R:	Patrick Farrell <patrick@thelustrecollective.com>
 S:	Supported
 F:	lustre/llite/dcache.c
 F:	lustre/llite/dir.c
@@ -170,7 +170,7 @@ F:	lustre/mgs/
 F:	lustre/utils/liblustreapi_param.c
 
 Lustre Data Checksums
-R:	Li Xi <lixi@whamcloud.com>
+R:	Li Xi <lixi@ddn.com>
 R:	Andreas Dilger <adilger@thelustrecollective.com>
 S:	Supported
 F:	include/uapi/linux/lustre/lustre_idl.h
@@ -182,7 +182,7 @@ F:	lustre/utils/wire*.c
 K:	\b(OBD_CKSUM_|OBD_FL_CKSUM|OBD_CONNECT_CKSUM)
 
 Lustre Data-on-MDT - DoM
-R:	Mikhail Pershin <mpershin@whamcloud.com>
+R:	Mikhail Pershin <mpershin@thelustrecollective.com>
 S:	Supported
 F:	lustre/mdc/mdc_dev.c
 F:	lustre/mdt/mdt_io.c
@@ -195,7 +195,7 @@ K:	dom_
 
 Lustre Distributed Lock Manager - LDLM
 R:	Oleg Drokin <green@whamcloud.com>
-R:	Patrick Farrell <pfarrell@thelustrecollective.com>
+R:	Patrick Farrell <patrick@thelustrecollective.com>
 S:	Supported
 F:	lustre/include/lustre_dlm.h
 F:	lustre/include/lustre_dlm_flags.h
@@ -235,8 +235,8 @@ K:	(obd_heat|lu_heat)
 K:	OBD_HEAT
 
 Lustre File Layout
-R:	Bobi Jam <bobijam@whamcloud.com>
-R:	Jian Yu <yujian@whamcloud.com>
+R:	Bobijam Xu <bobijam@whamcloud.com>
+R:	Jian Yu <yujian@nvidia.com>
 S:	Supported
 F:	Documentation/man1/lfs-getstripe.1
 F:	Documentation/man1/lfs-mirror-*.1
@@ -260,8 +260,8 @@ F:	lustre/tests/sanity-lfsck.sh
 F:	lustre/tests/sanity-scrub.sh
 
 Lustre Grant Space
-R:	Patrick Farrell <pfarrell@thelustrecollective.com>
-R:	Vladimir Saveliev <vlaidimir.saveliev@hpe.com>
+R:	Patrick Farrell <patrick@thelustrecollective.com>
+R:	Vladimir Saveliev <vladimir.saveliev@hpe.com>
 S:	Supported
 F:	lustre/ofd/ofd_dev.c
 F:	lustre/ofd/ofd_io.c
@@ -271,7 +271,7 @@ F:	lustre/osc/osc_request.c
 F:	lustre/target/tgt_grant.c
 
 Lustre GSSAPI
-R:	Sebastien Buisson <sbuisson@whamcloud.com>
+R:	Sebastien Buisson <sbuisson@ddn.com>
 S:	Supported
 F:	Documentation/man1/lfs-flushctx.1
 F:	Documentation/man8/lgss_sk.8
@@ -287,12 +287,12 @@ F:	lustre/tests/sanity-sec.sh
 F:	lustre/utils/gss/
 
 Lustre GSSAPI - Kerberos
-R:	Sebastien Buisson <sbuisson@whamcloud.com>
+R:	Sebastien Buisson <sbuisson@ddn.com>
 S:	Supported
 F:	lustre/ptlrpc/gss/gss_krb5*.[ch]
 
 Lustre GSSAPI - Shared Secret Key
-R:	Sebastien Buisson <sbuisson@whamcloud.com>
+R:	Sebastien Buisson <sbuisson@ddn.com>
 S:	Supported
 F:	Documentation/man8/lgss_sk.8
 F:	lustre/conf/lgssc.conf
@@ -335,8 +335,8 @@ F:	lustre/include/lustre_compat.h
 F:	lustre_compat/
 
 Lustre Kernel Patches
-R:	Jian Yu <yujian@whamcloud.com>
-R:	Shaun Tancheff <shaun.tancheff@hpe.com>
+R:	Jian Yu <yujian@nvidia.com>
+R:	Shaun Tancheff <shaun@tancheff.com>
 R:	Yang Sheng <ys@whamcloud.com>
 S:	Supported
 F:	lustre/kernel_patches/
@@ -344,13 +344,13 @@ F:	lustre/kernel_patches/
 Lustre Kernel Patches for ldiskfs
 R:	Li Dongyang <dongyangli@ddn.com>
 R:	Andrew Perepechko <andrew.perepechko@hpe.com>
-R:	Artem Blagodarenko <ablagodarenko@whamcloud.com>
+R:	Artem Blagodarenko <ablagodarenko@thelustrecollective.com>
 R:	Yang Sheng <ys@whamcloud.com>
 S:	Supported
 F:	ldiskfs/kernel_patches/
 
 Lustre Log - llog
-R:	Mikhail Pershin <mpershin@whamcloud.com>
+R:	Mikhail Pershin <mpershin@thelustrecollective.com>
 R:	Alexander Boyko <alexander.boyko@hpe.com>
 R:	Emoly Liu <emoly@whamcloud.com>
 S:	Supported
@@ -370,7 +370,7 @@ F:	lustre/mdd/
 F:	lustre/mdt/
 
 Lustre Network Request Scheduler - NRS
-R:	Qian Yingjin <qian@whamcloud.com>
+R:	Qian Yingjin <qian@ddn.com>
 R:	Nikitas Angelinas <nikitas.angelinas@hpe.com>
 R:	Etienne Aujames <eaujames@ddn.com>
 S:	Maintained
@@ -379,7 +379,7 @@ F:	lustre/ptlrpc/nrs*.c
 
 Lustre Networking
 R:	Serguei Smirnov <ssmirnov@thelustrecollective.com>
-R:	Chris Horn <chris.horn@hpe.com>
+R:	Chris Horn <chorn@ddn.com>
 S:	Supported
 F:	Documentation/dlc.txt
 F:	Documentation/man5/nids.5
@@ -392,25 +392,28 @@ F:	lustre/conf/ko2iblnd.conf
 F:	lustre/scripts/ko2iblnd-probe
 
 Lustre Networking GNILND
-R:	Chris Horn <chris.horn@hpe.com>
-R:	Chuck Fossen <charles.fossen@hpe.com>
+R:	Alexander Boyko <alexander.boyko@hpe.com>
+R:	Alexander Zarochentsev <alexander.zarochentsev@hpe.com>
+R:	Alexey Lyashkov <alexey.lyashkov@hpe.com>
 S:	Supported
 F:	lnet/klnds/gnilnd/
 
 Lustre Networking KFILND
-R:	Chris Horn <chris.horn@hpe.com>
+R:	Alexander Boyko <alexander.boyko@hpe.com>
+R:	Alexander Zarochentsev <alexander.zarochentsev@hpe.com>
+R:	Alexey Lyashkov <alexey.lyashkov@hpe.com>
 S:	Supported
 F:	lnet/klnds/kfilnd/
 
 Lustre Networking O2IBLND
 R:	Serguei Smirnov <ssmirnov@thelustrecollective.com>
-R:	Chris Horn <chris.horn@hpe.com>
+R:	Chris Horn <chorn@ddn.com>
 S:	Supported
 F:	lnet/klnds/o2iblnd/
 
 Lustre Networking TCP Sockets LND
 R:	Serguei Smirnov <ssmirnov@thelustrecollective.com>
-R:	Chris Horn <chris.horn@hpe.com>
+R:	Chris Horn <chorn@ddn.com>
 S:	Supported
 F:	lnet/klnds/socklnd/
 
@@ -421,7 +424,7 @@ S:	Supported
 F:	lnet/klnds/efalnd/
 
 Lustre Nodemap
-R:	Sebastien Buisson <sbuisson@whamcloud.com>
+R:	Sebastien Buisson <sbuisson@ddn.com>
 S:	Supported
 F:	Documentation/man8/lctl-nodemap*.8
 F:	lustre/include/lustre_idmap.h
@@ -429,26 +432,26 @@ F:	lustre/include/lustre_nodemap.h
 F:	lustre/ptlrpc/nodemap*.[ch]
 
 Lustre Object Storage Target - OST
-R:	Alex Zhuravlev <bzzz@whamcloud.com>
+R:	Alex Zhuravlev <azhuravlev@thelustrecollective.com>
 S:	Supported
 F:	lustre/ofd/
 
 Lustre OSD API
-R:	Alex Zhuravlev <bzzz@whamcloud.com>
+R:	Alex Zhuravlev <azhuravlev@thelustrecollective.com>
 S:	Supported
 F:	Documentation/osd-api.txt
 F:	lustre/include/dt_object.h
 
 Lustre OSD ldiskfs
-R:	Alex Zhuravlev <bzzz@whamcloud.com>
-R:	Artem Blagodarenko <ablagodarenko@whamcloud.com>
+R:	Alex Zhuravlev <azhuravlev@thelustrecollective.com>
+R:	Artem Blagodarenko <ablagodarenko@thelustrecollective.com>
 R:	Andrew Perepechko <andrew.perepechko@hpe.com>
 S:	Supported
 F:	lustre/osd-ldiskfs/
 F:	Documentation/osd-api.txt
 
 Lustre OSD Proxy - OSP
-R:	Alex Zhuravlev <bzzz@whamcloud.com>
+R:	Alex Zhuravlev <azhuravlev@thelustrecollective.com>
 R:	Sergey Cheremencev <scherementsev@ddn.com>
 S:	Supported
 F:	lustre/osp/
@@ -462,7 +465,7 @@ F:	lustre/osd-zfs/
 
 Lustre OSD wbcfs
 R:	Timothy Day <timday@thelustrecollective.com>
-R:	Yingjin Qian <qian@ddn.com>
+R:	Qian Yingjin <qian@ddn.com>
 S:	Supported
 F:	Documentation/osd-api.txt
 F:	lustre/osd-wbcfs/
@@ -520,7 +523,7 @@ F:	lustre/tests/sanity-quota.sh
 K:	(quota|QUOTA)
 
 Lustre Server Target
-R:	Mikhail Pershin <mpershin@whamcloud.com>
+R:	Mikhail Pershin <mpershin@thelustrecollective.com>
 S:	Supported
 F:	lustre/target/
 
@@ -537,7 +540,7 @@ F:	lustre/tests/sanity-lsnapshot.sh
 F:	lustre/utils/lsnapshot.c
 
 Lustre Tests
-R:	Alex Deiter <alex.deiter@ddn.com>
+R:	Alex Deiter <adeiter@ddn.com>
 R:	Sarah Liu <sarah@whamcloud.com>
 R:	Elena Gryaznova <elena.gryaznova@hpe.com>
 S:	Supported
