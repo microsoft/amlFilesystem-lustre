@@ -121,7 +121,8 @@ lnet/klnds/o2iblnd: __modules
 	$(MAKE) BUILD_EXT_O2IB=yes \
 	KBUILD_EXTRA_SYMBOLS="$(PWD)/Module.symvers $(LUSTRE_EXT_O2IB_SYMBOLS) $(LUSTRE_EXTRA_SYMBOLS)" \
 	CC="$(LUSTRE_CC)" -C $(LUSTRE_LINUX_OBJ) \
-	M=$(PWD)/lnet/klnds/o2iblnd
+	M=$(PWD)/lnet/klnds/o2iblnd &&
+	test -f $@/ko2iblnd.ko
 
 #
 # Build the in-kernel-o2iblnd module as ko2iblnd.ko and rename it to

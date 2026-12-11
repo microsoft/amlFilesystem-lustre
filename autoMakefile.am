@@ -66,7 +66,8 @@ if MODULES
 		$(INSTALL) -m 0644 $${ko} $(DESTDIR)$(modulefsdir)/; \
 	done
 	mkdir -p $(DESTDIR)$(modulenetdir)
-	for ko in $$(find lnet/ -name '*.ko' 2>/dev/null); do \
+	for ko in $$(find lnet/ -name '*.ko' \
+		! -path '*/in-kernel-o2iblnd/ko2iblnd.ko' 2>/dev/null); do \
 		$(INSTALL) -m 0644 $${ko} $(DESTDIR)$(modulenetdir)/; \
 	done
 endif
