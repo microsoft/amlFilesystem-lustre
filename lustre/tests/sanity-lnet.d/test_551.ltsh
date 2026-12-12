@@ -1,0 +1,168 @@
+# ---
+# summary: keep conns of other NI when connect fails on one NI
+# jira: LU-21339
+# description: >
+#   A node has 2 NIs on one tcp net.  The connects from the second NI
+#   to a peer fail, first with -EHOSTUNREACH and then with -ETIMEDOUT.
+#   Each failure reports the peer down to LNet.  The conns of the
+#   first NI to the peer must stay open.
+# keywords: [lnet, socklnd, multi-rail]
+# duration: 25
+# start: stopped
+# modifies: [lnet, debug]
+# observes: [debug_log]
+# ...
+
+# Print the number of socklnd conns to NID $1, after it is stable for 2 s
+conns_551() {
+	local last=-1
+	local same=0
+	local n
+	local i
+
+	for ((i = 0; i < 15 && same < 2; i++)); do
+		n=$(printf 'network %s\nconn_list\n' ${1##*@} | $LCTL |
+		    grep -cF -- "-$1 ")
+		((n == last)) && same=$((same + 1)) || same=0
+		last=$n
+		sleep 1
+	done
+	echo $last
+}
+
+cleanup_551() {
+	local ip1=$1
+	local if1=$2
+	local syn_retries=$3
+
+	# The suite runs with "set -e", so let no step stop the cleanup
+	ip rule del from $ip1 lookup 551 2>/dev/null || true
+	ip route flush table 551 2>/dev/null || true
+	tc qdisc del dev $if1 clsact 2>/dev/null || true
+	sysctl -qw net.ipv4.tcp_syn_retries=$syn_retries || true
+	cleanup_lnet || true
+}
+
+# Ping $rnid from LNIDS[1], whose connects fail. Check that LNet gets the
+# down report and that the conns of LNIDS[0] to $rnid stay. Print a line
+# on stdout for each failed check.
+check_551() {
+	local part=$1
+	local rnid=$2
+	local nconn=$3
+	local wait=$4
+	local rip=${rnid%@*}
+	local dk=$TMP/sanity-lnet-$testnum-$part.dk
+	local n
+	local i
+
+	$LCTL clear
+	$LNETCTL ping --source ${LNIDS[1]} $rnid >&2 &&
+		echo "$part: ping from ${LNIDS[1]} did not fail;"
+
+	> $dk
+	for ((i = 0; i < wait; i++)); do
+		$LCTL dk >> $dk
+		grep -qF "notifying $rnid: down" $dk && break
+		sleep 1
+	done
+	n=$(conns_551 $rnid)
+	$LCTL dk >> $dk
+	grep -E "connecting [0-9]+ -> $rip:|notifying $rnid|New conn" $dk >&2
+
+	# Without a failed connect, a pass proves nothing
+	grep -qE "Error -[0-9]+ connecting [0-9]+ -> $rip:" $dk || {
+		echo "$part: no failed connect to $rip;"
+		return 0
+	}
+	! grep -q "Old news" $dk ||
+		echo "$part: LNet dropped the report as old news;"
+	grep -qF "notifying $rnid: down" $dk ||
+		echo "$part: no down report for $rnid;"
+	! grep -F "New conn" $dk | grep -qF " -> $rip:" ||
+		echo "$part: conns to $rip closed and connected again;"
+	((n == nconn)) ||
+		echo "$part: $n conns to $rnid, expected $nconn;"
+	echo "$part: checks done" >&2
+}
+
+test_551() {
+	[[ ${NETTYPE} == tcp* ]] ||
+		skip "Need tcp NETTYPE to fail a single local rail"
+
+	(( ${#INTERFACES[@]} >= 2 )) ||
+		skip "Need at least 2 local interfaces for multi-rail"
+
+	local rnodes=$(remote_nodes_list)
+
+	[[ -n $rnodes ]] || skip "Need at least 1 remote node"
+	which tc &>/dev/null || skip "Need tc"
+
+	local rnode=${rnodes%%,*}
+	local rnid=$(do_node $rnode $LCTL list_nids 2>/dev/null | head -n 1)
+
+	if [[ -z $rnid ]]; then
+		stack_trap "do_rpc_nodes $rnode unload_modules_local || true"
+		do_rpc_nodes $rnode load_lnet ||
+			error "load_lnet failed on $rnode rc = $?"
+		do_node $rnode $LNETCTL lnet configure $LNET_CONFIG_INIT_OPT ||
+			error "Failed to configure lnet on $rnode rc = $?"
+		rnid=$(do_node $rnode $LCTL list_nids | head -n 1)
+	fi
+
+	reinit_dlc || return $?
+	# Keep discovery from sending on LNIDS[1] before the checks
+	do_lnetctl set discovery 0 ||
+		error "Failed to disable discovery rc = $?"
+	add_net ${NETTYPE} ${INTERFACES[0]} || return $?
+	add_net ${NETTYPE} ${INTERFACES[1]} || return $?
+	LNIDS=( $($LCTL list_nids | xargs echo) )
+
+	local rip=${rnid%@*}
+	local ip1=${LNIDS[1]%@*}
+	local if1=${INTERFACES[1]}
+	local syn_retries=$(sysctl -n net.ipv4.tcp_syn_retries)
+	local v4='^[0-9]+(\.[0-9]+){3}$'
+	local nconn
+	local fails
+
+	stack_trap "cleanup_551 $ip1 $if1 $syn_retries"
+
+	[[ ${rnid##*@} == ${LNIDS[0]##*@} ]] ||
+		skip "Need $rnid on net ${LNIDS[0]##*@}"
+	[[ $rip =~ $v4 && $ip1 =~ $v4 ]] || skip "Need IPv4 NIDs"
+
+	# Connects from ip1 fail at once with -EHOSTUNREACH. Add the rule
+	# before any traffic, so that LNIDS[1] never holds a conn.
+	ip route add unreachable $rip table 551 ||
+		error "Failed to add unreachable route to $rip"
+	ip rule add from $ip1 lookup 551 ||
+		error "Failed to add rule for $ip1"
+
+	do_lnetctl ping --source ${LNIDS[0]} $rnid ||
+		error "Failed to ping $rnid from ${LNIDS[0]}"
+	nconn=$(conns_551 $rnid)
+	((nconn > 0)) || error "No conns to $rnid"
+
+	$LCTL set_param debug=+net
+	fails=$(check_551 unreach $rnid $nconn 10)
+
+	# Now drop the tcp packets from ip1 in silence: the connects fail
+	# with -ETIMEDOUT. Add the drop before the route goes.
+	tc qdisc add dev $if1 clsact &&
+		tc filter add dev $if1 egress protocol ip flower \
+			ip_proto tcp src_ip $ip1 dst_ip $rip action drop ||
+		error "Failed to add tc drop on $if1"
+	sysctl -qw net.ipv4.tcp_syn_retries=2
+	ip rule del from $ip1 lookup 551
+	ip route flush table 551
+
+	# A received message sets the peer NI up again. Without it, LNet
+	# drops the next down report as old news.
+	do_lnetctl ping --source ${LNIDS[0]} $rnid ||
+		error "Failed to ping $rnid from ${LNIDS[0]}"
+	nconn=$(conns_551 $rnid)
+	fails+=" $(check_551 timeout $rnid $nconn 60)"
+
+	[[ -z ${fails// } ]] || error "$fails"
+}

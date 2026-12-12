@@ -1682,28 +1682,6 @@ ksocknal_close_matching_conns(struct lnet_processid *id, __u32 ipaddr)
 }
 
 static void
-ksocknal_notify_gw_down(struct lnet_nid *gw_nid)
-{
-	/* The router is telling me she's been notified of a change in
-	 * gateway state....
-	 */
-	struct lnet_processid id = {
-		.pid	= LNET_PID_ANY,
-		.nid	= *gw_nid,
-	};
-
-	CDEBUG(D_NET, "gw %s down\n", libcfs_nidstr(gw_nid));
-
-	/* If the gateway crashed, close all open connections... */
-	ksocknal_close_matching_conns(&id, 0);
-	return;
-
-	/* We can only establish new connections
-	 * if we have autroutes, and these connect on demand.
-	 */
-}
-
-static void
 ksocknal_push_peer(struct ksock_peer_ni *peer_ni)
 {
 	int index;
@@ -2751,7 +2729,6 @@ static const struct lnet_lnd the_ksocklnd = {
 	.lnd_ctl		= ksocknal_ctl,
 	.lnd_send		= ksocknal_send,
 	.lnd_recv		= ksocknal_recv,
-	.lnd_notify_peer_down	= ksocknal_notify_gw_down,
 	.lnd_accept		= ksocknal_accept,
 	.lnd_tun_defaults	= ksocknal_tun_defaults,
 	.lnd_nl_get		= ksocknal_nl_get,
