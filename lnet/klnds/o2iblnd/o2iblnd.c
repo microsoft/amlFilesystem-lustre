@@ -3149,6 +3149,16 @@ kiblnd_dev_queue_failover_locked(struct kib_dev *dev)
 }
 
 static bool
+kiblnd_dev_kick_failover_locked(struct kib_dev *dev)
+{
+	if (!dev->ibd_failover && list_empty(&dev->ibd_fail_list))
+		return false;
+
+	dev->ibd_next_failover = 0;
+	return true;
+}
+
+static bool
 kiblnd_hca_busy(struct ib_device *ibdev)
 {
 	struct kib_hca_dev *hdev;
@@ -3266,10 +3276,8 @@ kiblnd_ib_add(struct ib_device *ibdev)
 	 * also a dev in a failover pass
 	 */
 	write_lock_irqsave(&kiblnd_data.kib_global_lock, flags);
-	list_for_each_entry(dev, &kiblnd_data.kib_devs, ibd_list) {
-		if (dev->ibd_failover || !list_empty(&dev->ibd_fail_list))
-			dev->ibd_next_failover = 0;
-	}
+	list_for_each_entry(dev, &kiblnd_data.kib_devs, ibd_list)
+		kiblnd_dev_kick_failover_locked(dev);
 	write_unlock_irqrestore(&kiblnd_data.kib_global_lock, flags);
 	wake_up(&kiblnd_data.kib_failover_waitq);
 #ifdef HAVE_OFED_IB_CLIENT_ADD_INT
@@ -3651,6 +3659,27 @@ kiblnd_dev_search(struct net *ns, const char *ifname)
 	return alias;
 }
 
+static bool
+kiblnd_dev_addr_match(const struct kib_dev *dev, int family, const void *addr)
+{
+	if (dev->ibd_addr.ss_family != family)
+		return false;
+
+	if (family == AF_INET) {
+		const struct sockaddr_in *sa = (const void *)&dev->ibd_addr;
+
+		return sa->sin_addr.s_addr == *(const __be32 *)addr;
+	}
+#if IS_ENABLED(CONFIG_IPV6)
+	if (family == AF_INET6) {
+		const struct sockaddr_in6 *sa = (const void *)&dev->ibd_addr;
+
+		return ipv6_addr_cmp(&sa->sin6_addr, addr) == 0;
+	}
+#endif
+	return false;
+}
+
 static int
 kiblnd_handle_link_state_change(struct net_device *dev,
 				unsigned char operstate)
@@ -3662,8 +3691,10 @@ kiblnd_handle_link_state_change(struct net_device *dev,
 	struct kib_net *cnxt;
 	bool link_down = !(operstate == IF_OPER_UP);
 	bool found_ip = false;
+	bool found_ibd_addr = false;
 	u32 ni_state_before;
 	bool update_ping_buf = false;
+	bool wake_failover = false;
 	unsigned long flags;
 
 	read_lock_irqsave(g_lock, flags);
@@ -3678,7 +3709,7 @@ kiblnd_handle_link_state_change(struct net_device *dev,
 	if (!link_down)
 		link_down = lnet_get_link_status_locked(dev) == 0;
 
-	read_lock_irqsave(g_lock, flags);
+	write_lock_irqsave(g_lock, flags);
 	event_kibdev = kiblnd_dev_search(dev_net(dev), dev->name);
 	if (!event_kibdev)
 		goto out_unlock;
@@ -3700,6 +3731,10 @@ kiblnd_handle_link_state_change(struct net_device *dev,
 			in_dev_for_each_ifa_rtnl(ifa, in_dev) {
 				if (ifa->ifa_local == ni->ni_nid.nid_addr[0])
 					found_ip = true;
+				if (!link_down && !found_ibd_addr &&
+				    kiblnd_dev_addr_match(event_kibdev, AF_INET,
+							  &ifa->ifa_local))
+					found_ibd_addr = true;
 			}
 #if IS_ENABLED(CONFIG_IPV6)
 		} else {
@@ -3720,6 +3755,11 @@ kiblnd_handle_link_state_change(struct net_device *dev,
 						if_list) {
 				if (!ipv6_addr_cmp(&ifa6->addr, &sin6_addr))
 					found_ip = true;
+				if (!link_down && !found_ibd_addr &&
+				    kiblnd_dev_addr_match(event_kibdev,
+							  AF_INET6,
+							  &ifa6->addr))
+					found_ibd_addr = true;
 			}
 			rcu_read_unlock();
 #endif
@@ -3741,9 +3781,15 @@ ni_done:
 		    (net->ibn_init == IBLND_INIT_ALL))
 			update_ping_buf = true;
 	}
-out_unlock:
-	read_unlock_irqrestore(g_lock, flags);
 
+	if (!link_down && found_ibd_addr &&
+	    kiblnd_dev_kick_failover_locked(event_kibdev))
+		wake_failover = true;
+out_unlock:
+	write_unlock_irqrestore(g_lock, flags);
+
+	if (wake_failover)
+		wake_up(&kiblnd_data.kib_failover_waitq);
 	if (update_ping_buf)
 		lnet_mark_ping_buffer_for_update();
 out:
@@ -3751,19 +3797,21 @@ out:
 }
 
 static int
-kiblnd_handle_inetaddr_change(struct net_device *dev, unsigned long event, int family)
+kiblnd_handle_inetaddr_change(struct net_device *dev, unsigned long event,
+			      int family, const void *addr)
 {
 	struct kib_dev *event_kibdev;
 	struct kib_net *net;
 	struct kib_net *cnxt;
 	u32 ni_state_before;
 	bool update_ping_buf = false;
+	bool wake_failover = false;
 	struct lnet_ni *ni = NULL;
 	unsigned long flags;
 	bool link_down;
 
 	/* The IPv6 address notifier can run in softirq without RTNL */
-	read_lock_irqsave(&kiblnd_data.kib_global_lock, flags);
+	write_lock_irqsave(&kiblnd_data.kib_global_lock, flags);
 	event_kibdev = kiblnd_dev_search(dev_net(dev), dev->name);
 	if (!event_kibdev)
 		goto out_unlock;
@@ -3784,9 +3832,16 @@ kiblnd_handle_inetaddr_change(struct net_device *dev, unsigned long event, int f
 		    (net->ibn_init == IBLND_INIT_ALL))
 			update_ping_buf = true;
 	}
-out_unlock:
-	read_unlock_irqrestore(&kiblnd_data.kib_global_lock, flags);
 
+	if (event == NETDEV_UP &&
+	    kiblnd_dev_addr_match(event_kibdev, family, addr) &&
+	    kiblnd_dev_kick_failover_locked(event_kibdev))
+		wake_failover = true;
+out_unlock:
+	write_unlock_irqrestore(&kiblnd_data.kib_global_lock, flags);
+
+	if (wake_failover)
+		wake_up(&kiblnd_data.kib_failover_waitq);
 	if (update_ping_buf)
 		lnet_mark_ping_buffer_for_update();
 	return 0;
@@ -3834,7 +3889,7 @@ static int kiblnd_inetaddr_event(struct notifier_block *unused,
 	case NETDEV_DOWN:
 	case NETDEV_CHANGE:
 		kiblnd_handle_inetaddr_change(ifa->ifa_dev->dev, event,
-					      AF_INET);
+					      AF_INET, &ifa->ifa_local);
 		break;
 
 	}
@@ -3863,7 +3918,7 @@ static int kiblnd_inet6addr_event(struct notifier_block *this,
 	case NETDEV_DOWN:
 	case NETDEV_CHANGE:
 		kiblnd_handle_inetaddr_change(ifa6->idev->dev, event,
-					      AF_INET6);
+					      AF_INET6, &ifa6->addr);
 		break;
 
 	}

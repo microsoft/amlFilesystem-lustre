@@ -1,0 +1,196 @@
+# ---
+# summary: Wake o2iblnd failover thread on IP or link recovery
+# jira: LU-21561
+# description: >
+#   When an HCA returns after removal before userspace restores the
+#   interface IP address, the failover pass triggered by kiblnd_ib_add()
+#   fails in rdma_bind_addr() and backs off up to 10 s.  Restoring the
+#   IP address or link must wake kiblnd_failover_thread() and reset the
+#   failover backoff instead of waiting for the 10 s timer.  The test
+#   adds a Soft-RoCE link on a fake veth, removes the IP and RDMA link,
+#   re-adds the RDMA link until failover hits the 10 s backoff cap,
+#   restores the IP, and verifies the NI returns to up promptly.
+# keywords: [o2iblnd, lnet, rdma, failover]
+# duration: 60
+# start: stopped
+# requires:
+#   tools: [rdma]
+# modifies: [lnet, debug]
+# observes: [debug_log]
+# ...
+
+# Undo the changes of test_322.  Each step is safe to run again.
+# Usage: cleanup_322 <ibdev>
+cleanup_322() {
+	local ibdev=$1
+
+	# The EXIT trap runs with errexit on.  Run every cleanup step even
+	# if an earlier one fails.
+	set +e
+	# Unload LNet before deleting the RDMA link and fake veth.
+	cleanup_lnet &>/dev/null
+	rdma link delete "$ibdev" &>/dev/null
+	cleanup_fakeif &>/dev/null
+}
+
+# Print the current status ("up" or "down") of LNet network $1.
+# Usage: ni_status_322 <net>
+ni_status_322() {
+	local net=$1
+
+	$LNETCTL net show --net "$net" |
+		awk '/^[[:space:]]+status:/ { print $2; exit }'
+}
+
+# Wait up to $3 s for LNet network $1 to report status $2.
+# Usage: wait_ni_status_322 <net> <status> <timeout>
+# Returns 0 when the status matches within timeout, 1 otherwise.
+wait_ni_status_322() {
+	local net=$1
+	local want=$2
+	local timeout=$3
+	local deadline=$((SECONDS + timeout))
+
+	while [[ $(ni_status_322 "$net") != "$want" ]]; do
+		(( SECONDS < deadline )) || return 1
+		sleep 0.2
+	done
+	return 0
+}
+
+# Wait up to $3 s for at least $2 "Failed to bind $1:" messages in the
+# LNet debug log, draining the ring buffer on each poll.
+# Usage: wait_bind_failures_322 <ifname> <target_count> <timeout>
+# Returns 0 once target_count failures are observed, 1 on timeout.
+wait_bind_failures_322() {
+	local ifname=$1
+	local target=$2
+	local timeout=$3
+	local deadline=$((SECONDS + timeout))
+	local count=0
+	local n
+
+	while (( count < target )); do
+		n=$($LCTL dk |
+		    awk -v pat="Failed to bind ${ifname}:" \
+			'index($0, pat) { c++ } END { print c + 0 }')
+		(( count += n ))
+		(( count < target )) || return 0
+		(( SECONDS < deadline )) || {
+			echo "Saw $count/$target bind failures in $timeout s"
+			return 1
+		}
+		sleep 0.5
+	done
+	return 0
+}
+
+test_322() {
+	rdma link help 2>&1 | grep -q 'link delete' ||
+		skip_env "Need rdma link add and delete"
+	modprobe rdma_rxe &>/dev/null || skip_env "Need rdma_rxe"
+
+	local ibmod="../lnet/klnds/o2iblnd/ko2iblnd"
+
+	if [[ ! -f $LUSTRE/$ibmod.ko &&
+	      -f $LUSTRE/../lnet/klnds/in-kernel-o2iblnd/ko2iblnd.ko ]]; then
+		ibmod="../lnet/klnds/in-kernel-o2iblnd/ko2iblnd"
+	fi
+	modinfo ko2iblnd &>/dev/null || [[ -f $LUSTRE/$ibmod.ko ]] ||
+		skip_env "Need ko2iblnd"
+
+	local ibdev="rxe322"
+	local net="o2ib99"
+
+	stack_trap "cleanup_322 $ibdev"
+
+	# Set up an isolated veth with Soft-RoCE and an o2iblnd NI on it.
+	cleanup_lnet || error "Failed to cleanup LNet"
+	rdma link delete "$ibdev" &>/dev/null
+	cleanup_fakeif
+	setup_fakeif || error "Failed to setup $FAKE_IF"
+	rdma link add "$ibdev" type rxe netdev "$FAKE_IF" ||
+		error "Failed to add $ibdev on $FAKE_IF"
+
+	load_lnet || error "Failed to load LNet"
+	load_module "$ibmod" || error "Failed to load ko2iblnd"
+	$LNETCTL lnet configure $LNET_CONFIG_OPT ||
+		error "Failed to configure LNet"
+	$LNETCTL net add --net "$net" --if "$FAKE_IF" ||
+		error "Failed to add $net on $FAKE_IF"
+
+	local nid=$($LCTL list_nids | awk -v n="@$net" '
+		substr($0, length($0) - length(n) + 1) == n { print; exit }')
+	[[ -n $nid ]] || error "Failed to find $net NID"
+
+	local ip=${nid%@*}
+	local cidr=$(ip -o addr show dev "$FAKE_IF" | awk -v ip="$ip" '
+		{
+			split($4, a, "/")
+			if (a[1] == ip) {
+				print $4
+				exit
+			}
+		}')
+	[[ -n $cidr ]] || error "Failed to find CIDR for $ip on $FAKE_IF"
+	[[ $(ni_status_322 "$net") == up ]] ||
+		error "$net status is not up initially"
+
+	# Record D_NET bind failures from kiblnd_dev_failover().
+	$LCTL set_param debug=+net || error "Failed to enable net debug"
+
+	# Remove the IP address, then remove the HCA so ibd_hdev becomes NULL
+	# and failover is queued while the interface has no address.
+	ip addr del "$cidr" dev "$FAKE_IF" ||
+		error "Failed to delete $cidr from $FAKE_IF"
+	rdma link delete "$ibdev" || error "Failed to delete $ibdev"
+	wait_ni_status_322 "$net" down 5 ||
+		error "$net did not go down after $ibdev removal"
+
+	# Re-add the HCA while the IP is still absent and wait for 10 bind
+	# failures so ibd_failed_failover reaches the 10 s backoff cap and
+	# schedules a fresh 10 s sleep regardless of kiblnd_ib_add().
+	rdma link add "$ibdev" type rxe netdev "$FAKE_IF" ||
+		error "Failed to re-add $ibdev on $FAKE_IF"
+	$LCTL clear
+	wait_bind_failures_322 "$FAKE_IF" 10 120 ||
+		error "Failover did not reach 10 bind failures on $FAKE_IF"
+
+	# Let kiblnd_failover_thread() enter its 10 s wait (~9 s left).
+	sleep 1
+	[[ $(ni_status_322 "$net") == down ]] ||
+		error "$net unexpectedly up without $cidr on $FAKE_IF"
+
+	# Restoring the IP must wake kiblnd_failover_thread() immediately
+	# and reset ibd_failed_failover instead of waiting out the 10 s cap.
+	local addr_args=()
+
+	[[ $ip == *:* ]] && addr_args=(nodad)
+
+	local start=$SECONDS
+
+	ip addr add "$cidr" dev "$FAKE_IF" "${addr_args[@]}" ||
+		error "Failed to restore $cidr on $FAKE_IF"
+	wait_ni_status_322 "$net" up 20 ||
+		error "$net did not recover within 20 s after IP restore"
+
+	local elapsed=$((SECONDS - start))
+
+	echo "NI $net recovered in ${elapsed} s after IP restore"
+	(( elapsed <= 4 )) ||
+		error "$net took ${elapsed} s after IP restore (want <= 4 s)"
+
+	# Keep an IPv6 NID address across the link down/up check below.
+	if [[ $ip == *:* ]]; then
+		sysctl -qw "net.ipv6.conf.$FAKE_IF.keep_addr_on_down=1" ||
+			error "Failed to set keep_addr_on_down on $FAKE_IF"
+	fi
+
+	# Verify link down/up transitions still update NI state cleanly.
+	ip link set "$FAKE_IF" down || error "Failed to bring $FAKE_IF down"
+	wait_ni_status_322 "$net" down 5 ||
+		error "$net did not go down on link down"
+	ip link set "$FAKE_IF" up || error "Failed to bring $FAKE_IF up"
+	wait_ni_status_322 "$net" up 5 ||
+		error "$net did not recover on link up"
+}

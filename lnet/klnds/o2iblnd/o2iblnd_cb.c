@@ -5058,6 +5058,8 @@ kiblnd_failover_thread(void *arg)
 		if (do_failover) {
 			list_del_init(&dev->ibd_fail_list);
 			dev->ibd_failover = 1;
+			if (dev->ibd_next_failover == 0)
+				dev->ibd_failed_failover = 0;
 			/* a kick during the pass sets 0 to retry at once */
 			dev->ibd_next_failover = 1;
 			write_unlock_irqrestore(glock, flags);
