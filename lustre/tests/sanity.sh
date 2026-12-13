@@ -38774,6 +38774,8 @@ test_411c() {
 			  /proc/vmstat)
 	local total_mb
 	local size_mb
+	local rpc_pages=$($LCTL get_param -n osc.*.max_pages_per_rpc |
+			  sort -n | tail -1)
 	local old_bytes=$(sysctl -n vm.dirty_background_bytes)
 	local old_ratio=$(sysctl -n vm.dirty_background_ratio)
 	local pids=()
@@ -38785,7 +38787,8 @@ test_411c() {
 	thresh_mb=$((thresh_mb * $(getconf PAGE_SIZE) >> 20))
 	total_mb=$((thresh_mb / 4 < 1024 ? thresh_mb / 4 : 1024))
 	size_mb=$((total_mb / count))
-	(( size_mb >= 16 )) || skip_env "dirty limit too small: ${thresh_mb}M"
+	(( count * ((size_mb << 20) / (rpc_pages * PAGE_SIZE)) >= 16 )) ||
+		skip_env "dirty limit too small for 16 RPCs: ${thresh_mb}M"
 
 	local min_size_ost=$($LFS df | awk "/$FSNAME-OST/ { print \$4 }" |
 			     sort -un | head -1)
