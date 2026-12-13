@@ -14288,9 +14288,11 @@ test_64g() {
 	for ((i = 0; i < 120; i++)); do
 		grant_dirty=$(do_nodes $mdts $LCTL get_param -n  mdt.*.tot_dirty |
 			awk '{sum=sum+$1} END {print sum}')
-		vm_dirty=$(awk '/Dirty:/{print $2}' /proc/meminfo)
-		echo "$grant_dirty grants, $vm_dirty pages"
-		(( grant_dirty + vm_dirty == 0 )) && break
+		mdc_dirty=$($LCTL get_param -n \
+			mdc.$FSNAME-*.cur_dirty_grant_bytes |
+			awk '{sum=sum+$1} END {print sum+0}')
+		echo "$grant_dirty grants, $mdc_dirty client dirty"
+		(( grant_dirty + mdc_dirty == 0 )) && break
 		(( i == 3 )) && sync &&
 			$LCTL set_param mdc.$FSNAME-*.grant_shrink_interval=5
 		sleep 1
