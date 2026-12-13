@@ -44139,20 +44139,6 @@ run_test 860 "verify multiop Xe (SEEK_END) command"
 # tests that do cleanup/setup should be run at the end
 #
 
-test_900() {
-	[ $PARALLEL == "yes" ] && skip "skip parallel run"
-	local ls
-
-	#define OBD_FAIL_MGC_PAUSE_PROCESS_LOG   0x903
-	$LCTL set_param fail_loc=0x903
-
-	cancel_lru_locks MGC
-
-	FAIL_ON_ERROR=true cleanup
-	FAIL_ON_ERROR=true setup
-}
-run_test 900 "umount should not race with any mgc requeue thread"
-
 # LUS-6253/LU-11185
 test_901() {
 	local old

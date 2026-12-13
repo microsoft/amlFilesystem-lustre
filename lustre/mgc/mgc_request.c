@@ -1937,7 +1937,10 @@ restart:
 		RETURN(0);
 	}
 
-	CFS_FAIL_TIMEOUT(OBD_FAIL_MGC_PAUSE_PROCESS_LOG, 20);
+	if (CFS_FAIL_PRECHECK(OBD_FAIL_MGC_PAUSE_PROCESS_LOG) &&
+	    cld->cld_type == MGS_CFG_T_CONFIG &&
+	    !IS_SERVER(s2lsi(cld->cld_cfg.cfg_sb)))
+		CFS_FAIL_TIMEOUT(OBD_FAIL_MGC_PAUSE_PROCESS_LOG, 5);
 
 	CDEBUG(D_MGC, "Process log %s-%016lx from %d\n", cld->cld_logname,
 	       cld->cld_cfg.cfg_instance, cld->cld_cfg.cfg_last_idx + 1);

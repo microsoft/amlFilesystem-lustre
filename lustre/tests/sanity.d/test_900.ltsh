@@ -1,0 +1,37 @@
+# ---
+# summary: umount should not race with any mgc requeue thread
+# jira: LU-20869
+# description: >
+#   Revoke the client configuration lock with a pool creation while
+#   the MGC requeue thread is paused, then unmount the client.  The
+#   unmount must wait for the requeue thread, and the client must
+#   mount again afterwards.
+# keywords: [mgc, pool]
+# duration: 10
+# modifies: [fail_loc, mount, pools]
+# observes: []
+# ...
+test_900() {
+	local pool=$FSNAME.p900
+	local pool_pid
+
+	[[ $PARALLEL != "yes" ]] || skip "skip parallel run"
+
+	#define OBD_FAIL_MGC_PAUSE_PROCESS_LOG   0x903
+	$LCTL set_param fail_loc=0x80000903 || error "cannot set MGC pause"
+
+	do_facet mgs "$LCTL pool_new $pool" &
+	pool_pid=$!
+	stack_trap "if wait $pool_pid; then
+		do_facet mgs '$LCTL pool_destroy $pool'
+	fi"
+	wait_update_facet client "$LCTL get_param -n fail_loc" \
+		"$((0xc0000903))" 30 || error "MGC requeue did not pause"
+
+	stack_trap "mount_client $MOUNT"
+	umount_client $MOUNT || error "client unmount failed"
+	! is_mounted $MOUNT || error "$MOUNT is still mounted"
+	$LCTL set_param fail_loc=0 || error "cannot clear MGC pause"
+	wait "$pool_pid" || error "cannot create $pool"
+	mount_client $MOUNT || error "client mount failed"
+}
