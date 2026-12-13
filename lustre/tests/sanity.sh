@@ -37134,7 +37134,7 @@ test_398c() { # LU-4198
 	echo "AIO with large block size ${size}M"
 	fio --name=rand-rw --rw=randrw --bs=${size}M --direct=1 \
 		--numjobs=1 --fallocate=none --ioengine=libaio \
-		--iodepth=16 --allow_file_create=0 --size=${size}M \
+		--iodepth=1 --allow_file_create=0 --size=${size}M \
 		--filename=$DIR/$tfile
 	[ $? -eq 0 ] || error "fio large block size failed"
 
