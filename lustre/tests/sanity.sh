@@ -42951,8 +42951,13 @@ test_813() {
 	local readbyte1
 	local writebyte1
 
-	local period_second=$($LCTL get_param -n llite.*.heat_period_second)
+	local period_second=5
 	local decay_pct=$($LCTL get_param -n llite.*.heat_decay_percentage)
+	local old_period=$($LCTL get_param llite.*.heat_period_second |
+			   tr '\n' ' ')
+
+	stack_trap "$LCTL set_param $old_period"
+	$LCTL set_param -n llite.*.heat_period_second=$period_second
 
 	$LCTL set_param -n llite.*.file_heat=1
 	echo "Turn on file heat"
@@ -43033,6 +43038,9 @@ test_813() {
 	[ $(bc <<< "$writebyte1 <= ($writebyte * (100 - $decay_pct) + \
 		15 * $decay_pct) / 100") -eq 1 ] ||
 		error "write bytes ($writebyte1) is wrong"
+
+	# the -gt 0 checks below could decay to zero with a short period
+	$LCTL set_param $old_period
 
 	echo "Turn off file heat for the file $DIR/$tfile"
 	$LFS heat_set -o $DIR/$tfile
