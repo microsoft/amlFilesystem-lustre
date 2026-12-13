@@ -33,7 +33,7 @@ fi
 [ "$SLOW" = "no" ] && EXCEPT_SLOW="45 69 106 111 114"
 
 if [[ "$mds1_FSTYPE" == "zfs" ]]; then
-	always_except LU-18652 112a 112b 113 117 119 121 122a
+	always_except LU-18652 112a 112b 113 117 121 122a
 	always_except LU-18652 123aa 123ab 123ac 123ad 123ae 123af 123ag 123ah 123ahi
 	always_except LU-18652 123F 123G 123H 126 129 132 133 135 136 137 150 152 153a 153b 153c 155 802a
 fi
@@ -9135,18 +9135,34 @@ test_117() {
 }
 run_test 117 "lctl get_param return errors properly"
 
+sub_test_119_log_progress() {
+	local -n cursor=$1
+	local idx
+
+	idx=$(do_facet -q mds1 "$LCTL dk" |
+		awk -v logname="$FSNAME-MDT0000" -v last="$cursor" '
+		NF >= 6 && $(NF - 5) == "Processed" && $(NF - 4) == "log" &&
+		$(NF - 3) == logname && $(NF - 2) == "gen" &&
+		$(NF - 1) ~ /^[0-9]+-[0-9]+$/ {
+			split($(NF - 1), range, "-")
+			if (range[2] > last) last = range[2]
+		} END { print last }') || return 1
+	(( idx > cursor )) || return 1
+	cursor=$idx
+	echo "MDT0 processed through log index $cursor"
+}
+
 test_119() {
-	local had_config
-	local size_mb
+	local mdt2_debug=$PTLDEBUG
+	local last_idx
+	local mdt2_dev
+	local saved_debug
+	local i
 
-	[[ "$MDSCOUNT" -ge 2 ]] || skip "Need more at least 2 MDTs"
-
-	had_config=$(do_facet mds1 "$LCTL get_param debug | grep config")
-	do_facet mds1 "$LCTL set_param debug=+config"
-	do_facet mds1 "$LCTL clear"
+	(( MDSCOUNT >= 2 )) || skip "Need at least 2 MDTs"
 
 	setup
-	do_facet mds2 "$TUNEFS --writeconf $(mdsdevname 2)" &>/dev/null
+	mdt2_dev=$(mdsdevname 2)
 	# mount after writeconf will make "add osp" added to mdt0 config:
 	# 53 (224)marker  60 (flags=0x01, v2.5.1.0) lustre-MDT0001  'add osp'
 	# 54 (080)add_uuid  nid=...  0:  1:...
@@ -9155,25 +9171,39 @@ test_119() {
 	# 57 (136)modify_mdc_tgts add 0:lustre-MDT0000-mdtlov  1:...  2:1  3:1
 	# duplicate modify_mdc_tgts caused crashes
 
+	saved_debug=$(do_facet mds1 "$LCTL get_param -n debug") ||
+		error "cannot read MDT0 debug mask"
+	stack_trap "do_facet mds1 \"$LCTL set_param debug='$saved_debug'\""
+	do_facet mds1 "$LCTL set_param debug=+config" ||
+		error "cannot enable MDT0 config logging"
 	debug_size_save
-	# using larger debug_mb size to avoid lctl dk log truncation
-	size_mb=$((DEBUG_SIZE_SAVED * 4))
+	stack_trap debug_size_restore
+	do_facet mds1 "$LCTL set_param debug_mb=$((DEBUG_SIZE_SAVED * 4))"
+	if [[ $(facet_active_host mds1) == "$(facet_active_host mds2)" ]]; then
+		mdt2_debug=$(do_facet mds1 "$LCTL get_param -n debug") ||
+			error "cannot read combined MDT debug mask"
+	fi
+	last_idx=$(do_facet mgs "$LCTL --device MGS llog_info $FSNAME-MDT0000" |
+		awk '/^last_index:/ {print $2}')
+	[[ $last_idx =~ ^[0-9]+$ ]] || error "cannot read MDT0 log index"
+
 	for i in {1..3}; do
-		stop_mdt 2
+		stop_mdt 2 || error "stop MDT1 failed in iteration $i"
 		# though config processing stops after failed attach and setup
 		# it will proceed after the failed command after each writeconf
 		# this is the original scenario of the issue
-		do_facet mds2 "$TUNEFS --writeconf $(mdsdevname 2)" &>/dev/null
-		do_facet mds1 "$LCTL set_param debug_mb=$size_mb"
-		start_mdt 2
+		[[ $(facet_fstype mds2) != zfs ]] || import_zpool mds2 ||
+			error "import MDT1 pool failed in iteration $i"
+		do_facet mds2 "$TUNEFS --writeconf $mdt2_dev" >/dev/null ||
+			error "writeconf on MDT1 failed in iteration $i"
+		do_facet mds1 "$LCTL clear" ||
+			error "cannot clear MDT0 debug log"
+		PTLDEBUG=$mdt2_debug start_mdt 2 ||
+			error "start MDT1 failed in iteration $i"
 
-		wait_update_facet_cond mds1 \
-			"$LCTL dk | grep -c Processed.log.$FSNAME-MDT0000" \
-			">" 1 300
+		wait_for_function "sub_test_119_log_progress last_idx" 90 1 ||
+			error "MDT0 log did not advance in iteration $i"
 	done
-	debug_size_restore
-
-	[[ -z "$had_config" ]] && do_facet mds1 lctl set_param debug=-config
 
 	reformat
 }
