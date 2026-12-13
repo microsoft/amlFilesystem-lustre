@@ -38209,8 +38209,12 @@ test_401db() { #LU-9544
 	do_facet mgs $LCTL set_param -P -d $param=$new_val ||
 		error "failed to delete $param"
 
+	# the reread comes within two MGC requeue cycles of up to 2 * requeue
+	local requeue=$(cat /sys/module/mgc/parameters/mgc_requeue_timeout_min)
+
 	echo "Wait for erroneous changes"
-	wait_update_cond $HOSTNAME "$LCTL get_param -n $param" != $new_val
+	wait_update_cond $HOSTNAME "$LCTL get_param -n $param" != $new_val \
+		$((4 * requeue + 5))
 	local result=$($LCTL get_param -n $param)
 
 	! [[ "$result" =~ "=" ]] || {
