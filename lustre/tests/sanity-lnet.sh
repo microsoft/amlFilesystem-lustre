@@ -28,7 +28,6 @@ init_logging
 
 ALWAYS_EXCEPT="$SANITY_LNET_EXCEPT "
 always_except LU-10391 253 254
-always_except LU-18751 410
 
 [[ "$SLOW" = "no" ]] && EXCEPT_SLOW=""
 
@@ -8103,10 +8102,15 @@ run_test 404 "Check udsp src/dst net rule"
 test_410() {
 	reinit_dlc || return $?
 
-	$LCTL mark "$LNETCTL fault reset"
-	echo "$LNETCTL fault reset"
-	$LNETCTL fault reset '' &&
-		error "Command should fail"
+	local cmd rc
+
+	for cmd in drop delay; do
+		rc=0
+		$LCTL mark "$LNETCTL fault $cmd reset"
+		$LNETCTL fault $cmd reset '' || rc=$?
+		(( rc == 0 )) ||
+			error "lnetctl fault $cmd reset failed: rc = $rc"
+	done
 
 	return 0
 }

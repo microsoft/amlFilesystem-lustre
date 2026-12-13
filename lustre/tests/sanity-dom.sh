@@ -199,7 +199,7 @@ run_test fsx "Dual-mount fsx with DoM files"
 
 test_sanity()
 {
-	local testlist="36 39 40 41 42d 42e 43 46 56r 101e 119a \
+	local testlist="36 39 40 41 42b 42d 42e 43 46 56r 101e 119a \
 			131 150a 155a 155b 155c 155d 207 241 251"
 
 	# Fallocate tests
@@ -208,7 +208,6 @@ test_sanity()
 
 	export SANITY_ONLY=${SANITY_ONLY:-$testlist}
 	# XXX: to fix 45. Add 42a, c when LU-9693 fixed.
-	# Add 42b when LU-6493 fixed
 	ONLY_REPEAT=${SANITY_REPEAT:-1} OSC="mdc" DOM="yes" bash sanity.sh ||
 		error "sanity-dom failed sanity"
 }
