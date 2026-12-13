@@ -1294,7 +1294,7 @@ test_17a() {
 
 #define OBD_FAIL_OSD_OI_ENOSPC				0x19d
 	do_facet mds1 $LCTL set_param fail_loc=0x8000019d
-	mkdir $DIR/$tdir && error "mkdir should fail"
+	mkdir_on_mdt0 $DIR/$tdir && error "mkdir should fail"
 	stop mds1
 	local devname=$(mdsdevname 1)
 

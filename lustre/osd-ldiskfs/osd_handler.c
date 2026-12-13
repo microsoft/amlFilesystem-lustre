@@ -3959,7 +3959,7 @@ static int __osd_oi_insert(const struct lu_env *env, struct osd_object *obj,
 
 	LASSERT(obj->oo_inode != NULL);
 
-	if (CFS_FAIL_CHECK(OBD_FAIL_OSD_OI_ENOSPC))
+	if (!osd->od_is_ost && CFS_FAIL_CHECK(OBD_FAIL_OSD_OI_ENOSPC))
 		return -ENOSPC;
 
 	oh = container_of(th, struct osd_thandle, ot_super);
