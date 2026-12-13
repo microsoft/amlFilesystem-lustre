@@ -2107,6 +2107,9 @@ static int mgc_process_config(const struct lu_env *env, struct lu_device *lu,
 			 * we prefer a (excessively) long timeout
 			 */
 			timeout = max(20 * mgc_requeue_timeout_min, timeout);
+			if (CFS_FAIL_CHECK(CFS_FAIL_NAMED(MGC_SHORT_SPTLRPC)))
+				timeout = 5;
+
 			wait_event_idle_timeout(rq_waitq,
 						cld->cld_sptlrpc->cld_processed,
 						cfs_time_seconds(timeout));

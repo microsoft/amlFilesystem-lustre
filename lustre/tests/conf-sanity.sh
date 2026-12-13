@@ -199,6 +199,8 @@ cleanup_5b () {
 }
 
 test_5b() {
+	local saved_fail_loc=
+
 	grep " $MOUNT " /etc/mtab &&
 		error false "unexpected entry in mtab before mount" && return 10
 
@@ -209,7 +211,18 @@ test_5b() {
 		stop mgs
 	fi
 
+	if (( CLIENT_VERSION >= $(version_code 2.17.63) )); then
+		saved_fail_loc=$($LCTL get_param -n fail_loc) ||
+			error "cannot read client fail_loc"
+		$LCTL set_param fail_loc=MGC_SHORT_SPTLRPC ||
+			error "cannot shorten MGC security log wait"
+	fi
 	mount_client $MOUNT && error "mount_client $MOUNT should fail"
+	if [[ -n $saved_fail_loc ]]; then
+		$LCTL set_param fail_loc=$saved_fail_loc ||
+			error "cannot restore client fail_loc"
+	fi
+
 	grep " $MOUNT " /etc/mtab &&
 		error "$MOUNT entry in mtab after failed mount"
 	umount_client $MOUNT
