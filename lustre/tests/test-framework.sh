@@ -2826,7 +2826,13 @@ dm_cleanup_dev() {
 	local major
 	local minor
 
-	is_dm_dev $facet $dm_dev || return 0
+	if ! is_dm_dev $facet $dm_dev; then
+		# removed by a stop in another shell
+		local dev=$(facet_device_alias $facet)_dev
+
+		[[ ${!dev} != $dm_dev ]] || unexport_dm_dev $facet
+		return 0
+	fi
 
 	read major minor <<< $(do_facet $facet "$DMSETUP table $dm_dev" |
 		awk '{ print $4 }' | awk -F: '{ print $1" "$2 }')
@@ -2866,6 +2872,12 @@ mount_facet() {
 
 	case $fstype in
 	ldiskfs)
+		# a stop in another shell ("stop mds1 &") removed the mapper
+		if [[ ${!dev} == $(dm_facet_devpath $facet) ]] &&
+		   ! is_dm_dev $facet ${!dev}; then
+			unexport_dm_dev $facet
+			dm_dev=${!dev}
+		fi
 		if dm_flakey_supported $facet; then
 			dm_dev=$(dm_create_dev $facet ${!dev})
 			[[ -n "$dm_dev" ]] || dm_dev=${!dev}
