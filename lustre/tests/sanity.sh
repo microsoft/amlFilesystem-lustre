@@ -13143,7 +13143,8 @@ run_test 56El "lfs find -printf over a subtree that is not on Lustre"
 
 test_56Em() {
 	local dir=$DIR/$tdir
-	local nr_dirs=10000
+	local nr_dirs=2500
+	local data_limit_mb=32
 	local nr_chains=20
 	local depth=80
 	local chain=$(printf 'l/%.0s' $(seq $depth))
@@ -13174,15 +13175,15 @@ test_56Em() {
 		error "lfs find found $found entries, expected $expected"
 
 	(
-		ulimit -s 8192 2> /dev/null
-		ulimit -d $((128 * 1024)) || exit 222
+		ulimit -s 4096 2> /dev/null
+		ulimit -d $((data_limit_mb * 1024)) || exit 222
 		$LFS find --threads 4 $dir > $out.4 2> $out.4.err
 	)
 	rc=$?
 	(( rc != 222 )) || skip_env "cannot limit the data segment size"
 	if (( rc != 0 )) || [[ -s $out.4.err ]]; then
 		cat $out.4.err
-		error "lfs find --threads 4 with a 128 MB data limit: rc=$rc"
+		error "parallel find with $data_limit_mb MB data limit: rc=$rc"
 	fi
 	diff <(sort $out.1) <(sort $out.4) ||
 		error "lfs find --threads 4 did not find what --threads 1 found"
