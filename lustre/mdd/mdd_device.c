@@ -820,6 +820,7 @@ int mdd_changelog_write_header(const struct lu_env *env,
 	if (buf->lb_buf == NULL)
 		RETURN(-ENOMEM);
 	rec = buf->lb_buf;
+	memset(rec, 0, reclen);
 
 	rec->cr.cr_flags = CLF_VERSION;
 	rec->cr.cr_type = CL_MARK;

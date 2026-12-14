@@ -1074,6 +1074,7 @@ static int mdd_changelog_data_store_by_fid(const struct lu_env *env,
 	if (buf->lb_buf == NULL)
 		RETURN(-ENOMEM);
 	rec = buf->lb_buf;
+	memset(rec, 0, reclen);
 
 	rec->cr_hdr.lrh_len = reclen;
 	rec->cr.cr_flags = clf_flags;
@@ -1081,7 +1082,6 @@ static int mdd_changelog_data_store_by_fid(const struct lu_env *env,
 	rec->cr.cr_tfid = *fid;
 	if (pfid)
 		rec->cr.cr_pfid = *pfid;
-	rec->cr.cr_namelen = 0;
 
 	if (clf_flags & CLF_JOBID)
 		mdd_changelog_rec_ext_jobid(&rec->cr, uc->uc_jobid);

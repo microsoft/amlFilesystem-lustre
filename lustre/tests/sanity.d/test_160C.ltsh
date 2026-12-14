@@ -1,0 +1,60 @@
+# ---
+# summary: changelog OPEN/CLOSE records do not carry a stale parent FID
+# jira: LU-21036
+# description: >
+#   The changelog record buffer of an MDT service thread is reused
+#   without being cleared.  Records built without a parent FID, such as
+#   OPEN and CLOSE, kept the parent FID of the previous record built by
+#   the same thread.  Create and unlink files in one directory, open a
+#   file in another directory, and check that its OPEN and CLOSE
+#   records do not show the first directory as parent.
+# keywords: [mdd, changelog]
+# requires:
+#   mds1_version: 2.17.62
+#   reason: OPEN/CLOSE records no longer carry a stale parent FID
+# modifies: [changelog]
+# observes: [changelog]
+# ...
+
+test_160C() {
+	[[ $PARALLEL == "yes" ]] && skip "skip parallel run"
+	remote_mds_nodsh && skip "remote MDS with nodsh"
+
+	local mdt="$(facet_svc $SINGLEMDS)"
+	local nr=512
+	local fid_a fid_b fid_f
+	local recs bad i
+
+	mkdir_on_mdt0 $DIR/$tdir || error "mkdir $tdir failed"
+	mkdir_on_mdt0 $DIR/$tdir/a || error "mkdir a failed"
+	mkdir_on_mdt0 $DIR/$tdir/b || error "mkdir b failed"
+	echo data > $DIR/$tdir/a/$tfile || error "create a/$tfile failed"
+
+	fid_a=$($LFS path2fid $DIR/$tdir/a)
+	fid_b=$($LFS path2fid $DIR/$tdir/b)
+	fid_f=$($LFS path2fid $DIR/$tdir/a/$tfile)
+	echo "a=$fid_a b=$fid_b a/$tfile=$fid_f"
+
+	changelog_register || error "changelog_register failed"
+	changelog_chmask "+OPEN" || error "changelog_chmask +OPEN failed"
+
+	# CREAT/UNLNK in b leave fid_b in the changelog buffer of every MDT
+	# service thread, then OPEN/CLOSE of a/$tfile must not pick it up
+	for ((i = 0; i < 3; i++)); do
+		createmany -m $DIR/$tdir/b/f$i- $nr ||
+			error "createmany in b failed"
+		cat $DIR/$tdir/a/$tfile > /dev/null || error "cat #1 failed"
+		unlinkmany $DIR/$tdir/b/f$i- $nr ||
+			error "unlinkmany in b failed"
+		cat $DIR/$tdir/a/$tfile > /dev/null || error "cat #2 failed"
+	done
+
+	recs=$($LFS changelog $mdt | awk -v t="t=$fid_f" \
+		'$2 ~ /^1[01](OPEN|CLOSE)$/ && index($0, t " ")')
+	echo "$recs"
+	grep -q "OPEN" <<<"$recs" || error "no OPEN record for $fid_f"
+	grep -q "CLOSE" <<<"$recs" || error "no CLOSE record for $fid_f"
+
+	bad=$(grep " p=" <<<"$recs" | grep -vF " p=$fid_a")
+	[[ -z "$bad" ]] || error "wrong parent FID in OPEN/CLOSE: $bad"
+}
