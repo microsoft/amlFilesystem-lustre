@@ -1435,6 +1435,14 @@ test_33c() {
 
 	[ -n "$ost1_HOST" ] && fs2ost_HOST=$ost1_HOST
 
+	if [ -z "$fs2ost_DEV" -o -z "$fs2mds_DEV" ]; then
+		local dev=${SINGLEMDS}_dev
+		local MDSDEV=${!dev}
+
+		is_blkdev $SINGLEMDS $MDSDEV &&
+			skip_env "mixed loopback and real device not working"
+	fi
+
 	local fs2mdsdev=$(mdsdevname 1_2)
 	local fs2ostdev=$(ostdevname 1_2)
 	local fs2mdsvdev=$(mdsvdevname 1_2)
