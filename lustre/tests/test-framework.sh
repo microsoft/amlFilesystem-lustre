@@ -4434,11 +4434,14 @@ _wait_recovery_complete () {
 
 	while [ $WAIT -lt $MAX ]; do
 		STATUS=$(lctl get_param -n $param | grep status)
-		echo $param $STATUS
-		[[ $STATUS == "status: COMPLETE" ||
-			$STATUS == "status: INACTIVE" ]] && return 0
-		sleep 5
-		WAIT=$((WAIT + 5))
+		if [[ $STATUS == "status: COMPLETE" ||
+		      $STATUS == "status: INACTIVE" ]]; then
+			echo $param $STATUS
+			return 0
+		fi
+		sleep 1
+		WAIT=$((WAIT + 1))
+		(( WAIT % 5 )) && continue
 		echo "Waiting $((MAX - WAIT)) secs for $param recovery done. $STATUS"
 	done
 	echo "$param recovery not done in $MAX sec. $STATUS"
