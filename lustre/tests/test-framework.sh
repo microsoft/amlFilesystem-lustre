@@ -531,6 +531,9 @@ init_test_env() {
 	export ZFS=${ZFS:-zfs}
 	export ZPOOL=${ZPOOL:-zpool}
 	export ZDB=${ZDB:-zdb}
+	# ZFS MMP tunables for test servers, see set_zfs_mmp_params()
+	export ZFS_MMP_FAIL_INTERVALS=${ZFS_MMP_FAIL_INTERVALS-0}
+	export ZFS_MMP_IMPORT_INTERVALS=${ZFS_MMP_IMPORT_INTERVALS-5}
 	export PARTPROBE=${PARTPROBE:-partprobe}
 
 	#[ -d /r ] && export ROOT=${ROOT:-/r}
@@ -2125,6 +2128,39 @@ set_spl_panic() {
 }
 
 #
+# Keep the MMP activity check short when a pool with multihost=on is
+# imported after a failover (LU-21627).  The uberblock records the
+# zfs_multihost_fail_intervals of the host that last wrote the pool.
+# If that is N > 0, an import that needs the check waits 2 * N MMP
+# intervals, in case the old host is still alive and needs that long to
+# suspend the pool.  Test nodes set a large N so that stalled storage
+# does not suspend the pool, which failmode=panic turns into a crash,
+# and every failover then waits for 2 * N seconds.  With 0 the pool is
+# never suspended, and the import waits zfs_multihost_import_intervals
+# times (the interval plus the recorded MMP write delay).  The test has
+# stopped the failed node, so a few intervals are enough.  ZFS imports
+# pools one at a time, so the waits of the pools on a node add up.
+#
+# Set both on the node before an import, since the importing node then
+# writes the pool and its own tunables decide the next import's wait.
+# They apply to the whole node until the zfs module is reloaded.  An
+# empty value keeps the node's setting.
+#
+set_zfs_mmp_params() {
+	local facet=$1
+	local fail=$ZFS_MMP_FAIL_INTERVALS
+	local import=$ZFS_MMP_IMPORT_INTERVALS
+	local param=/sys/module/zfs/parameters/zfs_multihost
+	local cmd="lsmod | grep -q ^zfs || modprobe zfs"
+
+	[[ -z "$fail" ]] || cmd+="; [[ ! -w ${param}_fail_intervals ]] ||
+		echo $fail > ${param}_fail_intervals"
+	[[ -z "$import" ]] || cmd+="; [[ ! -w ${param}_import_intervals ]] ||
+		echo $import > ${param}_import_intervals"
+	do_facet $facet "$cmd"
+}
+
+#
 # Create ZFS storage pool.
 #
 create_zpool() {
@@ -2201,6 +2237,7 @@ import_zpool() {
 	poolname=$(zpool_name $facet)
 
 	if [[ -n "$poolname" ]]; then
+		set_zfs_mmp_params $facet
 		opts+=" -d $(dirname $(facet_vdevice $facet))"
 		do_facet $facet "lsmod | grep zfs >&/dev/null || modprobe zfs;
 			$ZPOOL list -H $poolname >/dev/null 2>&1 ||
