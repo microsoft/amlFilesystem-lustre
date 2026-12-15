@@ -1,0 +1,46 @@
+# ---
+# summary: lfs mirror resync bandwidth limitation support
+# description: >
+#   Resync a 5MB mirror with -W 1M and check that it is not faster than
+#   the limit.  A slow resync is ignored in a VM and an error elsewhere.
+# commit:
+#   - 'be131d125ad1 ("LU-16974 utils: lfs mirror resync to show progress")'
+#   - '0acc62c24e48 ("LU-17637 tests: use non-zero data in sanity 56xk")'
+# keywords: [lfs, llapi, mirror, resync, flr]
+# duration: 6
+# requires:
+#   ostcount: 2
+#   client_version: v2_17_61-81-g0acc62c24e48
+# modifies: []
+# observes: []
+# ...
+
+test_56xk() {
+	local size_mb=5
+	local file1=$DIR/$tfile
+
+	stack_trap "rm -f $file1"
+	$LFS setstripe -c 1 $file1
+	# zeros can become holes (ZFS compression) that resync skips
+	dd if=/dev/urandom of=$file1 bs=1M count=$size_mb ||
+		error "error creating $file1"
+	$LFS mirror extend -N $file1 || error "can't mirror"
+	dd if=/dev/zero of=$file1 bs=4k count=1 conv=notrunc ||
+		error "can't dd"
+	$LFS getstripe $file1 | grep stale ||
+		error "one component must be stale"
+
+	local start=$SECONDS
+	$LFS mirror resync --stats --stats-interval=1 -W 1M $file1 ||
+		error "migrate failed rc = $?"
+	local elapsed=$((SECONDS - start))
+	$LFS getstripe $file1 | grep stale &&
+		error "all components must be sync"
+
+	# with 1MB/s, elapsed should equal size_mb
+	(( elapsed >= size_mb * 95 / 100 )) ||
+		error "'lfs mirror resync -W' too fast ($elapsed < 0.95 * $size_mb)?"
+
+	(( elapsed <= size_mb * 120 / 100 )) ||
+		error_not_in_vm "'lfs mirror resync -W' slow ($elapsed > 1.2 * $size_mb)"
+}
