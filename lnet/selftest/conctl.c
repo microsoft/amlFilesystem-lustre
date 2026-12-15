@@ -871,6 +871,7 @@ out_unlock:
 static int lst_sessions_cmd(struct sk_buff *skb, struct genl_info *info)
 {
 	struct sk_buff *msg = NULL;
+	struct nlattr *list;
 	int rc = 0;
 
 	mutex_lock(&console_session.ses_mutex);
@@ -924,7 +925,8 @@ static int lst_sessions_cmd(struct sk_buff *skb, struct genl_info *info)
 		GOTO(out_unlock, rc);
 	}
 
-	if (info->attrs[LN_SCALAR_ATTR_LIST]) {
+	list = nlmsg_find_attr(info->nlhdr, GENL_HDRLEN, LN_SCALAR_ATTR_LIST);
+	if (list) {
 		struct genlmsghdr *gnlh = nlmsg_data(info->nlhdr);
 		const struct ln_key_list *all[] = {
 			&lst_session_keys, NULL
@@ -940,8 +942,7 @@ static int lst_sessions_cmd(struct sk_buff *skb, struct genl_info *info)
 		if (info->nlhdr->nlmsg_flags & NLM_F_REPLACE)
 			force = true;
 
-		nla_for_each_nested(item, info->attrs[LN_SCALAR_ATTR_LIST],
-				    rem) {
+		nla_for_each_nested(item, list, rem) {
 			if (nla_type(item) != LN_SCALAR_ATTR_VALUE)
 				continue;
 
@@ -1387,7 +1388,6 @@ static const struct genl_ops lst_genl_ops[] = {
 static struct genl_family lst_family = {
 	.name		= LNET_SELFTEST_GENL_NAME,
 	.version	= LNET_SELFTEST_GENL_VERSION,
-	.maxattr	= LN_SCALAR_MAX,
 	.module		= THIS_MODULE,
 	.ops		= lst_genl_ops,
 	.n_ops		= ARRAY_SIZE(lst_genl_ops),
