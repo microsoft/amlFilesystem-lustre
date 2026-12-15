@@ -13558,6 +13558,7 @@ refresh_statfs_caches() {
 	{ do_nodes $(osts_nodes) "$refresh obdfilter.*.statfs_refresh=1" &&
 	  do_nodes $(mdts_nodes) "$refresh osp.*.statfs_refresh=1 &&
 				  $refresh lod.*.statfs_refresh=1" &&
+	  do_nodes $(mdts_nodes) "$refresh mdt.*.statfs_refresh=1" &&
 	  $refresh osc.*.statfs_refresh=1 &&
 	  $refresh lov.*.statfs_refresh=1 &&
 	  $refresh mdc.*.statfs_refresh=1 &&

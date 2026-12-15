@@ -1495,6 +1495,24 @@ out:
 }
 LUSTRE_WO_ATTR(force_sync);
 
+/* any write invalidates cached statfs data so the next statfs reads fresh */
+static ssize_t statfs_refresh_store(struct kobject *kobj,
+				    struct attribute *attr,
+				    const char *buffer, size_t count)
+{
+	struct obd_device *obd = container_of(kobj, struct obd_device,
+					      obd_kset.kobj);
+	struct mdt_device *mdt = mdt_dev(obd->obd_lu_dev);
+
+	spin_lock(&mdt->mdt_lock);
+	mdt->mdt_osfs.msf_age = 0;
+	mdt->mdt_sum_osfs.msf_age = 0;
+	spin_unlock(&mdt->mdt_lock);
+
+	return count;
+}
+LUSTRE_WO_ATTR(statfs_refresh);
+
 LDEBUGFS_SEQ_FOPS_RO_TYPE(mdt, hash);
 /* belongs to export directory */
 LDEBUGFS_SEQ_FOPS_RW_TYPE(mdt, nid_stats_clear);
@@ -1656,6 +1674,7 @@ static struct attribute *mdt_attrs[] = {
 	&lustre_attr_layout_pattern_types.attr,
 	&lustre_attr_max_mod_rpcs_in_flight.attr,
 	&lustre_attr_force_sync.attr,
+	&lustre_attr_statfs_refresh.attr,
 	&lustre_attr_ldlm_enqueue_min.attr,
 	NULL,
 };

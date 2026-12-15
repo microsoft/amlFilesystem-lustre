@@ -4820,12 +4820,13 @@ test_41() {
 	# disable statfs_project and check again
 	$LCTL set_param llite.*.statfs_project=0
 
-	expected=$({ df -kP $MOUNT; df -iP $MOUNT; } | \
-		awk '/'$FSNAME'/ { printf "%d %d ", $2,$3 }')
-
-	wait_update $HOSTNAME "{ df -kP $dir; df -iP $dir; } |
-		awk '/$FSNAME/ { printf \\\"%d %d \\\", \\\$2,\\\$3 }'" \
-			"$expected" ||
+	wait_update $HOSTNAME "{ df -kP $MOUNT $dir; df -iP $MOUNT $dir; } |
+		awk '/$FSNAME/ { v[++n] = \\\$2 FS \\\$3 }
+		     END { if (n == 4 && v[1] == v[2] && v[3] == v[4])
+				print 1;
+			   else
+				print v[1], v[3], v[2], v[4] }'" \
+		"1" ||
 		error "failed to get correct statfs when statfs_project=0"
 }
 run_test 41 "df should return projid-specific values"
