@@ -1382,6 +1382,9 @@ static int
 osd_ios_general_scan(struct osd_thread_info *info, struct osd_device *dev,
 		     struct dentry *dentry, filldir_t filldir);
 static int
+osd_ios_lf_scan(struct osd_thread_info *info, struct osd_device *dev,
+		struct dentry *dentry, filldir_t filldir);
+static int
 osd_ios_ROOT_scan(struct osd_thread_info *info, struct osd_device *dev,
 		  struct dentry *dentry, filldir_t filldir);
 
@@ -1685,7 +1688,7 @@ static const struct osd_lf_map osd_lf_maps[] = {
 		},
 		.olm_flags	= OLF_SCAN_SUBITEMS,
 		.olm_namelen	= sizeof("lost+found") - 1,
-		.olm_scandir	= osd_ios_general_scan,
+		.olm_scandir	= osd_ios_lf_scan,
 		.olm_filldir	= osd_ios_lf_fill,
 	},
 
@@ -2029,22 +2032,84 @@ osd_ios_scan_one(struct osd_thread_info *info, struct osd_device *dev,
 	RETURN(rc);
 }
 
-/*
- * It scans the /lost+found, and for the OST-object (with filter_fid
- * or filter_fid_18_23), move them back to its proper /O/<seq>/d<x>.
+/* Names read by one iterate_dir(), recovered after it returns */
+struct osd_ios_lf_buf {
+	struct osd_ios_filldir_buf olb_fill;	/* must be first */
+	unsigned char		  *olb_names;	/* length byte + name, no NUL */
+	int			   olb_used;	/* bytes in use */
+};
+
+#define OSD_IOS_LF_BUFSIZE	4096
+
+/**
+ * do_osd_ios_lf_fill() - collect one name under /lost+found
+ * @buf: dir_context embedded in a struct osd_ios_lf_buf
+ * @name: entry name
+ * @namelen: length of @name
+ * @offset: readdir position of the entry (unused)
+ * @ino: inode number of the entry (unused)
+ * @d_type: file type of the entry (unused)
+ *
+ * Copy @name into the buffer, to be recovered by osd_ios_lf_recover() once
+ * iterate_dir() has returned.  Names starting with '.' are skipped.  Only
+ * for use with osd_ios_lf_scan(), which provides the buffer.
+ *
+ * Return:
+ * * %0 - the name was stored or skipped, continue reading
+ * * %-ENOSPC - the buffer is full, stop reading; the next iterate_dir()
+ *   returns this entry again
  */
 static FILLDIR_TYPE do_osd_ios_lf_fill(struct dir_context *buf,
 				       const char *name, int namelen,
 				       loff_t offset, u64 ino,
 				       unsigned int d_type)
 {
-	struct osd_ios_filldir_buf *fill_buf =
-		(struct osd_ios_filldir_buf *)buf;
-	struct osd_thread_info     *info     = fill_buf->oifb_info;
-	struct osd_device	   *dev      = fill_buf->oifb_dev;
+	struct osd_ios_lf_buf *lf_buf = (struct osd_ios_lf_buf *)buf;
+
+	/* skip any '.' started names */
+	if (name[0] == '.') {
+		lf_buf->olb_fill.oifb_items++;
+		return 0;
+	}
+
+	/* The name length is stored in one byte. */
+	BUILD_BUG_ON(LDISKFS_NAME_LEN > U8_MAX);
+
+	/* Buffer full: stop, the next iterate_dir() returns this entry. */
+	if (lf_buf->olb_used + 1 + namelen > OSD_IOS_LF_BUFSIZE)
+		return -ENOSPC;
+
+	lf_buf->olb_fill.oifb_items++;
+	lf_buf->olb_names[lf_buf->olb_used++] = namelen;
+	memcpy(lf_buf->olb_names + lf_buf->olb_used, name, namelen);
+	lf_buf->olb_used += namelen;
+
+	return 0;
+}
+WRAP_FILLDIR_FN(do_, osd_ios_lf_fill)
+
+/**
+ * osd_ios_lf_recover() - recover one entry under /lost+found
+ * @info: per-thread working state
+ * @dev: OSD device
+ * @parent: the /lost+found directory, or a directory under it
+ * @name: entry name under @parent
+ * @namelen: length of @name
+ *
+ * Move an OST-object (with filter_fid or filter_fid_18_23) back to its
+ * proper /O/<seq>/d<x>, or a named local file back to its name in the
+ * device root.  Queue a sub-directory to be scanned later.  The result is
+ * counted in the lf_scanned, lf_repaired and lf_failed scrub statistics;
+ * a failure does not stop the scan.
+ *
+ * Context: Caller holds the inode lock of @parent, and no journal handle.
+ */
+static void osd_ios_lf_recover(struct osd_thread_info *info,
+			       struct osd_device *dev, struct dentry *parent,
+			       const char *name, int namelen)
+{
 	struct lu_fid		   *fid      = &info->oti_fid;
 	struct osd_scrub	   *scrub    = &dev->od_scrub;
-	struct dentry		   *parent   = fill_buf->oifb_dentry;
 	struct dentry		   *child;
 	struct inode		   *dir      = parent->d_inode;
 	struct inode		   *inode;
@@ -2052,29 +2117,25 @@ static FILLDIR_TYPE do_osd_ios_lf_fill(struct dir_context *buf,
 
 	ENTRY;
 
-	fill_buf->oifb_items++;
-
-	/* skip any '.' started names */
-	if (name[0] == '.')
-		RETURN(0);
-
 	scrub->os_lf_scanned++;
 	child = osd_lookup_noperm(dev, &QSTR_LEN(name, namelen), parent);
 	if (IS_ERR(child)) {
 		rc = PTR_ERR(child);
 		CDEBUG(D_LFSCK, "%s: cannot lookup child '%.*s': rc = %d\n",
 		      osd_name(dev), namelen, name, rc);
-		RETURN(rc);
+		scrub->os_lf_failed++;
+		RETURN_EXIT;
 	} else if (!child->d_inode) {
 		dput(child);
 		CDEBUG(D_INODE, "%s: child '%.*s' lacks inode\n",
 		       osd_name(dev), namelen, name);
-		RETURN(-ENOENT);
+		scrub->os_lf_failed++;
+		RETURN_EXIT;
 	}
 
 	inode = child->d_inode;
 	if (S_ISDIR(inode->i_mode)) {
-		rc = osd_ios_new_item(dev, child, osd_ios_general_scan,
+		rc = osd_ios_new_item(dev, child, osd_ios_lf_scan,
 				      osd_ios_lf_fill);
 		if (rc != 0)
 			CDEBUG(D_LFSCK, "%s: cannot add child '%.*s': rc = %d\n",
@@ -2134,9 +2195,8 @@ put:
 		scrub->os_lf_failed++;
 	dput(child);
 	/* skip the failure to make the scanning to continue. */
-	return 0;
+	EXIT;
 }
-WRAP_FILLDIR_FN(do_, osd_ios_lf_fill)
 
 static FILLDIR_TYPE do_osd_ios_varfid_fill(struct dir_context *buf,
 					   const char *name, int namelen,
@@ -2311,6 +2371,51 @@ out_put:
 
 WRAP_FILLDIR_FN(do_, osd_ios_root_fill)
 
+/**
+ * osd_ios_open_dir() - open a directory of the backing filesystem to read
+ * @dev: OSD device
+ * @dentry: directory to open
+ *
+ * Open with 64-bit hash positions, no notifications and no atime update,
+ * positioned at the start of the directory.
+ *
+ * Return: the opened file, or an ERR_PTR() on failure
+ */
+static struct file *osd_ios_open_dir(struct osd_device *dev,
+				     struct dentry *dentry)
+{
+	struct file *filp;
+	struct path path;
+
+	path.dentry = dget(dentry);
+	path.mnt = mntget(dev->od_mnt);
+
+	filp = dentry_open(&path, O_RDONLY, current_cred());
+	path_put(&path);
+	if (IS_ERR(filp))
+		return filp;
+
+	filp->f_mode |= FMODE_64BITHASH | FMODE_NONOTIFY;
+	filp->f_flags |= O_NOATIME;
+	filp->f_pos = 0;
+
+	return filp;
+}
+
+/**
+ * osd_ios_general_scan() - call @filldir on every entry of a directory
+ * @info: per-thread working state
+ * @dev: OSD device
+ * @dentry: directory to scan
+ * @filldir: callback for each entry, with a struct osd_ios_filldir_buf
+ *
+ * @filldir must not add or remove entries in @dentry; use osd_ios_lf_scan()
+ * for that.
+ *
+ * Return:
+ * * %0 - success
+ * * negative errno - the directory could not be opened or read
+ */
 static int
 osd_ios_general_scan(struct osd_thread_info *info, struct osd_device *dev,
 		     struct dentry *dentry, filldir_t filldir)
@@ -2322,22 +2427,13 @@ osd_ios_general_scan(struct osd_thread_info *info, struct osd_device *dev,
 		.oifb_dentry = dentry
 	};
 	struct file *filp;
-	struct path path;
 	int rc;
 
 	ENTRY;
 	LASSERT(filldir);
-	path.dentry = dget(dentry);
-	path.mnt = mntget(dev->od_mnt);
-
-	filp = dentry_open(&path, O_RDONLY, current_cred());
-	path_put(&path);
+	filp = osd_ios_open_dir(dev, dentry);
 	if (IS_ERR(filp))
 		RETURN(PTR_ERR(filp));
-
-	filp->f_mode |= FMODE_64BITHASH | FMODE_NONOTIFY;
-	filp->f_flags |= O_NOATIME;
-	filp->f_pos = 0;
 
 	do {
 		buf.oifb_items = 0;
@@ -2345,6 +2441,75 @@ osd_ios_general_scan(struct osd_thread_info *info, struct osd_device *dev,
 	} while (rc >= 0 && buf.oifb_items > 0 &&
 		 filp->f_pos != LDISKFS_HTREE_EOF_64BIT);
 	fput(filp);
+
+	RETURN(rc);
+}
+
+/**
+ * osd_ios_lf_scan() - recover the entries of /lost+found in batches
+ * @info: per-thread working state
+ * @dev: OSD device
+ * @dentry: the /lost+found directory, or a directory under it
+ * @filldir: must be osd_ios_lf_fill()
+ *
+ * Read a buffer of names with iterate_dir(), then recover each of them with
+ * osd_ios_lf_recover() after iterate_dir() has returned, with the directory
+ * locked as for an unlink.  The next iterate_dir() resumes after the last
+ * name read, as readdir(2) does after unlink(2).
+ *
+ * The entries must not be recovered from the filldir callback:
+ * ldiskfs_readdir() reads the rec_len of an entry again after the callback,
+ * and a deleted entry is wiped, so later entries would be skipped.
+ *
+ * Return:
+ * * %0 - success; entries that could not be recovered are counted in
+ *   lf_failed
+ * * %-ENOMEM - out of memory
+ * * negative errno - the directory could not be opened or read
+ */
+static int
+osd_ios_lf_scan(struct osd_thread_info *info, struct osd_device *dev,
+		struct dentry *dentry, filldir_t filldir)
+{
+	struct osd_ios_lf_buf buf = {
+		.olb_fill = {
+			.ctx.actor = filldir,
+			.oifb_info = info,
+			.oifb_dev = dev,
+			.oifb_dentry = dentry
+		}
+	};
+	struct inode *dir = dentry->d_inode;
+	struct file *filp;
+	int off;
+	int rc;
+
+	ENTRY;
+	OBD_ALLOC(buf.olb_names, OSD_IOS_LF_BUFSIZE);
+	if (!buf.olb_names)
+		RETURN(-ENOMEM);
+
+	filp = osd_ios_open_dir(dev, dentry);
+	if (IS_ERR(filp))
+		GOTO(out, rc = PTR_ERR(filp));
+
+	do {
+		buf.olb_fill.oifb_items = 0;
+		buf.olb_used = 0;
+		rc = iterate_dir(filp, &buf.olb_fill.ctx);
+
+		inode_lock_nested(dir, I_MUTEX_PARENT);
+		for (off = 0; off < buf.olb_used;
+		     off += 1 + buf.olb_names[off])
+			osd_ios_lf_recover(info, dev, dentry,
+					   (char *)buf.olb_names + off + 1,
+					   buf.olb_names[off]);
+		inode_unlock(dir);
+	} while (rc >= 0 && buf.olb_fill.oifb_items > 0 &&
+		 filp->f_pos != LDISKFS_HTREE_EOF_64BIT);
+	fput(filp);
+out:
+	OBD_FREE(buf.olb_names, OSD_IOS_LF_BUFSIZE);
 
 	RETURN(rc);
 }
@@ -2493,7 +2658,7 @@ out:
  * reports it as unattached, rather than dropping the OI mapping and orphaning
  * the inode.  This covers a crash or corruption that lost the name without
  * e2fsck having run; a file that e2fsck has already reconnected into
- * /lost+found is renamed back by osd_ios_lf_fill() during the earlier scan,
+ * /lost+found is renamed back by osd_ios_lf_recover() during the earlier scan,
  * so by the time this runs it has no name at all.
  *
  * The caller restricts this to plain regular-file entries (OLF_SHOW_NAME and
