@@ -26,6 +26,7 @@
 #include <linux/uuid.h>
 #include <linux/lnet/lnet-types.h> /* for lnet_nid_t */
 #include <linux/lustre/lustre_param.h>   /* for LDD_PARAM_LEN */
+#include <linux/lustre/lustre_user.h>    /* for struct obd_uuid */
 
 /****************** on-disk files ********************/
 
@@ -189,6 +190,59 @@ struct lsd_client_data {
 	/* generation counter of client slot in last_rcvd */
 	__u32 lcd_generation;
 	__u8  lcd_padding[LR_CLIENT_SIZE - 128];
+};
+
+/* Header of the MAINT_DATA file, followed at lmh_header_size by
+ * lmh_client_count lr_maint_client records of lmh_client_size bytes each.
+ * Record N belongs to last_rcvd client slot N.  Both sizes are on disk so
+ * either struct can grow: readers step through records at the on-disk size
+ * and read no further than the file size.  lmh_client_count is raised no
+ * later than the first record written beyond it.  Integer fields are
+ * little-endian; lmc_nid is in struct lnet_nid wire format.
+ *
+ * In normal operation the file is a cache of client NIDs, so a restarted
+ * target can contact clients that have not reconnected.  A record is
+ * updated lazily when its client connects, disconnects or changes NID, and
+ * is valid only while lmc_uuid matches lcd_uuid of the same last_rcvd slot;
+ * a stale NID only costs a wasted notification.  A bad header or record
+ * means "no NID", never an error.
+ *
+ * For maintenance, LR_MAINT_CERTIFIED marks the clients confirmed clean.
+ * Before OBD_INCOMPAT_MAINT is set in last_rcvd, or in the same
+ * transaction, every stale record must be synchronously overwritten or
+ * zeroed.  LR_MAINT_CERTIFIED is honoured only while that flag is set, and
+ * lazy updates keep it unchanged meanwhile.
+ * The flag is cleared by a sync write when recovery completes, before new
+ * requests are served, so a later restart never uses an old certified set.
+ */
+#define LR_MAINT_MAGIC		0x4D41494E /* "MAIN" */
+
+struct lr_maint_data_header {
+	__u32 lmh_magic;	/* LR_MAINT_MAGIC */
+	__u32 lmh_client_count;	/* number of lr_maint_client records */
+	__u32 lmh_client_size;	/* sizeof(struct lr_maint_client) */
+	__u32 lmh_header_size;	/* sizeof(struct lr_maint_data_header) */
+	__u32 lmh_padding[12];
+};
+
+/* lr_maint_client::lmc_flags */
+enum lr_maint_client_flags {
+	/* client decodes the LDLM_MAINT_HINT notification */
+	LR_MAINT_HINT_CAPABLE	= 0x00000001,
+	/* server peer (OSP): notified like a client, never a no-show */
+	LR_MAINT_PEER		= 0x00000002,
+	/* client was confirmed clean at the maintenance quiesce */
+	LR_MAINT_CERTIFIED	= 0x00000004,
+};
+
+/* One MAINT_DATA record, for the client in the matching last_rcvd slot.
+ * An empty lmc_uuid marks an unused slot.  New fields are added at the end,
+ * with lmh_client_size telling readers the record size.
+ */
+struct lr_maint_client {
+	struct obd_uuid	lmc_uuid;	/* copy of lcd_uuid for this slot */
+	__u32		lmc_flags;	/* enum lr_maint_client_flags */
+	struct lnet_nid	lmc_nid;	/* client NID, LNet wire format */
 };
 
 /* Data stored in each slot of the reply_data file.

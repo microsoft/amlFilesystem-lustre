@@ -67,6 +67,7 @@ static const struct named_oid oids[] = {
 	{ .oid = MDD_LOV_OBJ_OID,      .name = LOV_OBJID },
 	{ .oid = OFD_HEALTH_CHECK_OID, .name = HEALTH_CHECK },
 	{ .oid = REPLY_DATA_OID,       .name = REPLY_DATA },
+	{ .oid = MAINT_DATA_OID,       .name = MAINT_DATA },
 	{ .oid = MDD_LOV_OBJ_OSEQ,     .name = LOV_OBJSEQ },
 	{ .oid = BATCHID_COMMITTED_OID, .name = "BATCHID" },
 	{ .oid = 0 }

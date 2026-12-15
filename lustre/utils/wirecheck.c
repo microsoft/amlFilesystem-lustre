@@ -3052,6 +3052,27 @@ static void check_lr_server_data(void)
 	CHECK_MEMBER(lsd_client_data, lcd_padding);
 }
 
+static void check_lr_maint_data(void)
+{
+	BLANK_LINE();
+	CHECK_STRUCT(lr_maint_data_header);
+	CHECK_MEMBER(lr_maint_data_header, lmh_magic);
+	CHECK_MEMBER(lr_maint_data_header, lmh_client_count);
+	CHECK_MEMBER(lr_maint_data_header, lmh_client_size);
+	CHECK_MEMBER(lr_maint_data_header, lmh_header_size);
+	CHECK_MEMBER(lr_maint_data_header, lmh_padding);
+
+	CHECK_VALUE_X(LR_MAINT_MAGIC);
+	CHECK_VALUE_X(LR_MAINT_HINT_CAPABLE);
+	CHECK_VALUE_X(LR_MAINT_PEER);
+	CHECK_VALUE_X(LR_MAINT_CERTIFIED);
+
+	CHECK_STRUCT(lr_maint_client);
+	CHECK_MEMBER(lr_maint_client, lmc_uuid);
+	CHECK_MEMBER(lr_maint_client, lmc_flags);
+	CHECK_MEMBER(lr_maint_client, lmc_nid);
+}
+
 static void check_lsd_reply_data(void)
 {
 	BLANK_LINE();
@@ -4094,6 +4115,7 @@ main(int argc, char **argv)
 
 	check_lustre_disk_data();
 	check_lr_server_data();
+	check_lr_maint_data();
 	check_lsd_reply_data();
 
 	check_nodemap_cluster_rec();

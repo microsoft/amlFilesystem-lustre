@@ -1499,6 +1499,17 @@ static const struct osd_lf_map osd_lf_maps[] = {
 		.olm_namelen	= sizeof(REPLY_DATA) - 1,
 	},
 
+	/* maint_data */
+	{
+		.olm_name	= MAINT_DATA,
+		.olm_fid	= {
+			.f_seq	= FID_SEQ_LOCAL_FILE,
+			.f_oid	= MAINT_DATA_OID,
+		},
+		.olm_flags	= OLF_SHOW_NAME,
+		.olm_namelen	= sizeof(MAINT_DATA) - 1,
+	},
+
 	/* lov_objid */
 	{
 		.olm_name	= LOV_OBJID,

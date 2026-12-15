@@ -6645,6 +6645,53 @@ void lustre_assert_wire_constants(void)
 	LASSERTF((int)sizeof(((struct lsd_client_data *)0)->lcd_padding) == 0, "found %lld\n",
 		 (long long)(int)sizeof(((struct lsd_client_data *)0)->lcd_padding));
 
+	/* Checks for struct lr_maint_data_header */
+	LASSERTF((int)sizeof(struct lr_maint_data_header) == 64, "found %lld\n",
+		 (long long)(int)sizeof(struct lr_maint_data_header));
+	LASSERTF((int)offsetof(struct lr_maint_data_header, lmh_magic) == 0, "found %lld\n",
+		 (long long)(int)offsetof(struct lr_maint_data_header, lmh_magic));
+	LASSERTF((int)sizeof(((struct lr_maint_data_header *)0)->lmh_magic) == 4, "found %lld\n",
+		 (long long)(int)sizeof(((struct lr_maint_data_header *)0)->lmh_magic));
+	LASSERTF((int)offsetof(struct lr_maint_data_header, lmh_client_count) == 4, "found %lld\n",
+		 (long long)(int)offsetof(struct lr_maint_data_header, lmh_client_count));
+	LASSERTF((int)sizeof(((struct lr_maint_data_header *)0)->lmh_client_count) == 4, "found %lld\n",
+		 (long long)(int)sizeof(((struct lr_maint_data_header *)0)->lmh_client_count));
+	LASSERTF((int)offsetof(struct lr_maint_data_header, lmh_client_size) == 8, "found %lld\n",
+		 (long long)(int)offsetof(struct lr_maint_data_header, lmh_client_size));
+	LASSERTF((int)sizeof(((struct lr_maint_data_header *)0)->lmh_client_size) == 4, "found %lld\n",
+		 (long long)(int)sizeof(((struct lr_maint_data_header *)0)->lmh_client_size));
+	LASSERTF((int)offsetof(struct lr_maint_data_header, lmh_header_size) == 12, "found %lld\n",
+		 (long long)(int)offsetof(struct lr_maint_data_header, lmh_header_size));
+	LASSERTF((int)sizeof(((struct lr_maint_data_header *)0)->lmh_header_size) == 4, "found %lld\n",
+		 (long long)(int)sizeof(((struct lr_maint_data_header *)0)->lmh_header_size));
+	LASSERTF((int)offsetof(struct lr_maint_data_header, lmh_padding) == 16, "found %lld\n",
+		 (long long)(int)offsetof(struct lr_maint_data_header, lmh_padding));
+	LASSERTF((int)sizeof(((struct lr_maint_data_header *)0)->lmh_padding) == 48, "found %lld\n",
+		 (long long)(int)sizeof(((struct lr_maint_data_header *)0)->lmh_padding));
+	LASSERTF(LR_MAINT_MAGIC == 0x4d41494eUL, "found 0x%.8xUL\n",
+		 (unsigned int)LR_MAINT_MAGIC);
+	LASSERTF(LR_MAINT_HINT_CAPABLE == 0x00000001UL, "found 0x%.8xUL\n",
+		 (unsigned int)LR_MAINT_HINT_CAPABLE);
+	LASSERTF(LR_MAINT_PEER == 0x00000002UL, "found 0x%.8xUL\n",
+		 (unsigned int)LR_MAINT_PEER);
+	LASSERTF(LR_MAINT_CERTIFIED == 0x00000004UL, "found 0x%.8xUL\n",
+		 (unsigned int)LR_MAINT_CERTIFIED);
+	/* Checks for struct lr_maint_client */
+	LASSERTF((int)sizeof(struct lr_maint_client) == 64, "found %lld\n",
+		 (long long)(int)sizeof(struct lr_maint_client));
+	LASSERTF((int)offsetof(struct lr_maint_client, lmc_uuid) == 0, "found %lld\n",
+		 (long long)(int)offsetof(struct lr_maint_client, lmc_uuid));
+	LASSERTF((int)sizeof(((struct lr_maint_client *)0)->lmc_uuid) == 40, "found %lld\n",
+		 (long long)(int)sizeof(((struct lr_maint_client *)0)->lmc_uuid));
+	LASSERTF((int)offsetof(struct lr_maint_client, lmc_flags) == 40, "found %lld\n",
+		 (long long)(int)offsetof(struct lr_maint_client, lmc_flags));
+	LASSERTF((int)sizeof(((struct lr_maint_client *)0)->lmc_flags) == 4, "found %lld\n",
+		 (long long)(int)sizeof(((struct lr_maint_client *)0)->lmc_flags));
+	LASSERTF((int)offsetof(struct lr_maint_client, lmc_nid) == 44, "found %lld\n",
+		 (long long)(int)offsetof(struct lr_maint_client, lmc_nid));
+	LASSERTF((int)sizeof(((struct lr_maint_client *)0)->lmc_nid) == 20, "found %lld\n",
+		 (long long)(int)sizeof(((struct lr_maint_client *)0)->lmc_nid));
+
 	/* Checks for struct lsd_reply_data_v1 */
 	LASSERTF((int)sizeof(struct lsd_reply_data_v1) == 32, "found %lld\n",
 		 (long long)(int)sizeof(struct lsd_reply_data_v1));

@@ -200,7 +200,7 @@ enum local_oid {
 	 */
 	BATCHID_COMMITTED_OID	= 4125UL,
 	FAILURE_DOMAIN_OID	= 4126UL,
-	/* maintenance certified-clients set for current recovery only:
+	/* client NIDs and maintenance state per last_rcvd slot:
 	 * lr_maint_data_header plus lr_maint_client for each client
 	 */
 	MAINT_DATA_OID		= 4127UL,
