@@ -3744,6 +3744,9 @@ static int mirror_split(const char *fname, __u32 id, const char *pool,
 			progname, fname);
 		return -EINVAL;
 	}
+	/* the MDT checks the split of a foreign mirror */
+	if (mflags & MF_FOREIGN)
+		goto skip_sanity;
 
 	rc = llapi_layout_sanity_check(layout, NULL,
 					LLAPI_LAYOUT_CHECK_FLR |
@@ -3753,6 +3756,7 @@ static int mirror_split(const char *fname, __u32 id, const char *pool,
 		rc = -EINVAL;
 		goto free_layout;
 	}
+skip_sanity:
 
 	rc = llapi_layout_mirror_count_get(layout, &mirror_count);
 	if (rc) {
