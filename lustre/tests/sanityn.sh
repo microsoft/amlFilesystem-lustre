@@ -2206,9 +2206,8 @@ test_36() { #bug 16417
 	i=0
 	SIZE=50
 	let SIZE_B=SIZE*1024*1024
-	sync; sleep 2; sync # wait for delete thread
 	wait_mds_ost_sync || error "wait_mds_ost_sync failed"
-	wait_destroy_complete || error "wait_destroy_complete failed"
+	wait_delete_completed || error "wait_delete_completed failed"
 
 	while [ $i -le 10 ]; do
 		lctl mark "start test - cycle ($i)"
