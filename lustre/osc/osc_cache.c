@@ -2138,6 +2138,9 @@ can_merge(const struct osc_extent *ext, const struct osc_extent *in_rpc)
 	if (ext->oe_no_merge || in_rpc->oe_no_merge)
 		return false;
 
+	if (ext->oe_sync != in_rpc->oe_sync)
+		return false;
+
 	if (ext->oe_srvlock != in_rpc->oe_srvlock)
 		return false;
 

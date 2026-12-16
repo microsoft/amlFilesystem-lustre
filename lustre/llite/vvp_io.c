@@ -1255,7 +1255,6 @@ int vvp_io_write_commit(const struct lu_env *env, struct cl_io *io,
 			enum cl_io_priority prio)
 {
 	struct cl_object *obj = io->ci_obj;
-	struct inode *inode = vvp_object_inode(obj);
 	struct vvp_io *vio = vvp_env_io(env);
 	struct cl_page_list *queue = &vio->u.readwrite.vui_queue;
 	struct cl_page *cl_page;
@@ -1311,21 +1310,12 @@ int vvp_io_write_commit(const struct lu_env *env, struct cl_io *io,
 	 */
 	if (((rc == -EDQUOT || rc == -ERANGE) && !cl_io_is_mkwrite(io)) ||
 	    prio > IO_PRIO_NORMAL) {
-		struct ll_inode_info *lli = ll_i2info(inode);
-		bool nofit = rc == -ERANGE;
-
 		rc = vvp_io_commit_sync(env, io, queue,
 					vio->u.readwrite.vui_from,
 					vio->u.readwrite.vui_to);
 		if (rc > 0) {
 			vio->u.readwrite.vui_written += rc;
 			rc = 0;
-		}
-		/* keep earlier writeback errors if a folio did not fit */
-		if (!nofit) {
-			if (lli->lli_clob != NULL)
-				lov_read_and_clear_async_rc(lli->lli_clob);
-			lli->lli_async_rc = 0;
 		}
 	}
 

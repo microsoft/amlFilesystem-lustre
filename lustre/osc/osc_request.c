@@ -3102,16 +3102,19 @@ static void osc_release_ppga(struct brw_ext **ppga, size_t count)
  * pages for which writeback will fail.
  */
 static void osc_process_ar(struct osc_async_rc *ar, __u64 xid,
-			   int rc)
+			   int rc, bool sync)
 {
 	if (rc) {
-		if (!ar->ar_rc)
+		/* Sync RPCs return rc directly to their waiter, so only
+		 * record async writeback errors in ar_rc.  Still force
+		 * sync mode until a later write succeeds.
+		 */
+		if (!sync && !ar->ar_rc)
 			ar->ar_rc = rc;
 
 		ar->ar_force_sync = 1;
 		ar->ar_min_xid = ptlrpc_sample_next_xid();
 		return;
-
 	}
 
 	if (ar->ar_force_sync && (xid >= ar->ar_min_xid))
@@ -3591,8 +3594,8 @@ static int brw_interpret(const struct lu_env *env,
 		ptlrpc_req_put(req);
 		if (xid && lustre_msg_get_opc(req->rq_reqmsg) == OST_WRITE) {
 			spin_lock(&cli->cl_loi_list_lock);
-			osc_process_ar(&cli->cl_ar, xid, rc);
-			osc_process_ar(&loi->loi_ar, xid, rc);
+			osc_process_ar(&cli->cl_ar, xid, rc, ext->oe_sync);
+			osc_process_ar(&loi->loi_ar, xid, rc, ext->oe_sync);
 			spin_unlock(&cli->cl_loi_list_lock);
 		}
 	}

@@ -1,0 +1,82 @@
+# ---
+# summary: async write error is not lost after sync write fallback
+# jira: LU-21573
+# description: >
+#   A buffered write whose async OST_WRITE fails with an error the OSC
+#   does not retry (here -ENOENT, in the field -ESTALE) drops its pages
+#   and forces the next write to be sent synchronously.  The sync write
+#   fallback in vvp_io_write_commit() used to clear every async error,
+#   so close() returned 0 and the first write read back as zeroes.
+#   Sync writes already return their error directly and must not be
+#   recorded in ar_rc, so vvp_io_write_commit() does not clear ar_rc
+#   and the error of the dropped async write is returned by close().
+# keywords: [llite, osc, writeback]
+# duration: 10
+# modifies: [fail_loc, tunables]
+# observes: []
+# ...
+
+test_118o() {
+	[[ $PARALLEL != "yes" ]] || skip "skip parallel run"
+	! remote_ost_nodsh || skip "remote OST with nodsh"
+
+	local file=$DIR/$tfile
+	local pagenr=$($LCTL get_param -n osc.*-OST0000-*.max_pages_per_rpc)
+	local sz=$((pagenr * PAGE_SIZE / 2))
+	local hybrid
+	local pid
+	local rc
+	local differ
+
+	# small enough that the first write is cached, not sent sync
+	(( sz <= 1048576 )) || sz=1048576
+	(( sz >= PAGE_SIZE )) || sz=$PAGE_SIZE
+
+	# keep the writes buffered so they go through async writeback
+	hybrid=$($LCTL get_param -n llite.*.hybrid_io 2>/dev/null | head -n1)
+	if [[ -n "$hybrid" ]]; then
+		$LCTL set_param -n llite.*.hybrid_io=0
+		stack_trap "$LCTL set_param -n llite.*.hybrid_io=$hybrid"
+	fi
+	stack_trap "do_facet ost1 $LCTL set_param fail_loc=0; rm -f $file"
+
+	$LFS setstripe -c 1 -i 0 $file || error "setstripe $file failed"
+	reset_async
+
+	# Fail the async OST_WRITE of the first write once.  -ENOENT is not
+	# retried by the OSC, so the pages are dropped, ar_rc is set and the
+	# next write is forced to be sync.
+	#define OBD_FAIL_SRV_ENOENT 0x217
+	do_facet ost1 "$LCTL set_param fail_loc=0x80000217"
+	multiop_bg_pause $file Ow${sz}_w${sz}c || error "multiop failed"
+	pid=$!
+	sync
+	do_facet ost1 "$LCTL set_param fail_loc=0"
+	kill -USR1 $pid
+	wait $pid
+	rc=$?
+	echo "multiop write+sync+write+close rc=$rc"
+
+	cancel_lru_locks osc
+	echo 3 > /proc/sys/vm/drop_caches
+
+	# both writes used the same buffer, so the two regions match unless
+	# the first write was lost
+	cmp -s <(dd if=$file bs=$sz count=1 2>/dev/null) \
+	       <(dd if=$file bs=$sz skip=1 count=1 2>/dev/null)
+	differ=$?
+
+	# Due to the above error the OSC issues all RPCs synchronously
+	# until a subsequent RPC completes successfully without error.
+	# fsync() may still return the -EIO that the dropped pages left on
+	# the mapping, so ignore the result here, as test_118b does.
+	$MULTIOP $file Ow4096yc || true
+
+	# OBD_FAIL_SRV_ENOENT is also checked by OSD object lookups, which can
+	# use up the one-shot fault.  The first write is then not lost and
+	# there is nothing to check.
+	(( differ )) || skip "fail_loc did not hit the first OST_WRITE"
+	(( rc != 0 )) ||
+		error "first write lost but write and close returned 0"
+	echo "first write lost, close reported rc=$rc"
+}

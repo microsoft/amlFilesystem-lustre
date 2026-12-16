@@ -17651,8 +17651,10 @@ set_resend_count () {
 reset_async() {
 	FILE=$DIR/reset_async
 
-	# Ensure all OSCs are cleared
-	$LFS setstripe -c -1 $FILE
+	# Ensure all OSCs are cleared: a successful write to every OST
+	# clears ar_force_sync left by earlier tests.  Use 64k stripes so
+	# that each 64k block goes to a different OST.
+	$LFS setstripe -c -1 -S 64k $FILE
 	dd if=/dev/zero of=$FILE bs=64k count=$OSTCOUNT
 	sync
 	rm $FILE
