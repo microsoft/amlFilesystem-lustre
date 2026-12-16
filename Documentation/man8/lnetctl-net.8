@@ -1,0 +1,141 @@
+.\" SPDX-License-Identifier: GPL-2.0
+.TH LNETCTL-NET 8 2026-11-27 Lustre "LNet Configuration Utilities"
+.SH NAME
+lnetctl-net \- add, delete, or show LNet network interfaces
+.SH SYNOPSIS
+.SY "lnetctl net add"
+.BR --net " " \fInetwork\fR
+.RB [ --if " " \fIinterface\fR]
+.RB [ --nid " " \fInid\fR]
+.RB [ --ip2net " " \fIpattern\fR]
+.RB [ --peer-timeout " " \fIseconds\fR]
+.RB [ --peer-credits " " \fIcredits\fR]
+.RB [ --peer-buffer-credits " " \fIcredits\fR]
+.RB [ --credits " " \fIcredits\fR]
+.RB [ --cpt " " \fIcptlist\fR]
+.YS
+.SY "lnetctl net del"
+.BR --net " " \fInetwork\fR
+.RB [ --nid " " \fInid\fR]
+.YS
+.SY "lnetctl net show"
+.RB [ --net " " \fInetwork\fR]
+.RB [ --verbose ]
+.YS
+.SH DESCRIPTION
+.B lnetctl net add
+configures a network interface, either given the network name and physical
+interface device name, or given the
+.B ip2net
+parameter.
+.B lnetctl net del
+deletes a network interface given the network name.
+.B lnetctl net show
+displays all currently configured network interfaces, or filters on the
+network name.
+.SH OPTIONS
+.TP
+.BI --net " network"
+Network name (e.g.
+.IR tcp0 ).
+.TP
+.BI --if " interface"
+Physical interface (e.g.
+.IR eth0 ).
+.TP
+.BI --nid " nid"
+LNet network address to bring up or remove.
+Cannot be combined with
+.BR --net .
+.TP
+.BI --ip2net " pattern"
+Specify networks based on IP address patterns.
+.TP
+.BI --peer-timeout " seconds"
+Time to wait before declaring a peer dead.
+Default value for
+.B o2iblnd
+and
+.B socklnd
+is 180 seconds.
+.TP
+.BI --peer-credits " credits"
+Maximum number of in-flight messages per peer.
+.TP
+.BI --peer-buffer-credits " credits"
+Maximum number of routed in-flight messages per peer.
+.TP
+.BI --credits " credits"
+Total number of in-flight messages over a network interface.
+.TP
+.BI --cpt " cptlist"
+CPU partitions on which the created network interface is bound.
+Refer to the Lustre Manual section
+.I "Binding Network Interface Against CPU Partitions"
+for more details.
+For example, to bind a network interface to CPU partitions 0 and 1,
+specify this parameter as
+.BR "--cpt [0, 1]" .
+.TP
+.B --verbose
+Display detailed output per network.  Only valid with
+.BR show .
+.SH EXAMPLES
+Add a network interface:
+.RS
+.EX
+.B # lnetctl net add --net tcp0 --if eth0
+.EE
+.RE
+.P
+Add networks via ip2net pattern:
+.RS
+.EX
+.B # lnetctl net add --ip2net "tcp0(eth0) 192.168.0.[2,4]; tcp0 192.168.0.*;
+.B o2ib0 132.6.[1-3].[2-8/2]"
+.EE
+.RE
+.P
+Delete a network interface:
+.RS
+.EX
+.B # lnetctl net del --net tcp0
+.EE
+.RE
+.P
+Show network interfaces with details:
+.RS
+.EX
+.B # lnetctl net show --verbose
+net:
+    - nid: 0@lo
+      status: up
+      tunables:
+          peer_timeout: 0
+          peer_credits: 0
+          peer_buffer_credits: 0
+          credits: 0
+    - nid: 192.168.205.130@tcp1
+      status: up
+      interfaces:
+          0: eth3
+          1: eth4
+      tunables:
+          peer_timeout: 180
+          peer_credits: 8
+          peer_buffer_credits: 0
+          credits: 256
+.EE
+.RE
+.SH AVAILABILITY
+.B lnetctl net
+is part of the
+.BR lnetctl (8)
+utility, distributed as part of the
+.BR lustre (7)
+filesystem package since release 2.7.0.
+.\" Added in commit 2.6.54-14-g79f3a6c680
+.SH SEE ALSO
+.BR lnetctl (8),
+.BR lnetctl-lnet (8),
+.BR lnetctl-route (8)

@@ -1,991 +1,148 @@
 .\" SPDX-License-Identifier: GPL-2.0
-.
-.TH lnetctl 8 2026-11-15 Lustre "configuration utilities"
-.
-.SH "SYNOPSIS"
-\fBlnetctl\fR
-.
-.br
-.B lnetctl --list-commands
-.br
-\fBlnetctl\fR \fB<cmd> <subcmd> [optional parameters]\fR
-.
-.br
-.SH "DESCRIPTION"
-\fBlnetctl\fR is used to configure LNet parameters allowing various configuration
-and debugging features to be accessed\.
-.
+.TH LNETCTL 8 2026-11-27 Lustre "LNet Configuration Utilities"
+.SH NAME
+lnetctl \- configure, debug, and monitor LNet
+.SH SYNOPSIS
+.SY lnetctl
+.YS
+.SY lnetctl
+.B --list-commands
+.YS
+.SY lnetctl
+.I command subcommand
+.RI [ "optional parameters" ]
+.YS
+.SH DESCRIPTION
+.B lnetctl
+is used to configure LNet parameters, allowing various configuration and
+debugging features to be accessed.
 .P
-\fBlnetctl\fR can be invoked in interactive mode by issuing lnetctl command\.
-After that, commands are issued as below\.
-.
-.P
+.B lnetctl
+can be invoked in interactive mode by issuing the
+.B lnetctl
+command with no arguments.
+After that, commands are issued as described below.
 To get a complete listing of available commands, type
 .B --list-commands
-at the lnetctl prompt\. To get basic help on the meaning and syntax of a command
-type \fB<command>\fR \-\-help\.
-.
+at the
+.B lnetctl
+prompt.
+To get basic help on the meaning and syntax of a command, type
+.IR command " " --help .
 .P
-For non\-interactive use the \fBlnetctl\fR utility can be invoked from the
-command line as follows:
-.
+For non-interactive use, the
+.B lnetctl
+utility can be invoked from the command line as follows:
 .P
-lnetctl \fIcommand\fR \fIsubcommand\fR [optional parameters]
-.
-.SS "LNet Initialization:"
-.
-.TP
-\fBlnetctl lnet\fR configure [\-\-all]
-Brings up the LNet Network Interface (NI) system\. If the \-\-all option is
-provided it will load network interfaces defined in the modprobe files\.
-Otherwise, it doesn\'t initialize any networks by default\.
-.
-.TP
-\fBlnetctl lnet\fR unconfigure
-Brings down the LNet Network Interface (NI) system including any configured
-networks\.
-.
-.SS "Network Configuration"
-.
-.TP
-\fBlnetctl net\fR add
-Configures a network interface either given the network name and physical
-interface device name, or given the ip2net parameter\. Other parameters
-are optional\.
-.
-.br
-\-\-net: net name (e.g. tcp0)
-.
-.br
-\-\-if: physical interface (e.g. eth0)
-.
-.br
-\-\-nid: LNet network address to bring up. Cannot be combined with \-\-net.
-.
-.br
-\-\-ip2net: specify networks based on IP address patterns
-.
-.br
-\-\-peer\-timeout: time to wait before declaring a peer dead (in seconds).
-Default value for o2iblnd and socklnd is 180 seconds.
-.
-.br
-\-\-peer\-credits: define the max number of in\-flight messages per peer.
-.
-.br
-\-\-peer\-buffer\-credits: the max number of routed in\-flight messages
-per peer.
-.
-.br
-\-\-credits: The total number of in\-flight messages over a network interface.
-.
-.br
-\-\-cpt: The CPU partitions on which the created network interface is bound to.
-Refer to the Lustre Manual Section "Binding Network Interface Against CPU
-Partitions" for more details. For example to bind a Network Interface to
-CPU partitions 0 and 1, you would specify this parameter as \-\-cpt [0,
-1]
-.
-.br
-
-.
-.TP
-\fBlnetctl net\fR del
-Delete a network interface given the network name\.
-.
-.br
-\-\-net: net name (e.g. tcp0)
-.
-.br
-\-\-nid: lnet network address to bring up. Cannot be combined with \-\-net.
-.
-.br
-.
-.TP
-\fBlnetctl net\fR show
-Show all currently configured network interfaces if no parameters given or filter
-on the network name\. More details can be shown by specifying the \-\-verbose
-parameter\.
-.
-.br
-\-\-net: net name (e.g. tcp0) to filter on
-.
-.br
-\-\-verbose: display detailed output per network
-
-.
-.SS "Peer Configuration"
-.TP
-\fBlnetctl peer\fR add
-Configure an LNET peer with at least one supplied NID\.  The primary NID must be specified.  By default, peers are marked as multi-rail capable\.
-.
-.br
-.
-\-\-nid: one or more peer NIDs to add to the peer\.
-.
-.br
-.
-\-\-prim_nid: Primary NID of the peer\.
-.
-.br
-\-\-non_mr: create this peer as not Multi-Rail capable\.
-.
-.br
-\-\-lock_prim: lock primary NID of the peer for the purpose of identification with Lustre\.
-.
-.br
-
-.TP
-\fBlnetctl peer\fR del
-Delete a peer NID.  The primary NID must be specified.  If the removed NID is the primary NID, the peer entry will be deleted.
-.
-.br
-.
-\-\-nid: one or more peer NIDs to remove from the peer\.
-.
-.br
-.
-\-\-prim_nid: Primary NID of the peer\.
-.
-.br
-\-\-force: optional, use to delete a peer with primary NID locked\.
-.
-.br
-
-.TP
-\fBlnetctl peer\fR show
-Show configured peers.  By default, lists all peers and associated NIDs.
-.
-.br
-.
-\-\-nid: list of primary nids to filter on
-.
-.br
-.
-\-\-verbose: Include extended statistics, including credits and counters.
-.
-.br
-
-.
-.SS "Route Configuration"
-.
-.TP
-\fBlnetctl route\fR add
-Add a route\.
-.
-.br
-\-\-net: net name (e.g. tcp0)
-.
-.br
-\-\-gateway: gateway nid (e.g. 10\.1\.1\.2@tcp)
-.
-.br
-\-\-hop: number to final destination (1 < hops < 255)
-.
-.br
-\-\-priority: priority of route (0 \- highest prio)
-.
-.br
-
-.
-.TP
-\fBlnetctl route\fR del
-Delete a route specified via the network and gateway\.
-.
-.br
-\-\-net: net name (e.g. tcp0)
-.
-.br
-\-\-gateway: gateway nid (e.g. 10\.1\.1\.2@tcp)
-.
-.br
-
-.
-.TP
-\fBlnetctl route\fR show
-Show all currently configured routes if no parameters given, or filter on
-given parameters\. More details can be shown by specifying the \-\-verbose
-parameter\.
-.
-.br
-\-\-net: net name (e.g. tcp0) to filter on
-.
-.br
-\-\-gateway: gateway nid (e.g. 10\.1\.1\.2@tcp) to filter on
-.
-.br
-\-\-hop: number to final destination (1 < hops < 255) to filter on
-.
-.br
-\-\-priority: priority of route (0 \- highest prio to filter on)
-.
-.br
-\-\-verbose: display detailed output per route
-.
-.br
-
-.
-.SS "Routing Information"
-.
-.TP
-\fBlnetctl routing\fR show
-Show router buffers values as well as show the status of routing (IE: whether
-the node is set to be a router)
-.
-.SS "Value Setting"
-Individual values can be set using the \fBlnetctl set\fR command\.
-.
-.TP
-\fBlnetctl set\fR tiny_buffers \fIvalue\fR
-Set the number of tiny buffers in the system\. This is the total number of tiny
-buffers for all CPU partitions\.
-.
-.TP
-\fBlnetctl set\fR small_buffers \fIvalue\fR
-Set the number of small buffers in the system\. This is the total number of
-small buffers for all CPU partitions\.
-.
-.TP
-\fBlnetctl set\fR large_buffers \fIvalue\fR
-Set the number of large buffers in the system\. This is the total number of
-large buffers for all CPU partitions\.
-.
-.TP
-\fBlnetctl set\fR routing \fI[0, 1]\fR
-0 value indicates to disable routing\. 1 value indicates to enable routing\.
-When routing is disabled the values of the buffers that might have been changed
-are not remembered, and the next time routing is enabled the default buffer
-count will be used\.
-.
-.TP
-\fBlnetctl set\fR drop_asym_route \fI[0, 1]\fR
-0 value indicates to accept asymmetrical route messages\. 1 value indicates to
-drop them\. Asymmetrical route is when a message from a remote peer is coming
-through a router that would not be used by this node to reach the remote peer\.
-.
-.TP
-\fBlnetctl set\fR latency_stats \fI[0, 1]\fR
-0 value indicates to stop accumulating per\-operation latency statistics\. 1
-value indicates to accumulate them (default)\. The latency statistics are
-reported by \fBlnetctl net show \-v\fR and \fBlnetctl peer show \-v\fR\.
-The global counters and the per\-interface element statistics are not affected
-by this setting\.
-.
-.TP
-\fBlnetctl set\fR response_tracking \fI[0, 1, 2, 3]\fR
-Set the behavior of response tracking\.
-  0 - Only LNet pings and discovery pushes utilize response tracking\.
-  1 - GETs are eligible for response tracking\.
-  2 - PUTs are eligible for response tracking\.
-  3 - Both PUTs and GETs are eligible for response tracking (default)\.
-  Note: Regardless of the value of the response_tracking parameter LNet
-        pings and discovery pushes always utilize response tracking\.
-.
-.TP
-\fBlnetctl set\fR recovery_limit \fIvalue\fR
-Set how long LNet will attempt to recover unhealthy peer interfaces\.
-  0 - Recover indefinitely (default)\.
-  >0 - Recover for the specified number of seconds\.
-.
-.TP
-\fBlnetctl set\fR max_recovery_ping_interval \fIvalue\fR
-Set the maximum recovery ping interval.
-The recovery ping mechanism increases the next scheduled recovery ping attempt
-timeout exponentially (base 2) until it is equal to the value set.
-The default value is 900.
-.
-.SS "Import and Export YAML Configuration Files"
-LNet configuration can be represented in YAML format\. A YAML configuration
-file can be passed to the lnetctl utility via the \fBimport\fR command\. The
-lnetctl utility will attempt to configure all elements defined in the YAML
-file\.
-.
+.RI "lnetctl " command " " subcommand " [optional parameters]"
 .P
-Similarly the \fBexport\fR command can be used to dump all supported LNet
-configuration to stdout\. The output can be redirected to a file\.
-.
-.TP
-\fBlnetctl import\fR \fIFILE\fR:
-
-.
-.TP
-\fBlnetctl import\fR < \fIFILE\fR
-\fBimport\fR command uses the specified YAML configuration file to configure
-LNet parameters defined within\. The import command by default adds the LNet
-parameters defined in the YAML file, but this default behavior can be
-overwritten by specifying the desired behavior\.
-.
-.br
-\-\-add: add configuration
-.
-.br
-\-\-del: delete configuration
-.
-.br
-\-\-show: show configuration
-.
-.br
-\-\-exec: execute command
-.
-.br
-\-\-help: display this help
-.
-.TP
-\fBlnetctl export\fR \fIFILE\fR:
-
-.
-.TP
-\fBlnetctl export\fR > \fIFILE\fR
-\fBexport\fR command dumps the LNet configuration, state information, and stats
-in YAML format to stdout, which can be redirected to a normal file\. The output
-of the \fBexport\fR command can be used as input to the \fBimport\fR command\.
-.
-.br
-\-\-backup: dump only elements necessary to recreate the current configuration.
-.
-.br
-\-\-help: display this help
-.
-.SS "LNet Statistics"
-.
-.TP
-\fBlnetctl stats\fR show
-Show LNET statistics
-.
-.br
-\-> Number of messages allocated
-.
-.br
-\-> Maximum number of messages allocated
-.
-.br
-\-> Number of errors encountered
-.
-.br
-\-> Number of messages sent
-.
-.br
-\-> Number of messages received
-.
-.br
-\-> Number of messages routed
-.
-.br
-\-> Total size in bytes of messages sent
-.
-.br
-\-> Total size in bytes of messages received
-.
-.br
-\-> Total size in bytes of messages routed
-.
-.br
-\-> Total size in bytes of messages dropped
-.
-.br
-
-.
-.SS "Showing Peer Credits"
-.
-.TP
-\fBlnetctl peer_credits\fR
-Show details on configured peer credits
-.
-.br
-\-> Peer nid
-.
-.br
-\-> State
-.
-.br
-\-> Reference count on the peer
-.
-.br
-\-> Maximum transmit credits
-.
-.br
-\-> Available transmit credits
-.
-.br
-\-> Available router credits
-.
-.br
-\-> Minimum router credits\.
-.
-.SS "UDSP Configuration"
-.
-.TP
-\fBlnetctl udsp\fR add
-Add user-defined selection policy.
-.
-.br
-.
-.TP
-Adding a local network udsp.
-.
-.br
-If multiple local networks are available, each one can be assigned a priority\.
-The one with the highest priority is selected to send on\.
-NID and network matching is using NID-range syntax, please see the manual for more detail\.
-.
-.br
-\-\-src : network in NID-range syntax (e.g. tcp0 or tcp[1-3])
-.
-.br
-\-\-<priority> <priority value>: optional priority value in [0-255], 0 as the highest
-.
-.br
-\-\-<idx>: The index of where to insert the rule\. By default append to the end of the list
-.
-.br
-.
-.TP
-Adding a local NID udsp.
-.
-.br
-Assign priority to local NIDs\. After a local network is chosen, the NI with highest priority is selected\.
-.
-.br
-\-\-src: NID in NID-range syntax (e.g. 10.1.1.2@tcp or 10.1.1.*@tcp)
-.
-.br
-\-\-<priority> <priority value>: optional priority value in [0-255], 0 as the highest
-.
-.br
-\-\-<idx>: The index of where to insert the rule\. By default append to the end of the list
-.
-.br
-.
-.TP
-Adding a peer NID udsp.
-.
-.br
-Assign priority to peer NIDs. Peer NID with highest priority is selected to send to\.
-.
-.br
-\-\-dst: NID in NID-range syntax (e.g. 10.1.1.2@tcp)
-.
-.br
-\-\-<priority> <priority value>: optional priority value in [0-255], 0 as the highest
-.
-.br
-\-\-<idx>: The index of where to insert the rule\. By default append to the end of the list
-.
-.br
-.
-.TP
-Adding a NID pair udsp.
-.
-.br
-The local NIDs which match the rule are added on a list on the peer NIs matching the rule\.
-When selecting the peer NI, the one with the local NID being used on its list is preferred\.
-.
-.br
-\-\-dst: NID in NID-range syntax (e.g. 10.1.1.1@tcp)
-.
-.br
-\-\-src: NID in NID-range syntax (e.g. 10.1.1.2@tcp)
-.
-.br
-\-\-<idx>: The index of where to insert the rule\. By default append to the end of the list
-.
-.br
-.
-.TP
-Adding a Peer Router udsp.
-.
-.br
-The router NIDs matching the rule are added on a list on the peer NIs matching the rule\.
-When sending to a remote peer, the router which has its nid on the peer NI list is preferred\.
-.
-.br
-\-\-dst: peer NID in NID-range syntax (e.g. 10.1.1.1@tcp)
-.
-.br
-\-\-rte: router NID in NID-range syntax (e.g. 10.1.2.1@tcp)
-.
-.br
-\-\-<idx>: The index of where to insert the rule\. By default append to the end of the list
-.
-.br
-.
-.TP
-\fBlnetctl udsp\fR del
-Delete user-defined selection policy.
-.
-.br
-\-\-idx: The index of the rule to delete\.
-.
-.br
-.TP
-\fBlnetctl udsp\fR show
-Show all user-defined selection policies in the system\. The policies are dumped in YAML form\.
-.
-.SS "Ping and Discovery"
-.
-.TP
-\fBlnetctl ping\fR [\-\-source \fInid\fR] [\-\-timeout \fIseconds\fR] [\-\-urgent] \fInid\fR[,\fInid\fR,\.\.\.]
-Send an LNet ping to each of the given NIDs and show the NIDs each peer replies with\.
-.
-.br
-\-\-source: local NID to send the ping from\.
-By default LNet selects the source NID\.
-.
-.br
-\-\-timeout: seconds to wait for the reply (default 1)\.
-.
-.br
-\-\-urgent: send the ping without taking or waiting for LNet transmit credits to the peer or on the local network interface\.
-Use this to check whether a peer is reachable while other messages hold all of the credits to it, for example after the peer has rebooted and the messages in flight to it have not yet timed out\.
-Only the LNet credits on the sending node are bypassed; an LND with its own credits (o2iblnd) and routers on the path still apply them\.
-It requires the Netlink interface of the LNet module\.
-.
-.br
-.
-.TP
-\fBlnetctl discover\fR [\-\-force] \fInid\fR[,\fInid\fR,\.\.\.]
-Discover the interfaces of the peers with the given NIDs and show them\.
-.
-.br
-\-\-force: discover the peer again even if it is already up to date\.
-.
-.br
-.
-.SS "Debugging"
-.
-.TP
-\fBlnetctl debug\fR recovery
-List NIDs on recovery queue
-.
-.br
-\-\-local : list NIDs on local recovery queue
-.
-.br
-\-\-peer : list NIDs on peer recovery queue
-.
-.br
-.
-.TP
-\fBlnetctl debug\fR peer
-Dump peer debug info to debug log and console
-.
-.br
-\-\-nid : peer's NID
-.
-.br
-.
-.SH "OPTIONS"
+Most sub-commands are explained in separate man pages of the form
+.BI lnetctl- COMMAND
+as listed in the
+.B SEE ALSO
+section at the end.
+.SH OPTIONS
 .TP
 .B --list-commands
-Output a list of the commands supported by the lnetctl utility
-.SH "EXAMPLES"
-.
-.SS "Initializing LNet after load"
-.
-.IP "\(bu" 4
-lnetctl lnet configure
-.
-.IP "\(bu" 4
-lnetctl lnet configure \-\-all
-.
-.IP "" 0
-.
-.SS "Shutting down LNet"
-.
-.IP "\(bu" 4
-lnetctl lnet unconfigure
-.
-.IP "" 0
-.
-.SS "Add network"
-.
-.IP "\(bu" 4
-lnetctl net add \-\-net tcp0 \-\-if eth0
-.
-.IP "\(bu" 4
-lnetctl net add \-\-ip2net "tcp0(eth0) 192\.168\.0\.[2,4]; tcp0 192\.168\.0\.*;
-o2ib0 132\.6\.[1\-3]\.[2\-8/2]"
-.
-.IP "" 0
-.
-.SS "Delete network"
-.
-.IP "\(bu" 4
-lnetctl net del \-\-net tcp0
-.
-.IP "" 0
-.
-.SS "Show network"
-.
-.TP
-lnetctl net show \-\-verbose:
-
-.
+Output a list of the commands supported by the
+.B lnetctl
+utility.
+.SH COMMANDS
+.SS "LNet Initialization"
+.BR lnetctl-lnet (8)
+brings the LNet Network Interface system up or down
+.RB ( configure ", " unconfigure ).
+.SS "Network Configuration"
+.BR lnetctl-net (8)
+adds, deletes, or shows LNet network interfaces
+.RB ( add ", " del ", " show ).
+.SS "Peer Configuration"
+.BR lnetctl-peer (8)
+adds, deletes, or shows LNet peers
+.RB ( add ", " del ", " show ).
+.SS "Route Configuration"
+.BR lnetctl-route (8)
+adds, deletes, or shows LNet routes
+.RB ( add ", " del ", " show ).
+.SS "Routing Information"
+.BR lnetctl-routing (8)
+shows router buffer values and the routing status
+.RB ( show ).
+.SS "Value Setting"
+.BR lnetctl-set (8)
+sets individual LNet tunable values, such as
+.BR tiny_buffers ", " small_buffers ", " large_buffers ", " routing ,
+.BR drop_asym_route ", " latency_stats ", " response_tracking ,
+.BR recovery_limit ", and " max_recovery_ping_interval .
+.SS "Import and Export YAML Configuration Files"
+.BR lnetctl-import (8)
+reads LNet configuration from a YAML file.
+.BR lnetctl-export (8)
+dumps LNet configuration, state information, and stats in YAML format.
+.SS "LNet Statistics"
+.BR lnetctl-stats (8)
+shows LNet statistics
+.RB ( show ).
+.SS "Showing Peer Credits"
+.BR lnetctl-peer_credits (8)
+shows details on configured peer credits.
+.SS "UDSP Configuration"
+.BR lnetctl-udsp (8)
+adds, deletes, or shows user-defined selection policies
+.RB ( add ", " del ", " show ).
+.SS "Ping and Discovery"
+.BR lnetctl-ping (8)
+sends an LNet ping to one or more peers.
+.BR lnetctl-discover (8)
+discovers the interfaces of one or more peers.
+.SS "Debugging"
+.BR lnetctl-debug (8)
+dumps the LNet recovery queue or peer debug information
+.RB ( recovery ", " peer ).
+.SH EXAMPLES
+Initialize LNet after load:
+.RS
+.EX
+.B # lnetctl lnet configure
+.EE
+.RE
 .P
-net:
-.
-.br
-	\- nid: 0@lo
-.
-.br
-	  status: up
-.
-.br
-	  tunables:
-.
-.br
-		peer_timeout: 0
-.
-.br
-		peer_credits: 0
-.
-.br
-		peer_buffer_credits: 0
-.
-.br
-		credits: 0
-.
-.br
-	\- nid: 192\.168\.205\.130@tcp1
-.
-.br
-	  status: up
-.
-.br
-	  interfaces:
-.
-.br
-		0: eth3
-.
-.br
-		1: eth4
-.
-.br
-	  tunables:
-.
-.br
-		peer_timeout: 180
-.
-.br
-		peer_credits: 8
-.
-.br
-		peer_buffer_credits: 0
-.
-.br
-		credits: 256
-.
-.br
-.
-.SS "Add route"
-.
-.IP "\(bu" 4
-lnetctl route add \-\-net tcp0 \-\-gateway 10\.10\.10\.1@tcp1 \-\-hop 1
-\-\-priority 1
-.
-.IP "" 0
-.
-.SS "Delete route"
-.
-.IP "\(bu" 4
-lnetctl route del \-\-net tcp0 \-\-gateway 10\.10\.10\.1@tcp1
-.
-.IP "" 0
-.
-.SS "Show route"
-.
-.IP "\(bu" 4
-lnetctl route show \-\-verbose
-.
-.IP "" 0
-.
+Add a network interface:
+.RS
+.EX
+.B # lnetctl net add --net tcp0 --if eth0
+.EE
+.RE
 .P
-route:
-.
-.br
-	\- net: tcp
-.
-.br
-	  gateway: 192\.168\.205\.131@tcp1
-.
-.br
-	  hop: 1
-.
-.br
-	  priority: 0 state: down
-.
-.br
-.
-.SS "Show routing"
-.
-.IP "\(bu" 4
-lnetctl routing show
-.
-.IP "" 0
-.
+Show configured peers:
+.RS
+.EX
+.B # lnetctl peer show
+.EE
+.RE
 .P
-routing:
-.
-.br
-	\- cpt[0]:
-.
-.br
-	  tiny:
-.
-.br
-		npages: 0
-.
-.br
-		nbuffers: 2048
-.
-.br
-		credits: 2048
-.
-.br
-		mincredits: 2048
-.
-.br
-	  small:
-.
-.br
-		npages: 1
-.
-.br
-		nbuffers: 16384
-.
-.br
-		credits: 16384
-.
-.br
-		mincredits: 16384
-.
-.br
-	  large:
-.
-.br
-		npages: 256
-.
-.br
-		nbuffers: 1024
-.
-.br
-		credits: 1024
-.
-.br
-		mincredits: 1024
-.
-.br
-	\- enable: 1
-.
-.SS "Setting variables"
-.
-.IP "\(bu" 4
-lnetctl set tiny_buffers 2048
-.
-.IP "\(bu" 4
-lnetctl set small_buffers 16384
-.
-.IP "\(bu" 4
-lnetctl set large_buffers 256
-.
-.IP "\(bu" 4
-lnetctl set routing 1
-.
-.IP "" 0
-.
-.SS "Importing YAML files for configuring"
-.
-.IP "\(bu" 4
-lnetctl import lnet\.conf
-.
-.IP "\(bu" 4
-lnetctl import < lnet\.conf
-.
-.IP "" 0
-.
-.SS "Exporting LNet Configuration"
-.
-.IP "\(bu" 4
-lnetctl export lnet\.conf
-.
-.IP "\(bu" 4
-lnetctl export > lnet\.conf
-.
-.IP "" 0
-.
-.SS "Showing LNet Stats"
-.
-.IP "\(bu" 4
-lnetctl stats show
-.
-.IP "" 0
-.
-.P
-statistics:
-.
-.br
-	msgs_alloc: 0
-.
-.br
-	msgs_max: 1
-.
-.br
-	errors: 0
-.
-.br
-	send_count: 89
-.
-.br
-	recv_count: 0
-.
-.br
-	route_count: 0
-.
-.br
-	drop_count: 19
-.
-.br
-	send_length: 0
-.
-.br
-	recv_length: 0
-.
-.br
-	route_length: 0
-.
-.br
-	drop_length: 0
-.
-.br
-	p2pdma_send_count: 0
-.
-.br
-	p2pdma_recv_count: 0
-.
-.br
-.
-.SS "Showing peer information"
-.
-.IP "\(bu" 4
-lnetctl peer show
-.
-.IP "" 0
-.
-.P
-peer:
-.
-.br
-    \- primary nid: 10\.148\.0\.8@o2ib
-.
-.br
-      Multi\-Rail: True
-.
-.br
-      peer ni:
-.
-.br
-        \- nid: 10\.148\.0\.8@o2ib
-.
-.br
-          state: NA
-.
-.br
-    \- primary nid: 10\.148\.0\.20@o2ib
-.
-.br
-      Multi\-Rail: True
-.
-.br
-      peer ni:
-.
-.br
-        \- nid: 10\.148\.0\.20@o2ib
-.
-.br
-          state: NA
-.
-.br
-        \- nid: 10\.148\.0\.25@o2ib
-.
-.br
-          state: NA
-.
-.br
-.
-.SS "Pinging a peer"
-.
-.IP "\\(bu" 4
-lnetctl ping 10\.148\.0\.8@o2ib
-.
-.IP "\\(bu" 4
-lnetctl ping \-\-timeout 10 \-\-urgent 10\.148\.0\.8@o2ib
-.
-.IP "" 0
-.
-.P
-ping:
-.
-.br
-    \- primary nid: 10\.148\.0\.8@o2ib
-.
-.br
-      Multi\-Rail: True
-.
-.br
-      peer_ni:
-.
-.br
-        \- nid: 10\.148\.0\.8@o2ib
-.
-.br
-.
-.SS "Adding a UDSP"
-.
-.IP "\(bu" 4
-lnetctl udsp add \-\-src tcp \-\-priority 1
-.
-.IP "" 0
-.
-.P
-.
-.SS "Deleting a UDSP"
-.
-.IP "\(bu" 4
-lnetctl udsp del \-\-idx 0
-.
-.IP "" 0
-.
-.P
-.SS "Show UDSPs"
-.
-.IP "\(bu" 4
-lnetctl udsp show
-.
-.IP "" 0
-.
-.P
-udsp:
-.
-.br
-    \- idx: 0
-.
-.br
-    src: tcp
-.
-.br
-    dst: NA
-.
-.br
-    rte: NA
-.
-.br
-    action:
-.
-.br
-        priority: 0
-.
-.br
-
-.SH SEE ALSO
+See the individual sub-command man pages for more examples.
+.SH AVAILABILITY
+.B lnetctl
+is distributed as part of the
 .BR lustre (7)
-
+filesystem package since release 2.7.0.
+.\" Added in commit 2.6.54-14-g79f3a6c680
+.SH SEE ALSO
+.BR lustre (7),
+.BR lctl (8),
+.BR lctl-network (8),
+.BR lnetctl-debug (8),
+.BR lnetctl-discover (8),
+.BR lnetctl-export (8),
+.BR lnetctl-import (8),
+.BR lnetctl-lnet (8),
+.BR lnetctl-net (8),
+.BR lnetctl-peer (8),
+.BR lnetctl-peer_credits (8),
+.BR lnetctl-ping (8),
+.BR lnetctl-route (8),
+.BR lnetctl-routing (8),
+.BR lnetctl-set (8),
+.BR lnetctl-stats (8),
+.BR lnetctl-udsp (8)

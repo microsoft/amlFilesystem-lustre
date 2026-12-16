@@ -1,0 +1,61 @@
+.\" SPDX-License-Identifier: GPL-2.0
+.TH LNETCTL-STATS 8 2026-11-27 Lustre "LNet Configuration Utilities"
+.SH NAME
+lnetctl-stats \- show LNet statistics
+.SH SYNOPSIS
+.SY "lnetctl stats show"
+.YS
+.SH DESCRIPTION
+.B lnetctl stats show
+displays LNet statistics, including:
+.IP \(bu 4
+Number of messages allocated
+.IP \(bu 4
+Maximum number of messages allocated
+.IP \(bu 4
+Number of errors encountered
+.IP \(bu 4
+Number of messages sent
+.IP \(bu 4
+Number of messages received
+.IP \(bu 4
+Number of messages routed
+.IP \(bu 4
+Total size in bytes of messages sent
+.IP \(bu 4
+Total size in bytes of messages received
+.IP \(bu 4
+Total size in bytes of messages routed
+.IP \(bu 4
+Total size in bytes of messages dropped
+.SH EXAMPLES
+.RS
+.EX
+.B # lnetctl stats show
+statistics:
+    msgs_alloc: 0
+    msgs_max: 1
+    errors: 0
+    send_count: 89
+    recv_count: 0
+    route_count: 0
+    drop_count: 19
+    send_length: 0
+    recv_length: 0
+    route_length: 0
+    drop_length: 0
+    p2pdma_send_count: 0
+    p2pdma_recv_count: 0
+.EE
+.RE
+.SH AVAILABILITY
+.B lnetctl stats
+is part of the
+.BR lnetctl (8)
+utility, distributed as part of the
+.BR lustre (7)
+filesystem package since release 2.7.0.
+.\" Added in commit 2.6.54-14-g79f3a6c680
+.SH SEE ALSO
+.BR lnetctl (8),
+.BR lnetctl-peer_credits (8)

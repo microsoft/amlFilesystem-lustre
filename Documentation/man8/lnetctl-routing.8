@@ -1,0 +1,47 @@
+.\" SPDX-License-Identifier: GPL-2.0
+.TH LNETCTL-ROUTING 8 2026-11-27 Lustre "LNet Configuration Utilities"
+.SH NAME
+lnetctl-routing \- show LNet routing status and router buffer values
+.SH SYNOPSIS
+.SY "lnetctl routing show"
+.YS
+.SH DESCRIPTION
+.B lnetctl routing show
+displays the router buffer values, as well as the status of routing
+(i.e.\& whether the node is set to be a router).
+.SH EXAMPLES
+.RS
+.EX
+.B # lnetctl routing show
+routing:
+    - cpt[0]:
+      tiny:
+          npages: 0
+          nbuffers: 2048
+          credits: 2048
+          mincredits: 2048
+      small:
+          npages: 1
+          nbuffers: 16384
+          credits: 16384
+          mincredits: 16384
+      large:
+          npages: 256
+          nbuffers: 1024
+          credits: 1024
+          mincredits: 1024
+    - enable: 1
+.EE
+.RE
+.SH AVAILABILITY
+.B lnetctl routing
+is part of the
+.BR lnetctl (8)
+utility, distributed as part of the
+.BR lustre (7)
+filesystem package since release 2.7.0.
+.\" Added in commit 2.6.54-14-g79f3a6c680
+.SH SEE ALSO
+.BR lnetctl (8),
+.BR lnetctl-route (8),
+.BR lnetctl-set (8)

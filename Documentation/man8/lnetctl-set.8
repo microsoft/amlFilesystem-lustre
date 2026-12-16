@@ -1,0 +1,96 @@
+.\" SPDX-License-Identifier: GPL-2.0
+.TH LNETCTL-SET 8 2026-11-27 Lustre "LNet Configuration Utilities"
+.SH NAME
+lnetctl-set \- set individual LNet tunable values
+.SH SYNOPSIS
+.SY "lnetctl set"
+.I parameter
+.I value
+.YS
+.SH DESCRIPTION
+Individual LNet tunable values can be set using the
+.B lnetctl set
+command.
+.SH PARAMETERS
+.TP
+.BI tiny_buffers " value"
+Set the number of tiny buffers in the system.
+This is the total number of tiny buffers for all CPU partitions.
+.TP
+.BI small_buffers " value"
+Set the number of small buffers in the system.
+This is the total number of small buffers for all CPU partitions.
+.TP
+.BI large_buffers " value"
+Set the number of large buffers in the system.
+This is the total number of large buffers for all CPU partitions.
+.TP
+.BI routing " [0,1]"
+A value of 0 disables routing, a value of 1 enables routing.
+When routing is disabled, the values of the buffers that might have been
+changed are not remembered, and the next time routing is enabled the
+default buffer count is used.
+.TP
+.BI drop_asym_route " [0,1]"
+A value of 0 accepts asymmetrical route messages, a value of 1 drops them.
+An asymmetrical route is when a message from a remote peer arrives through
+a router that would not be used by this node to reach the remote peer.
+.TP
+.BI latency_stats " [0,1]"
+A value of 0 stops accumulating per-operation latency statistics, a value
+of 1 accumulates them (default).
+The latency statistics are reported by
+.B lnetctl net show -v
+and
+.BR "lnetctl peer show -v" .
+The global counters and the per-interface element statistics are not
+affected by this setting.
+.TP
+.BI response_tracking " [0,1,2,3]"
+Set the behavior of response tracking.
+.RS
+.IP 0 4
+Only LNet pings and discovery pushes utilize response tracking.
+.IP 1 4
+GETs are eligible for response tracking.
+.IP 2 4
+PUTs are eligible for response tracking.
+.IP 3 4
+Both PUTs and GETs are eligible for response tracking (default).
+.RE
+.IP
+Regardless of the value of
+.BR response_tracking ,
+LNet pings and discovery pushes always utilize response tracking.
+.TP
+.BI recovery_limit " value"
+Set how long LNet attempts to recover unhealthy peer interfaces.
+A value of 0 means recover indefinitely (default).
+A value greater than 0 recovers for the specified number of seconds.
+.TP
+.BI max_recovery_ping_interval " value"
+Set the maximum recovery ping interval.
+The recovery ping mechanism increases the next scheduled recovery ping
+attempt timeout exponentially (base 2) until it equals this value.
+The default value is 900.
+.SH EXAMPLES
+.RS
+.EX
+.B # lnetctl set tiny_buffers 2048
+.B # lnetctl set small_buffers 16384
+.B # lnetctl set large_buffers 256
+.B # lnetctl set routing 1
+.EE
+.RE
+.SH AVAILABILITY
+.B lnetctl set
+is part of the
+.BR lnetctl (8)
+utility, distributed as part of the
+.BR lustre (7)
+filesystem package since release 2.7.0.
+.\" Added in commit 2.6.54-14-g79f3a6c680
+.SH SEE ALSO
+.BR lnetctl (8),
+.BR lnetctl-routing (8),
+.BR lnetctl-stats (8)

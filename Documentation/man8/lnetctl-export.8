@@ -1,0 +1,48 @@
+.\" SPDX-License-Identifier: GPL-2.0
+.TH LNETCTL-EXPORT 8 2026-11-27 Lustre "LNet Configuration Utilities"
+.SH NAME
+lnetctl-export \- dump LNet configuration and state in YAML format
+.SH SYNOPSIS
+.SY "lnetctl export"
+.I FILE
+.RB [ --backup ]
+.YS
+.SY "lnetctl export"
+>
+.I FILE
+.YS
+.SH DESCRIPTION
+The
+.B export
+command dumps the LNet configuration, state information, and stats in
+YAML format to stdout, which can be redirected to a regular file.
+The output of the
+.B export
+command can be used as input to the
+.BR "lnetctl-import" (8)
+command.
+.SH OPTIONS
+.TP
+.B --backup
+Dump only the elements necessary to recreate the current configuration.
+.TP
+.B --help
+Display this help.
+.SH EXAMPLES
+.RS
+.EX
+.B # lnetctl export lnet.conf
+.B # lnetctl export > lnet.conf
+.EE
+.RE
+.SH AVAILABILITY
+.B lnetctl export
+is part of the
+.BR lnetctl (8)
+utility, distributed as part of the
+.BR lustre (7)
+filesystem package since release 2.7.0.
+.\" Added in commit 2.6.54-14-g79f3a6c680
+.SH SEE ALSO
+.BR lnetctl (8),
+.BR lnetctl-import (8)

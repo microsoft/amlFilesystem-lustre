@@ -1,0 +1,62 @@
+.\" SPDX-License-Identifier: GPL-2.0
+.TH LNETCTL-IMPORT 8 2026-11-27 Lustre "LNet Configuration Utilities"
+.SH NAME
+lnetctl-import \- configure LNet from a YAML configuration file
+.SH SYNOPSIS
+.SY "lnetctl import"
+.I FILE
+.RB [ --add | --del | --show | --exec ]
+.YS
+.SY "lnetctl import"
+<
+.I FILE
+.YS
+.SH DESCRIPTION
+LNet configuration can be represented in YAML format.
+A YAML configuration file can be passed to the
+.B lnetctl
+utility via the
+.B import
+command.
+.B lnetctl
+attempts to configure all elements defined in the YAML file.
+.P
+The
+.B import
+command by default adds the LNet parameters defined in the YAML file, but
+this default behavior can be overridden by specifying the desired
+behavior.
+.SH OPTIONS
+.TP
+.B --add
+Add configuration.
+.TP
+.B --del
+Delete configuration.
+.TP
+.B --show
+Show configuration.
+.TP
+.B --exec
+Execute command.
+.TP
+.B --help
+Display this help.
+.SH EXAMPLES
+.RS
+.EX
+.B # lnetctl import lnet.conf
+.B # lnetctl import < lnet.conf
+.EE
+.RE
+.SH AVAILABILITY
+.B lnetctl import
+is part of the
+.BR lnetctl (8)
+utility, distributed as part of the
+.BR lustre (7)
+filesystem package since release 2.7.0.
+.\" Added in commit 2.6.54-14-g79f3a6c680
+.SH SEE ALSO
+.BR lnetctl (8),
+.BR lnetctl-export (8)

@@ -1,0 +1,48 @@
+.\" SPDX-License-Identifier: GPL-2.0
+.TH LNETCTL-DEBUG 8 2026-11-27 Lustre "LNet Configuration Utilities"
+.SH NAME
+lnetctl-debug \- dump LNet recovery queue or peer debug information
+.SH SYNOPSIS
+.SY "lnetctl debug recovery"
+.RB [ --local ]
+.RB [ --peer ]
+.YS
+.SY "lnetctl debug peer"
+.BR --nid " " \fInid\fR
+.YS
+.SH DESCRIPTION
+.B lnetctl debug recovery
+lists NIDs on the recovery queue.
+.B lnetctl debug peer
+dumps peer debug info to the debug log and console.
+.SH OPTIONS
+.TP
+.B --local
+List NIDs on the local recovery queue.  Only valid with
+.BR recovery .
+.TP
+.B --peer
+List NIDs on the peer recovery queue.  Only valid with
+.BR recovery .
+.TP
+.BI --nid " nid"
+The peer's NID.  Required with
+.BR peer .
+.SH EXAMPLES
+.RS
+.EX
+.B # lnetctl debug recovery --local
+.B # lnetctl debug peer --nid 10.148.0.8@o2ib
+.EE
+.RE
+.SH AVAILABILITY
+.B lnetctl debug
+is part of the
+.BR lnetctl (8)
+utility, distributed as part of the
+.BR lustre (7)
+filesystem package since release 2.7.0.
+.\" Added in commit 2.6.54-14-g79f3a6c680
+.SH SEE ALSO
+.BR lnetctl (8),
+.BR lnetctl-peer (8)

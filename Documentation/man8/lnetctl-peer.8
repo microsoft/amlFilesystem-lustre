@@ -1,0 +1,110 @@
+.\" SPDX-License-Identifier: GPL-2.0
+.TH LNETCTL-PEER 8 2026-11-27 Lustre "LNet Configuration Utilities"
+.SH NAME
+lnetctl-peer \- add, delete, or show LNet peers
+.SH SYNOPSIS
+.SY "lnetctl peer add"
+.BR --prim_nid " " \fInid\fR
+.RB [ --nid " " \fInid\fR[,\fInid\fR,...]]
+.RB [ --non_mr ]
+.RB [ --lock_prim ]
+.YS
+.SY "lnetctl peer del"
+.BR --prim_nid " " \fInid\fR
+.RB [ --nid " " \fInid\fR[,\fInid\fR,...]]
+.RB [ --force ]
+.YS
+.SY "lnetctl peer show"
+.RB [ --nid " " \fInid\fR[,\fInid\fR,...]]
+.RB [ --verbose ]
+.YS
+.SH DESCRIPTION
+.B lnetctl peer add
+configures an LNet peer with at least one supplied NID.
+The primary NID must be specified.
+By default, peers are marked as multi-rail capable.
+.P
+.B lnetctl peer del
+deletes a peer NID.
+The primary NID must be specified.
+If the removed NID is the primary NID, the peer entry is deleted.
+.P
+.B lnetctl peer show
+displays configured peers.
+By default, it lists all peers and their associated NIDs.
+.SH OPTIONS
+.TP
+.BI --nid " nid" [, \fInid\fR ,...]
+One or more peer NIDs to add to, or remove from, the peer.
+With
+.BR show ,
+a list of primary NIDs to filter on.
+.TP
+.BI --prim_nid " nid"
+Primary NID of the peer.
+.TP
+.B --non_mr
+Create this peer as not Multi-Rail capable.  Only valid with
+.BR add .
+.TP
+.B --lock_prim
+Lock the primary NID of the peer for the purpose of identification with
+Lustre.  Only valid with
+.BR add .
+.TP
+.B --force
+Delete a peer with a locked primary NID.  Only valid with
+.BR del .
+.TP
+.B --verbose
+Include extended statistics, including credits and counters.  Only valid
+with
+.BR show .
+.SH EXAMPLES
+Add a peer:
+.RS
+.EX
+.B # lnetctl peer add --prim_nid 10.148.0.8@o2ib
+.EE
+.RE
+.P
+Delete a peer:
+.RS
+.EX
+.B # lnetctl peer del --prim_nid 10.148.0.8@o2ib
+.EE
+.RE
+.P
+Show configured peers:
+.RS
+.EX
+.B # lnetctl peer show
+peer:
+    - primary nid: 10.148.0.8@o2ib
+      Multi-Rail: True
+      peer ni:
+        - nid: 10.148.0.8@o2ib
+          state: NA
+    - primary nid: 10.148.0.20@o2ib
+      Multi-Rail: True
+      peer ni:
+        - nid: 10.148.0.20@o2ib
+          state: NA
+        - nid: 10.148.0.25@o2ib
+          state: NA
+.EE
+.RE
+.SH AVAILABILITY
+.B lnetctl peer
+is part of the
+.BR lnetctl (8)
+utility, distributed as part of the
+.BR lustre (7)
+filesystem package since release 2.7.0.
+.\" Added in commit 2.6.54-14-g79f3a6c680
+.SH SEE ALSO
+.BR lnetctl (8),
+.BR lnetctl-net (8),
+.BR lnetctl-peer_credits (8),
+.BR lnetctl-ping (8),
+.BR lnetctl-discover (8)

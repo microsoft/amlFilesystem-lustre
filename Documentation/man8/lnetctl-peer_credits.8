@@ -1,0 +1,42 @@
+.\" SPDX-License-Identifier: GPL-2.0
+.TH LNETCTL-PEER_CREDITS 8 2026-11-27 Lustre "LNet Configuration Utilities"
+.SH NAME
+lnetctl-peer_credits \- show details on configured peer credits
+.SH SYNOPSIS
+.SY "lnetctl peer show"
+.RB [ --verbose ]
+.YS
+.SH DESCRIPTION
+There is no standalone
+.B lnetctl peer_credits
+command.
+Peer credit details are shown as part of
+.BR "lnetctl-peer" (8)
+.RB \[aq] "peer show --verbose" \[aq],
+which reports, per peer NI:
+.IP \(bu 4
+Peer NID
+.IP \(bu 4
+State
+.IP \(bu 4
+Reference count on the peer
+.IP \(bu 4
+Maximum transmit credits
+.IP \(bu 4
+Available transmit credits
+.IP \(bu 4
+Available router credits
+.IP \(bu 4
+Minimum router credits
+.SH AVAILABILITY
+These statistics have been reported by
+.BR lnetctl (8)
+.RB \[aq] "peer show --verbose" \[aq]
+since release 2.7.0, as part of the
+.BR lustre (7)
+filesystem package.
+.\" Added in commit 2.6.54-13-g0f753ead66
+.SH SEE ALSO
+.BR lnetctl (8),
+.BR lnetctl-peer (8),
+.BR lnetctl-stats (8)

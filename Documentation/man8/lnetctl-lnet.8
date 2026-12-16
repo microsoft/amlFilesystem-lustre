@@ -1,0 +1,63 @@
+.\" SPDX-License-Identifier: GPL-2.0
+.TH LNETCTL-LNET 8 2026-11-27 Lustre "LNet Configuration Utilities"
+.SH NAME
+lnetctl-lnet \- initialize or shut down the LNet Network Interface system
+.SH SYNOPSIS
+.SY "lnetctl lnet"
+.B configure
+.RB [ --all ]
+.YS
+.SY "lnetctl lnet"
+.B unconfigure
+.YS
+.SH DESCRIPTION
+.B lnetctl lnet configure
+brings up the LNet Network Interface (NI) system.
+If the
+.B --all
+option is provided it will load network interfaces defined in the
+modprobe files.
+Otherwise, it does not initialize any networks by default.
+.P
+.B lnetctl lnet unconfigure
+brings down the LNet Network Interface (NI) system, including any
+configured networks.
+.SH OPTIONS
+.TP
+.B --all
+Load the network interfaces defined in the modprobe files.
+Only valid with
+.BR configure .
+.SH EXAMPLES
+Initialize LNet after the modules are loaded:
+.RS
+.EX
+.B # lnetctl lnet configure
+.EE
+.RE
+.P
+Initialize LNet and load networks from the modprobe files:
+.RS
+.EX
+.B # lnetctl lnet configure --all
+.EE
+.RE
+.P
+Shut down LNet:
+.RS
+.EX
+.B # lnetctl lnet unconfigure
+.EE
+.RE
+.SH AVAILABILITY
+.B lnetctl lnet
+is part of the
+.BR lnetctl (8)
+utility, distributed as part of the
+.BR lustre (7)
+filesystem package since release 2.7.0.
+.\" Added in commit 2.6.54-14-g79f3a6c680
+.SH SEE ALSO
+.BR lnetctl (8),
+.BR lnetctl-net (8),
+.BR lctl-network (8)

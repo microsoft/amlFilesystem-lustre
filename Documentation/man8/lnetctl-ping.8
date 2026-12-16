@@ -1,0 +1,59 @@
+.\" SPDX-License-Identifier: GPL-2.0
+.TH LNETCTL-PING 8 2026-11-27 Lustre "LNet Configuration Utilities"
+.SH NAME
+lnetctl-ping \- send an LNet ping to one or more peers
+.SH SYNOPSIS
+.SY "lnetctl ping"
+.RB [ --source " " \fInid\fR]
+.RB [ --timeout " " \fIseconds\fR]
+.RB [ --urgent ]
+.IR nid [, nid ,...]
+.YS
+.SH DESCRIPTION
+.B lnetctl ping
+sends an LNet ping to each of the given NIDs and shows the NIDs each
+peer replies with.
+.SH OPTIONS
+.TP
+.BI --source " nid"
+Local NID to send the ping from.
+By default, LNet selects the source NID.
+.TP
+.BI --timeout " seconds"
+Seconds to wait for the reply (default 1).
+.TP
+.B --urgent
+Send the ping without taking or waiting for LNet transmit credits to the
+peer or on the local network interface.
+Use this to check whether a peer is reachable while other messages hold
+all of the credits to it, for example after the peer has rebooted and
+the messages in flight to it have not yet timed out.
+Only the LNet credits on the sending node are bypassed; an LND with its
+own credits (e.g.\&
+.BR o2iblnd )
+and routers on the path still apply them.
+It requires the Netlink interface of the LNet module.
+.SH EXAMPLES
+.RS
+.EX
+.B # lnetctl ping 10.148.0.8@o2ib
+.B # lnetctl ping --timeout 10 --urgent 10.148.0.8@o2ib
+ping:
+    - primary nid: 10.148.0.8@o2ib
+      Multi-Rail: True
+      peer_ni:
+        - nid: 10.148.0.8@o2ib
+.EE
+.RE
+.SH AVAILABILITY
+.B lnetctl ping
+is part of the
+.BR lnetctl (8)
+utility, distributed as part of the
+.BR lustre (7)
+filesystem package since release 2.11.0.
+.\" Added in commit 2.10.52-21-g7a36afd9df
+.SH SEE ALSO
+.BR lnetctl (8),
+.BR lnetctl-discover (8),
+.BR lnetctl-peer (8)

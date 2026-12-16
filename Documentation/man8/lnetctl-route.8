@@ -1,0 +1,88 @@
+.\" SPDX-License-Identifier: GPL-2.0
+.TH LNETCTL-ROUTE 8 2026-11-27 Lustre "LNet Configuration Utilities"
+.SH NAME
+lnetctl-route \- add, delete, or show LNet routes
+.SH SYNOPSIS
+.SY "lnetctl route add"
+.BR --net " " \fInetwork\fR
+.BR --gateway " " \fInid\fR
+.RB [ --hop " " \fIhopcount\fR]
+.RB [ --priority " " \fIpriority\fR]
+.YS
+.SY "lnetctl route del"
+.BR --net " " \fInetwork\fR
+.BR --gateway " " \fInid\fR
+.YS
+.SY "lnetctl route show"
+.RB [ --net " " \fInetwork\fR]
+.RB [ --gateway " " \fInid\fR]
+.RB [ --hop " " \fIhopcount\fR]
+.RB [ --priority " " \fIpriority\fR]
+.RB [ --verbose ]
+.YS
+.SH DESCRIPTION
+.B lnetctl route add
+adds a route.
+.B lnetctl route del
+deletes a route specified via the network and gateway.
+.B lnetctl route show
+displays all currently configured routes, or filters on the given
+parameters.
+.SH OPTIONS
+.TP
+.BI --net " network"
+Net name (e.g.
+.IR tcp0 ).
+.TP
+.BI --gateway " nid"
+Gateway NID (e.g.
+.IR 10.1.1.2@tcp ).
+.TP
+.BI --hop " hopcount"
+Number of hops to the final destination (1 < hops < 255).
+.TP
+.BI --priority " priority"
+Priority of the route (0 is the highest priority).
+.TP
+.B --verbose
+Display detailed output per route.  Only valid with
+.BR show .
+.SH EXAMPLES
+Add a route:
+.RS
+.EX
+.B # lnetctl route add --net tcp0 --gateway 10.10.10.1@tcp1 --hop 1 \e
+.B   --priority 1
+.EE
+.RE
+.P
+Delete a route:
+.RS
+.EX
+.B # lnetctl route del --net tcp0 --gateway 10.10.10.1@tcp1
+.EE
+.RE
+.P
+Show routes with details:
+.RS
+.EX
+.B # lnetctl route show --verbose
+route:
+    - net: tcp
+      gateway: 192.168.205.131@tcp1
+      hop: 1
+      priority: 0 state: down
+.EE
+.RE
+.SH AVAILABILITY
+.B lnetctl route
+is part of the
+.BR lnetctl (8)
+utility, distributed as part of the
+.BR lustre (7)
+filesystem package since release 2.7.0.
+.\" Added in commit 2.6.54-14-g79f3a6c680
+.SH SEE ALSO
+.BR lnetctl (8),
+.BR lnetctl-net (8),
+.BR lnetctl-routing (8)

@@ -1,0 +1,35 @@
+.\" SPDX-License-Identifier: GPL-2.0
+.TH LNETCTL-DISCOVER 8 2026-11-27 Lustre "LNet Configuration Utilities"
+.SH NAME
+lnetctl-discover \- discover the interfaces of one or more peers
+.SH SYNOPSIS
+.SY "lnetctl discover"
+.RB [ --force ]
+.IR nid [, nid ,...]
+.YS
+.SH DESCRIPTION
+.B lnetctl discover
+discovers the interfaces of the peers with the given NIDs and shows them.
+.SH OPTIONS
+.TP
+.B --force
+Discover the peer again, even if it is already up to date.
+.SH EXAMPLES
+.RS
+.EX
+.B # lnetctl discover 10.148.0.8@o2ib
+.B # lnetctl discover --force 10.148.0.8@o2ib
+.EE
+.RE
+.SH AVAILABILITY
+.B lnetctl discover
+is part of the
+.BR lnetctl (8)
+utility, distributed as part of the
+.BR lustre (7)
+filesystem package since release 2.11.0.
+.\" Added in commit 02de152aeb
+.SH SEE ALSO
+.BR lnetctl (8),
+.BR lnetctl-ping (8),
+.BR lnetctl-peer (8)

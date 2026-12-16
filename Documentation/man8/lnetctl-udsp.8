@@ -1,0 +1,143 @@
+.\" SPDX-License-Identifier: GPL-2.0
+.TH LNETCTL-UDSP 8 2026-11-27 Lustre "LNet Configuration Utilities"
+.SH NAME
+lnetctl-udsp \- add, delete, or show user-defined selection policies
+.SH SYNOPSIS
+.SY "lnetctl udsp add"
+.RB [ --src " " \fInid-range\fR]
+.RB [ --dst " " \fInid-range\fR]
+.RB [ --rte " " \fInid-range\fR]
+.RB [ --priority " " \fIvalue\fR]
+.RB [ --idx " " \fIindex\fR]
+.YS
+.SY "lnetctl udsp del"
+.BR --idx " " \fIindex\fR
+.YS
+.SY "lnetctl udsp show"
+.YS
+.SH DESCRIPTION
+.B lnetctl udsp add
+adds a user-defined selection policy (UDSP).
+.B lnetctl udsp del
+deletes a user-defined selection policy.
+.B lnetctl udsp show
+shows all user-defined selection policies in the system.
+The policies are dumped in YAML form.
+.P
+NID and network matching uses NID-range syntax; see the Lustre manual
+for more detail.
+There are several kinds of UDSP rules, distinguished by which options
+are given:
+.TP
+.B Local network UDSP
+If multiple local networks are available, each one can be assigned a
+priority.
+The one with the highest priority is selected to send on.
+Use
+.B --src
+to specify the network in NID-range syntax (e.g.
+.I tcp0
+or
+.IR tcp[1-3] ).
+.TP
+.B Local NID UDSP
+Assign priority to local NIDs.
+After a local network is chosen, the NI with the highest priority is
+selected.
+Use
+.B --src
+to specify the NID in NID-range syntax (e.g.
+.I 10.1.1.2@tcp
+or
+.IR 10.1.1.*@tcp ).
+.TP
+.B Peer NID UDSP
+Assign priority to peer NIDs.
+The peer NID with the highest priority is selected to send to.
+Use
+.B --dst
+to specify the NID in NID-range syntax (e.g.
+.IR 10.1.1.2@tcp ).
+.TP
+.B NID pair UDSP
+The local NIDs that match the rule are added to a list on the peer NIs
+matching the rule.
+When selecting the peer NI, the one with the local NID being used on its
+list is preferred.
+Use both
+.B --dst
+and
+.B --src
+to specify the NIDs in NID-range syntax.
+.TP
+.B Peer router UDSP
+The router NIDs matching the rule are added to a list on the peer NIs
+matching the rule.
+When sending to a remote peer, the router that has its NID on the peer
+NI list is preferred.
+Use
+.B --dst
+for the peer NID and
+.B --rte
+for the router NID, both in NID-range syntax.
+.SH OPTIONS
+.TP
+.BI --src " nid-range"
+Source network or NID, in NID-range syntax.
+.TP
+.BI --dst " nid-range"
+Destination (peer) NID, in NID-range syntax.
+.TP
+.BI --rte " nid-range"
+Router NID, in NID-range syntax.
+.TP
+.BI --priority " value"
+Optional priority value in [0-255], 0 as the highest.
+.TP
+.BI --idx " index"
+The index of where to insert the rule.
+By default, append to the end of the list.
+With
+.BR del ,
+the index of the rule to delete.
+.SH EXAMPLES
+Add a local network UDSP:
+.RS
+.EX
+.B # lnetctl udsp add --src tcp --priority 1
+.EE
+.RE
+.P
+Delete a UDSP:
+.RS
+.EX
+.B # lnetctl udsp del --idx 0
+.EE
+.RE
+.P
+Show UDSPs:
+.RS
+.EX
+.B # lnetctl udsp show
+udsp:
+    - idx: 0
+    src: tcp
+    dst: NA
+    rte: NA
+    action:
+        priority: 0
+.EE
+.RE
+.SH AVAILABILITY
+.B lnetctl udsp
+is part of the
+.BR lnetctl (8)
+utility, distributed as part of the
+.BR lustre (7)
+filesystem package since release 2.14.51.
+.\" Added in commit adb73693529d
+.SH SEE ALSO
+.BR lnetctl (8),
+.BR lnetctl-net (8),
+.BR lnetctl-peer (8),
+.BR lnetctl-route (8)
