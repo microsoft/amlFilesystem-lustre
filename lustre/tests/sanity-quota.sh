@@ -117,6 +117,9 @@ resetquota() {
 		error "resetquota: wrong quota type '$1' passed"
 
 	resetquota_one "$1" "$2"
+
+	# give a chance to slave to release space
+	sleep 1
 }
 
 quota_scan() {
@@ -406,6 +409,8 @@ reset_quota_settings() {
 	is_project_quota_supported &&
 		$LFS setquota -P -b 0 -B 0 -i 0 -I 0 $MOUNT ||
 			error "failed to reset default project quota"
+
+	sleep 1
 }
 
 get_quota_on_qsd() {
