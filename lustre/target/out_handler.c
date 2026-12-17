@@ -71,6 +71,8 @@ static int out_create(struct tgt_session_info *tsi)
 	if (req_capsule_req_need_swab(tsi->tsi_pill))
 		lustre_swab_obdo(wobdo);
 	lustre_get_wire_obdo(NULL, lobdo, wobdo);
+	/* la_from_obdo() sets only flagged fields: drop the last update's */
+	memset(attr, 0, sizeof(*attr));
 	la_from_obdo(attr, lobdo, lobdo->o_valid);
 
 	/* reject an unknown file type */

@@ -750,6 +750,8 @@ static int update_recovery_create(const struct lu_env *env,
 		lustre_swab_obdo(wobdo);
 
 	lustre_get_wire_obdo(NULL, lobdo, wobdo);
+	/* la_from_obdo() sets only flagged fields: drop the last update's */
+	memset(attr, 0, sizeof(*attr));
 	la_from_obdo(attr, lobdo, lobdo->o_valid);
 
 	/* reject an unknown file type */

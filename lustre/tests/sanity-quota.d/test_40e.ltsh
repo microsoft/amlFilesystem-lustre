@@ -1,0 +1,85 @@
+# ---
+# summary: cross-MDT rename of a directory at its project inode limit
+# jira: LU-21654
+# description: >
+#   out_create() used a per-thread attr that kept the project ID of the
+#   object the OUT thread had read before, so the create of a plain
+#   update llog on a remote MDT was charged to the project of the
+#   directory being renamed.  With that project at its inode limit the
+#   create failed with -EDQUOT, and the rename returned an error with
+#   its local updates already applied, leaving a dangling name.
+# keywords: [quota, dne, out, llog, rename]
+# duration: 60
+# requires:
+#   mdtcount: 2
+#   mds1_version: 2.17.90.1
+#   client_version: 2.17.90.1
+#   reason: remote update llog create charged to a project quota
+# modifies: [quota]
+# observes: []
+# ...
+
+# sub_test_40e WORKER COUNT: COUNT times, make a directory on some MDT under
+# a parent on another, give it a project of its own with a 1-inode hard
+# limit, and rename it under a parent on a third.
+sub_test_40e() {
+	local worker=$1
+	local count=$2
+	local i
+
+	for ((i = 0; i < count; i++)); do
+		local a=$((RANDOM % MDSCOUNT))
+		local b=$((RANDOM % MDSCOUNT))
+		local c=$(((a + 1 + RANDOM % (MDSCOUNT - 1)) % MDSCOUNT))
+		local prjid=$((TSTPRJID + 100 + worker))
+		local name=d$worker.$i
+		local src=$DIR/$tdir/p$a/$name
+		local dst=$DIR/$tdir/p$c/$name
+
+		$LFS mkdir -i $b $src || error "mkdir $src on MDT$b failed"
+		$LFS project -sp $prjid $src ||
+			error "set project of $src failed"
+		$LFS setquota -p $prjid -b 0 -B 0 -i 0 -I 1 $DIR ||
+			error "set inode limit of project $prjid failed"
+		mv -T $src $dst ||
+			error "rename $name MDT$a to MDT$c (on MDT$b) failed"
+		[[ ! -e $src ]] || error "$src is still there"
+		[[ -d $dst ]] || error "$dst is not a directory"
+		rmdir $dst || error "rmdir $dst failed"
+		$LFS setquota -p $prjid -b 0 -B 0 -i 0 -I 0 $DIR ||
+			error "clear inode limit of project $prjid failed"
+	done
+}
+
+test_40e() {
+	is_project_quota_supported || skip "Project quota is not supported"
+
+	local workers=4
+	local count=50
+	local pids=()
+	local rc=0
+	local i
+
+	setup_quota_test || error "setup quota failed with $?"
+	set_mdt_qtype $QTYPE || error "enable mdt quota failed"
+
+	for ((i = 0; i < MDSCOUNT; i++)); do
+		$LFS mkdir -i $i $DIR/$tdir/p$i || error "mkdir p$i failed"
+	done
+
+	for ((i = 0; i < workers; i++)); do
+		stack_trap "resetquota_one -p $((TSTPRJID + 100 + i))"
+		sub_test_40e $i $count &
+		pids+=($!)
+	done
+	for i in "${pids[@]}"; do
+		wait $i || rc=$?
+	done
+	(( rc == 0 )) || error "a rename under a project inode limit failed"
+
+	# a half-done rename leaves a name with no object
+	for ((i = 0; i < MDSCOUNT; i++)); do
+		ls -l $DIR/$tdir/p$i > /dev/null ||
+			error "p$i holds a name it cannot stat"
+	done
+}
