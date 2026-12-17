@@ -341,6 +341,14 @@ and
 print nothing too: the target holds the master inode's link count and
 times, where a walk reports the directory's own, counted over every stripe.
 .LP
+A directory with no default layout of its own is compared against ROOT's, as
+a walk does, read from the
+.B trusted.lov
+of ROOT on MDT0000.
+Another MDT does not hold ROOT, so a scan of it compares stripe count 0 and
+stripe size 0, and when ROOT has a layout the layout options can answer
+differently from a walk there.
+.LP
 .I fp_max_depth
 may be 0, as
 .BR llapi_find_param_alloc (3)

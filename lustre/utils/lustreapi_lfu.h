@@ -144,5 +144,7 @@ int scan_device_lfu_rec(struct llapi_scan *lfu,
 			const struct llapi_scan_inode *li,
 			struct llapi_scan_rec *rec);
 int scan_device_lfu_root(const struct llapi_scan *lfu, struct lu_fid *root);
+const void *scan_device_lfu_root_lov(const struct llapi_scan *lfu,
+				     __u32 *size);
 
 #endif /* _LUSTREAPI_LFU_H_ */

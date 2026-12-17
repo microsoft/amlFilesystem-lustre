@@ -1161,6 +1161,9 @@ int scan_device_target(const char *device, struct llapi_scan_tgt *tgt)
 		return rc;
 	}
 	be->sb_close(handle);
+	/* freed with the handle */
+	tgt->tt_root_lov = NULL;
+	tgt->tt_root_lovsize = 0;
 
 	return 0;
 }
@@ -1864,6 +1867,20 @@ int scan_device_lfu_root(const struct llapi_scan *lfu, struct lu_fid *root)
 	if (fid_is_zero(root))
 		*root = LU_ROOT_FID;
 	return 0;
+}
+
+/* ROOT's trusted.lov as on disk, or NULL: valid until the stream closes */
+const void *scan_device_lfu_root_lov(const struct llapi_scan *lfu,
+				     __u32 *size)
+{
+	const struct lfu_dev *ld;
+
+	*size = 0;
+	if (lfu == NULL || lfu->lf_ops != &lfu_dev_ops)
+		return NULL;
+	ld = lfu->lf_priv;
+	*size = ld->ld_dev.sd_tgt_info.tt_root_lovsize;
+	return ld->ld_dev.sd_tgt_info.tt_root_lov;
 }
 
 /**

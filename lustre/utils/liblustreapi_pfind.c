@@ -4017,6 +4017,9 @@ struct find_device_state {
 	struct scan_names	*fds_names;
 	/* ROOT as the scan found it: an IGIF on a filesystem before 2.4 */
 	struct lu_fid		 fds_root;
+	/* ROOT's layout, NULL if none, while a target's stream is open */
+	const void		*fds_root_lov;
+	__u32			 fds_root_lovsize;
 	bool			 fds_printf_path; /* -printf has a %p */
 	__u64			 fds_got;	/* the scan's lfsp_got */
 	bool			 fds_by_fid;	/* an OST, with no mount */
@@ -4655,6 +4658,34 @@ static int find_rec_layout(const struct llapi_scan_rec *rec,
 }
 
 /*
+ * llite gives a directory with no default layout of its own ROOT's one
+ * (ll_dir_getstripe_default()), so a walk compares that.  Do the same,
+ * for namespace directories only: an internal one never inherits it.
+ *
+ * Return: true with @inh set to @rec carrying ROOT's layout.
+ */
+static bool find_rec_root_lov(const struct llapi_scan_rec *rec,
+			      const struct find_device_state *st,
+			      struct llapi_scan_rec *inh)
+{
+	if (st->fds_root_lov == NULL || rec->lfsr_lmm != NULL ||
+	    !find_asks_layout(st->fds_param) ||
+	    ((rec->lfsr_valid & LLAPI_SCAN_CLASS) &&
+	     rec->lfsr_class != LLAPI_SCAN_CLS_VISIBLE) ||
+	    !(rec->lfsr_stx.stx_mask & STATX_MODE) ||
+	    !S_ISDIR(rec->lfsr_stx.stx_mode) ||
+	    ((rec->lfsr_valid & LLAPI_SCAN_FID) &&
+	     lu_fid_eq(&rec->lfsr_fid, &st->fds_root)))
+		return false;
+
+	*inh = *rec;
+	inh->lfsr_lmm = st->fds_root_lov;
+	inh->lfsr_lmmsize = st->fds_root_lovsize;
+	inh->lfsr_valid |= LLAPI_SCAN_LAYOUT;
+	return true;
+}
+
+/*
  * Where the Lustre mount at @mnt is rooted: the filesystem root, or the
  * directory a fileset in the mount source ("mgs:/fsname/sub") or a nodemap
  * gives it.  The FID as it is: a directory from before 2.4, the root of an
@@ -4849,6 +4880,7 @@ static int find_device_cb(const struct llapi_scan_rec *rec, void *data)
 	unsigned int maxc = ARRAY_SIZE(small_cands);
 	struct find_ctx fc = { 0 };
 	struct llapi_scan_rec one;
+	struct llapi_scan_rec inh;
 	char name[NAME_MAX + 1];
 	unsigned int entry = 0;
 	int checked_type = 0;
@@ -4904,6 +4936,8 @@ static int find_device_cb(const struct llapi_scan_rec *rec, void *data)
 		}
 	}
 
+	if (find_rec_root_lov(rec, st, &inh))
+		rec = &inh;
 	if (find_rec_layout(rec, param)) {
 		st->fds_undecided++;
 		return 0;
@@ -5104,6 +5138,8 @@ static int find_device_scan(const char *target, struct llapi_scan_param *sp,
 	llapi_scan_info(lfu, &info);
 	if (chk->tc_root != NULL)
 		scan_device_lfu_root(lfu, chk->tc_root);
+	st->fds_root_lov = scan_device_lfu_root_lov(lfu,
+						    &st->fds_root_lovsize);
 
 	/* what the caller needs the target to be, from the label just read */
 	if (chk->tc_label != NULL)
@@ -5165,6 +5201,7 @@ static int find_device_scan(const char *target, struct llapi_scan_param *sp,
 
 	free(buf);
 out_close:
+	st->fds_root_lov = NULL;
 	rc2 = llapi_scan_close(lfu, &sum);
 	/*
 	 * The chunks' errors are the objects the backend skipped, already

@@ -11,6 +11,7 @@
  *
  * What this file knows is ext4.  What an LMA means is liblustreapi's, on the
  * other side of struct llapi_scan_sink, except ROOT's FID (tt_root).
+ * ROOT's layout (tt_root_lov) is passed on as it is on disk.
  *
  * Author: Hiroshi Nishida <hnishida@thelustrecollective.com>
  */
@@ -54,6 +55,7 @@ struct scan_ldiskfs_tgt {
 	ext2_filsys	 st_fs;		/* geometry, and the shared bitmap */
 	char		*st_device;
 	unsigned int	 st_groups_per_chunk;
+	void		*st_root_lov;	/* tt_root_lov */
 };
 
 struct scan_ldiskfs_worker {
@@ -167,10 +169,14 @@ const __u32 scan_ldiskfs_abi = LLAPI_SCAN_BACKEND_ABI;
 /*
  * The FID of ROOT, read by name: its LMA, or the IGIF of its inode on a
  * filesystem from before 2.4 that has none.  LU_ROOT_FID if there is no
- * ROOT, as on an OST.
+ * ROOT, as on an OST.  Also ROOT's trusted.lov into tt_root_lov, if it has
+ * one, freed by scan_ldiskfs_close().
  */
-static void scan_ldiskfs_root(ext2_filsys fs, struct lu_fid *fid)
+static void scan_ldiskfs_root(struct scan_ldiskfs_tgt *t,
+			      struct llapi_scan_tgt *tgt)
 {
+	ext2_filsys fs = t->st_fs;
+	struct lu_fid *fid = &tgt->tt_root;
 	struct ext2_xattr_handle *h = NULL;
 	struct ext2_inode inode;
 	struct lustre_mdt_attrs *lma;
@@ -195,6 +201,11 @@ static void scan_ldiskfs_root(ext2_filsys fs, struct lu_fid *fid)
 		fid->f_seq = __le64_to_cpu(lma->lma_self_fid.f_seq);
 		fid->f_oid = __le32_to_cpu(lma->lma_self_fid.f_oid);
 		fid->f_ver = __le32_to_cpu(lma->lma_self_fid.f_ver);
+	}
+	/* the default layout a directory without its own one is given */
+	if (ext2fs_xattr_get(h, XATTR_NAME_LOV, &t->st_root_lov, &len) == 0) {
+		tgt->tt_root_lov = t->st_root_lov;
+		tgt->tt_root_lovsize = len;
 	}
 out:
 	if (val != NULL)
@@ -237,7 +248,7 @@ int scan_ldiskfs_open(const char *device, void **tgtp,
 	memset(tgt, 0, sizeof(*tgt));
 	scan_ldiskfs_label(t->st_fs->super, tgt);
 	memcpy(tgt->tt_uuid, t->st_fs->super->s_uuid, sizeof(tgt->tt_uuid));
-	scan_ldiskfs_root(t->st_fs, &tgt->tt_root);
+	scan_ldiskfs_root(t, tgt);
 	tgt->tt_chunks = (t->st_fs->group_desc_count +
 			  t->st_groups_per_chunk - 1) / t->st_groups_per_chunk;
 
@@ -257,6 +268,8 @@ void scan_ldiskfs_close(void *tgt)
 
 	if (t == NULL)
 		return;
+	if (t->st_root_lov != NULL)
+		ext2fs_free_mem(&t->st_root_lov);
 	if (t->st_fs != NULL)
 		ext2fs_close_free(&t->st_fs);
 	free(t->st_device);

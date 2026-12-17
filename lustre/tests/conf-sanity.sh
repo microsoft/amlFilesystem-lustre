@@ -13857,7 +13857,8 @@ test_300d() {
 	local preds=("-type f" "--size +0" "--uid 0" "-mtime -1" "--links 2"
 		     "--stripe-count 2" "--layout mdt" "--component-count 2"
 		     "--foreign" "! --foreign" "--foreign=none -type d"
-		     "! --foreign -type d")
+		     "! --foreign -type d" "-type d --stripe-count 2"
+		     "-type d --stripe-count 1")
 	local p i out rc
 
 	stack_trap "rm -f $TMP/$tfile.*"
@@ -13881,6 +13882,11 @@ test_300d() {
 	if $LFS project -p 1000 $DIR/$tdir/file 2>/dev/null; then
 		preds+=("--projid 1000")
 	fi
+	# a directory without a default layout of its own has ROOT's
+	mkdir $DIR/$tdir/dc1 || error "mkdir dc1 failed"
+	$LFS setstripe -c 1 $DIR/$tdir/dc1 || error "setstripe dc1 failed"
+	save_layout_restore_at_exit $MOUNT
+	$LFS setstripe -c 2 $MOUNT || error "setstripe $MOUNT failed"
 
 	# the walk's answers, as FIDs, before the targets go down
 	$LFS find $DIR/$tdir -printf "%LF\n" | sort -u > $tree
@@ -13905,6 +13911,12 @@ test_300d() {
 		diff -u $walk.$i $dev.$i ||
 			error "'${preds[i]}' differs between walk and scan"
 	done
+
+	# an internal directory never inherits ROOT's layout
+	p="-type d --stripe-count 2 --print-fid"
+	do_facet mds1 "$LFS find --device $mdt1 $p" | sort > $dev.vis
+	do_facet mds1 "$LFS find --device $mdt1 --internal $p" | sort > $dev.int
+	diff -u $dev.vis $dev.int || error "an internal directory has ROOT's"
 
 	# a file under its second name, reported once
 	do_facet mds1 "$LFS find --device $mdt1 -name hl2 -printf '%LF\n'" \

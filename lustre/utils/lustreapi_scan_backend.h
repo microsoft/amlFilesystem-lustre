@@ -11,8 +11,8 @@
  * what the bytes mean stays in liblustreapi, so a second backend is a second
  * reader and not a second copy of that.  It is also what keeps libext2fs
  * out of the library: the ldiskfs backend is dlopen'ed, as mount.lustre
- * does.  The one exception is tt_root, ROOT's FID, which the backend reads
- * from ROOT's LMA when the target is opened.
+ * does.  The exceptions are tt_root and tt_root_lov, ROOT's FID and layout,
+ * which the backend reads from ROOT when the target is opened.
  *
  * Control is inverted relative to a next()/read() iterator: the backend walks
  * one chunk of its id space and calls the sink per object.
@@ -129,6 +129,10 @@ struct llapi_scan_tgt {
 	__u64	tt_chunks;		/* units of work */
 	/* the filesystem's UUID, or zero where the backend has none */
 	__u8	tt_uuid[16];
+	/* ROOT's trusted.lov as on disk, NULL if none; kept until sb_close() */
+	const void *tt_root_lov;
+	__u32	tt_root_lovsize;
+	__u32	tt_padding;
 };
 
 /**
@@ -180,7 +184,7 @@ struct llapi_scan_backend {
  * built with as scan_ldiskfs_abi, and a plugin built with another is refused
  * rather than read with the wrong layout.  Change it with any of them.
  */
-#define LLAPI_SCAN_BACKEND_ABI	3
+#define LLAPI_SCAN_BACKEND_ABI	4
 
 /* The ldiskfs entry points, for the build that links them in. */
 extern const __u32 scan_ldiskfs_abi;

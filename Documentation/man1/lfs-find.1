@@ -931,6 +931,9 @@ Only an MDT answers the layout options, such as
 and
 .BR --stripe-count ,
 so a sweep that reads an MDT skips the OSTs of its filesystem.
+A directory with no default layout of its own is compared against the layout
+of ROOT only on MDT0000; on another MDT against stripe count 0, where a walk
+sees the layout of ROOT.
 With no MDT of the filesystem to read, or with
 .BR --ost ,
 each OST fails as one that cannot answer them.
