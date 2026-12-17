@@ -159,6 +159,14 @@ __llog_update_record_size(size_t records_size)
 			sizeof(struct llog_rec_tail), 8);
 }
 
+/* whether an update llog record of @reclen fits one llog chunk, leaving
+ * either no tail or room for a padding record
+ */
+static inline bool llog_update_record_fits(size_t reclen, __u32 chunk_size)
+{
+	return reclen + LLOG_MIN_REC_SIZE <= chunk_size || reclen == chunk_size;
+}
+
 static inline size_t
 llog_update_record_size(const struct llog_update_record *lur)
 {
@@ -311,6 +319,8 @@ struct top_multiple_thandle {
 	int			tmt_result;
 	__u32			tmt_magic;
 	size_t			tmt_record_size;
+	/* largest single update (op + params), see sub_updates_write() */
+	size_t			tmt_max_update_size;
 	__u32			tmt_committed:1;
 };
 
@@ -697,12 +707,15 @@ int tur_update_extend(struct thandle_update_records *tur,
 ({									\
 	struct top_thandle *top_th;					\
 	struct top_multiple_thandle *tmt;				\
+	size_t __size;							\
 									\
 	top_th = container_of(th, struct top_thandle, tt_super);	\
 									\
 	LASSERT(top_th->tt_multiple_thandle != NULL);			\
 	tmt = top_th->tt_multiple_thandle;				\
-	tmt->tmt_record_size +=						\
-		update_records_##name##_size(env, __VA_ARGS__);		\
+	__size = update_records_##name##_size(env, __VA_ARGS__);	\
+	tmt->tmt_record_size += __size;					\
+	if (__size > tmt->tmt_max_update_size)				\
+		tmt->tmt_max_update_size = __size;			\
 })
 #endif

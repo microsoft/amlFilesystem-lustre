@@ -80,22 +80,26 @@ static void top_multiple_thandle_dump(struct top_multiple_thandle *tmt,
  * @record: update records being written
  * @sub_th: sub transaction handle
  * @record_size: total update record size
+ * @max_update_size: largest single update (op + params)
  *
  * Declare Write updates llog records to the sub device during distribute
  * transaction.
  *
  * Return:
  * * %0 if writing succeeds
+ * * %-EFBIG if an update does not fit one llog chunk
  * * %negative errno if writing fails
  */
 static int sub_declare_updates_write(const struct lu_env *env,
 				     struct llog_update_record *record,
-				     struct thandle *sub_th, size_t record_size)
+				     struct thandle *sub_th, size_t record_size,
+				     size_t max_update_size)
 {
 	struct llog_ctxt	*ctxt;
 	struct llog_handle	*lgh;
 	struct dt_device	*dt = sub_th->th_dev;
 	int			left = record_size;
+	size_t reclen;
 	int rc;
 
 	/* If ctxt is NULL, it means not need to write update,
@@ -109,6 +113,20 @@ static int sub_declare_updates_write(const struct lu_env *env,
 	if (!lgh) {
 		llog_ctxt_put(ctxt);
 		return 0;
+	}
+
+	/* sub_updates_write() splits only between updates and params,
+	 * refuse an update that cannot fit one llog record before anything
+	 * is executed
+	 */
+	reclen = __llog_update_record_size(
+			__update_records_size(max_update_size));
+	if (!llog_update_record_fits(reclen, ctxt->loc_chunk_size)) {
+		rc = -EFBIG;
+		CDEBUG(D_INFO, "%s: update size %zu exceeds llog chunk %u: rc = %d\n",
+		       dt->dd_lu_dev.ld_obd->obd_name, max_update_size,
+		       ctxt->loc_chunk_size, rc);
+		GOTO(out_put, rc);
 	}
 
 	rc = llog_declare_add(env, lgh, &record->lur_hdr, sub_th);
@@ -200,8 +218,7 @@ static int sub_updates_write(const struct lu_env *env,
 	 */
 
 	reclen = record->lur_hdr.lrh_len;
-	if (reclen + LLOG_MIN_REC_SIZE <= ctxt->loc_chunk_size ||
-	    reclen == ctxt->loc_chunk_size) {
+	if (llog_update_record_fits(reclen, ctxt->loc_chunk_size)) {
 		OBD_ALLOC_PTR(stc);
 		if (stc == NULL)
 			GOTO(llog_put, rc = -ENOMEM);
@@ -250,8 +267,7 @@ static int sub_updates_write(const struct lu_env *env,
 
 		reclen = __llog_update_record_size(
 				__update_records_size(next - start));
-		if ((reclen + LLOG_MIN_REC_SIZE <= ctxt->loc_chunk_size ||
-		     reclen == ctxt->loc_chunk_size) &&
+		if (llog_update_record_fits(reclen, ctxt->loc_chunk_size) &&
 		    !eof) {
 			cur = next;
 
@@ -262,6 +278,18 @@ static int sub_updates_write(const struct lu_env *env,
 				 record->lur_update_rec.ur_param_count)
 				param_count++;
 			continue;
+		}
+
+		/* a single update or param does not fit a chunk: no progress,
+		 * must have been refused by sub_declare_updates_write()
+		 */
+		if (update_count == last_update_count &&
+		    param_count == last_param_count) {
+			rc = -EFBIG;
+			CERROR("%s: update record item too big for chunk %u: rc = %d\n",
+			       dt->dd_lu_dev.ld_obd->obd_name,
+			       ctxt->loc_chunk_size, rc);
+			GOTO(llog_put, rc);
 		}
 
 		lur->lur_update_rec.ur_update_count = update_count -
@@ -645,7 +673,8 @@ static int declare_updates_write(const struct lu_env *env,
 			continue;
 
 		rc = sub_declare_updates_write(env, record, st->st_sub_th,
-					       tmt->tmt_record_size);
+					       tmt->tmt_record_size,
+					       tmt->tmt_max_update_size);
 		if (rc < 0)
 			break;
 	}

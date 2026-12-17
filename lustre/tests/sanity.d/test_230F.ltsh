@@ -1,0 +1,69 @@
+# ---
+# summary: migrate a dir with files whose updates exceed llog chunk
+# jira: LU-19192
+# description: >
+#   A single update of a distributed transaction (op + params) larger
+#   than an update llog chunk (32K), e.g. the xattr_set of a > 32K
+#   xattr or LOV to the target MDT, made sub_updates_write() append
+#   empty update records until the transaction ran out of credits.
+#   Such an update now fails with -EFBIG at declaration, and the
+#   migration of the file falls back to moving only its name, so the
+#   directory migration completes.
+# keywords: [target, mdd, llog, dne, migrate, xattr, overstriping]
+# requires:
+#   mdtcount: 2
+#   mds1_version: 2.17.90
+#   client_version: 2.17.90
+#   reason: large update migration
+# modifies: []
+# observes: []
+# ...
+
+test_230F() {
+	local val=$(head -c 40000 /dev/zero | tr '\0' a)
+	local count
+	local f
+
+	test_mkdir -i 0 -c 1 $DIR/$tdir || error "mkdir $tdir failed"
+	touch $DIR/$tdir/xattr || error "touch failed"
+	setfattr -n user.big -v $val $DIR/$tdir/xattr ||
+		skip "MDT does not support large xattrs"
+	# setstripe may get fewer stripes across an OST sequence rollover
+	for f in 1 2; do
+		rm -f $DIR/$tdir/lov
+		$LFS setstripe -C 2000 $DIR/$tdir/lov ||
+			error "setstripe failed"
+		count=$($LFS getstripe -c $DIR/$tdir/lov)
+		(( count == 2000 )) && break
+	done
+	(( count == 2000 )) || error "lov has $count stripes, not 2000"
+	for f in a b c d e; do
+		touch $DIR/$tdir/$f || error "touch $f failed"
+	done
+
+	# updates > llog chunk: the inode stays, the name moves
+	$LFS migrate -m 1 $DIR/$tdir || error "migrate failed"
+	(( $($LFS getdirstripe -i $DIR/$tdir) == 1 )) ||
+		error "$tdir not on MDT0001"
+	(( $($LFS getdirstripe -c $DIR/$tdir) <= 1 )) ||
+		error "$tdir migration not completed"
+	for f in a b c d e; do
+		(( $($LFS getstripe -m $DIR/$tdir/$f) == 1 )) ||
+			error "$f not migrated to MDT0001"
+	done
+	for f in xattr lov; do
+		(( $($LFS getstripe -m $DIR/$tdir/$f) == 0 )) ||
+			error "$f inode not left on MDT0000"
+	done
+	[[ "$(getfattr --only-values -n user.big $DIR/$tdir/xattr)" == \
+	   "$val" ]] || error "user.big changed"
+	(( $($LFS getstripe -c $DIR/$tdir/lov) == count )) ||
+		error "lov stripe count changed"
+
+	# xattr on a striped dir is logged for the remote stripe too
+	test_mkdir -i 0 -c 2 $DIR/$tdir/striped || error "mkdir striped failed"
+	setfattr -n user.big -v $val $DIR/$tdir/striped 2>&1 |
+		grep "Argument list too long" ||
+		error "setfattr on striped dir did not fail with E2BIG"
+	touch $DIR/$tdir/striped/$tfile || error "MDT not writable"
+}

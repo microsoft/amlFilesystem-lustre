@@ -2597,6 +2597,12 @@ stop:
 	if (rc == -EAGAIN && retried++ < MAX_TRANS_RETRIED)
 		GOTO(retry, retried);
 
+	/* -EFBIG: the xattr does not fit a distributed update (striped dir),
+	 * setxattr(2) reports a value over the fs limit as E2BIG
+	 */
+	if (rc == -EFBIG)
+		rc = -E2BIG;
+
 	/* the components of a file without mirrors were renumbered as
 	 * mirror 1, so update the component id of their objects, as a
 	 * merge does

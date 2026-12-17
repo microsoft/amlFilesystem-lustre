@@ -5236,6 +5236,19 @@ out:
 	if (rc == -EAGAIN && retried++ < MAX_TRANS_RETRIED)
 		GOTO(retry, retried);
 
+	/* an update (e.g. a > 32K xattr or LOV) does not fit the update log:
+	 * leave a file where it is and move only the name; a directory left
+	 * behind would leave its subtree unmigrated, so fail
+	 */
+	if (rc == -EFBIG && !spec->sp_migrate_nsonly &&
+	    !S_ISDIR(mdd_object_type(sobj))) {
+		CWARN("%s: "DFID"/"DNAME" updates too large, migrate only dentry: rc = %d\n",
+		      mdd2obd_dev(mdd)->obd_name, PFID(mdd_object_fid(spobj)),
+		      encode_fn_luname(sname), rc);
+		spec->sp_migrate_nsonly = 1;
+		GOTO(retry, rc);
+	}
+
 	RETURN(rc);
 }
 
