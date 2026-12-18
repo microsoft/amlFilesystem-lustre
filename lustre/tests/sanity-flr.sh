@@ -72,8 +72,11 @@ stop_osts() {
 		stop ost$idx
 	done
 
+	# an OST alone on its OSS gets no reply, so the import stays in
+	# CONNECTING instead of DISCONN
 	for idx in "$@"; do
-		wait_osc_import_state client ost$idx "\(DISCONN\|IDLE\)"
+		wait_osc_import_state client ost$idx \
+			"\(DISCONN\|IDLE\|CONNECTING\)"
 	done
 }
 
@@ -1701,6 +1704,12 @@ run_test 29 "FIEMAP and data_version of mirror do not wait for stopped OST"
 
 test_31() {
 	local tf=$DIR/$tfile
+	local p="$TMP/$TESTSUITE-$TESTNAME.parameters"
+
+	# an IDLE import reconnects before failing the glimpse over (LU-18154)
+	save_lustre_params client "osc.$FSNAME-*.idle_timeout" > $p
+	stack_trap "restore_lustre_params < $p; rm -f $p"
+	$LCTL set_param osc.$FSNAME-*.idle_timeout=0
 
 	$LFS mirror create -N -o 0 -N -o 1 $tf ||
 		error "creating mirrored file $tf failed"
