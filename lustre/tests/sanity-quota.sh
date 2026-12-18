@@ -394,7 +394,10 @@ reset_quota_settings() {
 	[[ $(id -u $TSTUSR2) == $TSTID2 ]] || resetquota_one -u $TSTID2
 	resetquota_one -g $TSTUSR2
 	[[ $(id -g $TSTUSR2) == $TSTID2 ]] || resetquota_one -g $TSTID2
-	is_project_quota_supported && resetquota_one -p $TSTPRJID
+	if is_project_quota_supported; then
+		resetquota_one -p $TSTPRJID
+		resetquota_one -p $TSTPRJID2
+	fi
 
 	$LFS setquota -U -b 0 -B 0 -i 0 -I 0 $MOUNT ||
 		error "failed to reset default user quota"
