@@ -1327,14 +1327,6 @@ test_30b() {
 }
 run_test 30b "Remove failover nids"
 
-test_31() { # bug 10734
-	load_modules
-	# ipaddr must not exist
-	$MOUNT_CMD 4.3.2.1@tcp:/lustre $MOUNT || true
-	cleanup || error "cleanup failed with rc $?"
-}
-run_test 31 "Connect to non-existent node (shouldn't crash)"
-
 
 #
 # This is not really a test but a tool to create new disk

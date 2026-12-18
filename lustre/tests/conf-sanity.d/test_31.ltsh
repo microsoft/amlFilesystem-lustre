@@ -1,0 +1,24 @@
+# ---
+# summary: Connect to non-existent node (shouldn't crash)
+# jira: LU-20869
+# commit:
+#   - '113303973ec9 ("land b1_5 onto HEAD")'
+# description: >
+#   Mount from an MGS NID that does not exist and check that the client
+#   fails the mount without crashing (bug 10734).  The MGC's wait for
+#   the security log is shortened, as nothing can answer it.
+# keywords: [mgc, mount]
+# duration: 140
+# start: stopped
+# end: stopped
+# ...
+test_31() {
+	load_modules
+	(( CLIENT_VERSION < $(version_code 2.17.63) )) ||
+		$LCTL set_param fail_loc=MGC_SHORT_SPTLRPC ||
+		error "cannot shorten MGC security log wait"
+	# ipaddr must not exist
+	$MOUNT_CMD 4.3.2.1@tcp:/lustre $MOUNT || true
+	$LCTL set_param fail_loc=0
+	cleanup || error "cleanup failed with rc $?"
+}
