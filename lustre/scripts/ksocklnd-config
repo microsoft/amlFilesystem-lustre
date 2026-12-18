@@ -195,8 +195,12 @@ fi
 # Extract comma-separated interfaces from the argument
 j=0
 declare -a interfaces
+declare -A seen
 for i in $(echo $iface_args | sed "s/,/ /g")
 do
+	[[ -n ${seen[$i]} ]] && continue
+	seen[$i]=1
+
 	# verify that the interface exists
 	ipv4_addr=$(/sbin/ip -o -4 addr list $i 2>&- | awk '{print $4}' | cut -d/ -f1)
 	ipv6_addr=$(/sbin/ip -o -6 addr list $i 2>&- | awk '{print $4}' | cut -d/ -f1)
