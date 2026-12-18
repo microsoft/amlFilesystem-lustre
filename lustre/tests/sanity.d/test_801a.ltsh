@@ -1,0 +1,90 @@
+# ---
+# summary: write barrier user interfaces and stat machine
+# jira: LU-15311
+# description: >
+#   Walk the write barrier through freezing, frozen, expired, thawing,
+#   thawed and failed.  The MGS delay makes freezing_p1 last long
+#   enough to be seen.  It is applied once, so a late status query
+#   cannot see freezing_p2 after a second delay.  Clearing fail_loc
+#   ends the delay.
+# commit:
+#   - '3afede2b8186 ("LU-8900 snapshot: user interface for write barrier on MDT")'
+#   - 'e5b704eb23b8 ("LU-9560 tests: sanity test_801a sleeps more time")'
+#   - '96771280b330 ("LU-11873 tests: Increase barrier freeze time")'
+# keywords: [barrier, mgs, snapshot]
+# duration: 50
+# requires:
+#   mds1_version: v2_9_54-27-g3afede2b8186
+#   client_version: 2.17.63.106
+#   reason: write barrier
+# modifies: [fail_loc, tunables, debug]
+# observes: []
+# ...
+
+test_801a() {
+	prep_801
+
+	echo "Start barrier_freeze at: $(date)"
+	#define CFS_FAIL_ONCE|OBD_FAIL_BARRIER_DELAY	0x80002202
+	do_facet mgs $LCTL set_param fail_val=15 fail_loc=0x80002202
+	# Do not reduce barrier time - See LU-11873
+	do_facet mgs $LCTL barrier_freeze $FSNAME 20 &
+
+	sleep 2
+	local b_status=$(barrier_stat)
+	echo "Got barrier status at: $(date)"
+	[ "$b_status" = "'freezing_p1'" ] ||
+		error "(1) unexpected barrier status $b_status"
+
+	do_facet mgs $LCTL set_param fail_val=0 fail_loc=0
+	wait
+	b_status=$(barrier_stat)
+	[ "$b_status" = "'frozen'" ] ||
+		error "(2) unexpected barrier status $b_status"
+
+	local expired=$(barrier_expired)
+	echo "sleep $((expired + 3)) seconds, then the barrier will be expired"
+	sleep $((expired + 3))
+
+	b_status=$(barrier_stat)
+	[ "$b_status" = "'expired'" ] ||
+		error "(3) unexpected barrier status $b_status"
+
+	# Do not reduce barrier time - See LU-11873
+	do_facet mgs $LCTL barrier_freeze $FSNAME 20 ||
+		error "(4) fail to freeze barrier"
+
+	b_status=$(barrier_stat)
+	[ "$b_status" = "'frozen'" ] ||
+		error "(5) unexpected barrier status $b_status"
+
+	echo "Start barrier_thaw at: $(date)"
+	#define OBD_FAIL_BARRIER_DELAY		0x2202
+	do_facet mgs $LCTL set_param fail_val=15 fail_loc=0x2202
+	do_facet mgs $LCTL barrier_thaw $FSNAME &
+
+	sleep 2
+	b_status=$(barrier_stat)
+	echo "Got barrier status at: $(date)"
+	[ "$b_status" = "'thawing'" ] ||
+		error "(6) unexpected barrier status $b_status"
+
+	do_facet mgs $LCTL set_param fail_val=0 fail_loc=0
+	wait
+	b_status=$(barrier_stat)
+	[ "$b_status" = "'thawed'" ] ||
+		error "(7) unexpected barrier status $b_status"
+
+	#define OBD_FAIL_BARRIER_FAILURE	0x2203
+	do_facet $SINGLEMDS $LCTL set_param fail_loc=0x2203
+	do_facet mgs $LCTL barrier_freeze $FSNAME
+
+	b_status=$(barrier_stat)
+	[ "$b_status" = "'failed'" ] ||
+		error "(8) unexpected barrier status $b_status"
+
+	do_facet $SINGLEMDS $LCTL set_param fail_loc=0
+	do_facet mgs $LCTL barrier_thaw $FSNAME
+
+	post_801
+}
