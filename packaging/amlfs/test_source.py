@@ -142,7 +142,7 @@ class DkmsCleanupTest(unittest.TestCase):
 		self.root = Path(tmp.name)
 		self.kernel = "6.6.150.1-1.azl3"
 		module = "amlfs-lustre-client"
-		version = "2.17.0-24.101.gf517bc4c8335.azl3"
+		version = "2.17.0-24.9.gf517bc4c8335.azl3"
 		tree = self.root / "var/lib/dkms" / module
 		self.source = self.root / "usr/src" / f"{module}-{version}"
 		self.source.mkdir(parents=True)
@@ -173,6 +173,32 @@ class DkmsCleanupTest(unittest.TestCase):
 		self.assertIn("boot a retained kernel", result.stderr)
 		self.assertFalse(result.stdout)
 		self.assertTrue(self.source.exists())
+
+	def test_running_kernel_blocks_erase_before_any_registration_changes(self):
+		module = "amlfs-lustre-client"
+		tree = self.root / "var/lib/dkms" / module
+		retained = "6.6.157.1-1.azl3"
+		image = self.root / "lib/modules" / retained / "modules.builtin"
+		image.parent.mkdir(parents=True)
+		image.touch()
+		# Revision 10 sorts before 9; 99 sorts after it.
+		for revision in (10, 99):
+			with self.subTest(revision=revision):
+				version = f"2.17.0-24.{revision}.gf517bc4c8335.azl3"
+				source = self.source.parent / f"{module}-{version}"
+				source.mkdir()
+				(source / "amlfs-compile.sh").touch()
+				build = tree / version / retained / "x86_64"
+				(build / "module").mkdir(parents=True)
+				link = tree / version / "source"
+				link.symlink_to(source)
+				result = self.remove(self.kernel)
+				self.assertTrue(link.exists())
+				link.unlink()
+				self.assertNotEqual(result.returncode, 0)
+				self.assertIn("boot a retained kernel", result.stderr)
+				self.assertFalse(result.stdout)
+				self.assertTrue(self.source.exists())
 
 	def test_modified_retired_module_is_not_removed(self):
 		self.dest.write_bytes(b"replacement")

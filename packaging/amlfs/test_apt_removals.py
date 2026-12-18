@@ -68,6 +68,18 @@ class AptRemovalTest(unittest.TestCase):
 				"amlfs-lustre-client-utils 24 > - **REMOVE**\n")
 		self.assertEqual(result.returncode, 0)
 
+	def test_teardown_after_metapackage_removal(self):
+		client = "amlfs-lustre-client 24 > - **REMOVE**\n"
+		utils = "amlfs-lustre-client-utils 24 > - **REMOVE**\n"
+		replace = "amlfs-lustre-client-utils - < 28 /utils.deb\n"
+		self.assertEqual(invoke(client).returncode, 0)
+		for provider in (MODULE, "amlfs-lustre-client-dkms"):
+			with self.subTest(provider=provider):
+				remove = f"{provider} 24 > - **REMOVE**\n"
+				self.assertNotEqual(invoke(remove).returncode, 0)
+				self.assertEqual(invoke(remove + utils).returncode, 0)
+				self.assertNotEqual(invoke(remove + utils + replace).returncode, 0)
+
 	def test_reject_unknown_protocol_or_truncated_action(self):
 		self.assertNotEqual(invoke("", "VERSION 3\n\n").returncode, 0)
 		self.assertNotEqual(invoke(f"{MODULE} 24 >").returncode, 0)

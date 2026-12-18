@@ -36,7 +36,9 @@ def actions(stream):
 
 def check(removed, changed, added):
 	"""Allow paired kernel retirement or removal of the entire client."""
-	if {"amlfs-lustre-client", "amlfs-lustre-client-utils"} <= removed:
+	# Both providers and the optional metapackage require the utilities.
+	# APT reports no action for a metapackage removed in an earlier run.
+	if "amlfs-lustre-client-utils" in removed:
 		return
 	if "amlfs-lustre-client-dkms" in removed:
 		sys.exit("AMLFS: refusing to remove DKMS source under the client")

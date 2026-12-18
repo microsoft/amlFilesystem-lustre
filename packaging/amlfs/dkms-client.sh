@@ -83,7 +83,19 @@ for dir in /lib/modules/*; do
 	fi
 done
 
-if [[ $version != remove ]]; then
+running=$(uname -r)
+if [[ $version == remove ]]; then
+	# A retained registration may sort after the one used by bootable
+	# kernels. Refuse the entire erase before touching either one.
+	if [[ $running == *.azl3 ]] && ! has_image "$running"; then
+		for registration in "$tree"/*.azl3/source; do
+			[[ -L $registration ]] || continue
+			build=${registration%/source}/$running/x86_64/module
+			[[ ! -d $build ]] || fail "boot a retained kernel" \
+				"before removing $module"
+		done
+	fi
+else
 	((${#kernels[@]})) || fail "no installed kernel found"
 	[[ $action != verify ]] || exit 0
 	# DKMS copies this tree to /usr/src. Retain the previous copy across
@@ -125,10 +137,7 @@ for registration in "$tree"/*/source; do
 				fail "unexpected build: $abi"
 			k=${abi##*/}
 			has_image "$k" && continue
-			if [[ $k == "$(uname -r)" ]]; then
-				[[ $version != remove ]] ||
-					fail "boot a retained kernel" \
-						"before removing $old"
+			if [[ $k == "$running" ]]; then
 				echo "AMLFS DKMS: retaining $old" \
 					"for running kernel $k" >&2
 				continue 2
