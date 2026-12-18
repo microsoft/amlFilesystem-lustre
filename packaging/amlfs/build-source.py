@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0
-"""Build unsigned native client packages in a disposable target builder."""
+"""Build native client packages in a disposable target builder."""
 
 import argparse
+import hashlib
 import json
 import platform
 import re
@@ -19,6 +20,7 @@ CLIENT = "amlfs-lustre-client"
 UTILS = CLIENT + "-utils"
 POLICY = CLIENT + "-kernel-policy"
 DKMS = CLIENT + "-dkms"
+DEB_KMOD = "linux-modules-amlfs-lustre-"
 MODULES = {
 	"libcfs": "libcfs/libcfs", "lnet": "lnet/lnet",
 	"lnet_selftest": "lnet/selftest", "ksocklnd": "lnet/klnds/socklnd",
@@ -95,6 +97,7 @@ def stage_modules(source, kernel, root):
 	expected = (source / "LUSTRE-VERSION-FILE").read_text().split()[-1]
 	if query("modinfo", "-F", "version", dest / "lustre.ko") != expected:
 		raise ValueError("unexpected Lustre module version")
+	return dest
 
 
 def stage_dkms(source, root, version):
@@ -223,10 +226,96 @@ def package(name, fields, root, output, deb, kernel=None, source=None):
 			  azure_kmod=bool(kernel and version.endswith(".azl3")))
 
 
-def build(plan, output, dkms_only=False, prebuilt_only=False):
+def digest(path):
+	return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def build_inputs(plan, debs):
+	return {
+		"plan": {p: digest(plan / p) for p in ("manifest.json", "packages.json")},
+		"debs": {p.name: digest(p) for p in debs.glob("*.deb")},
+	}
+
+
+def verified_module(path, expected, cert, work):
+	"""Verify the Linux PKCS#7 trailer over exactly the staged, stripped ELF."""
+	data = path.read_bytes()
+	magic = b"~Module signature appended~\n"
+	end = len(data) - len(magic) - 12
+	# struct module_signature: PKEY_ID_PKCS7, zero padding, big-endian length.
+	if (end <= 0 or not data.endswith(magic) or
+	    data[end:end + 8] != b"\0\0\2\0\0\0\0\0"):
+		raise ValueError(f"missing or invalid module signature: {path}")
+	size = int.from_bytes(data[end + 8:end + 12], "big")
+	if not 0 < size < end:
+		raise ValueError(f"invalid module signature size: {path}")
+	body = data[:end - size]
+	if hashlib.sha256(body).hexdigest() != expected:
+		raise ValueError(f"module changed during signing: {path}")
+	content = work / "unsigned.ko"
+	content.write_bytes(body)
+	# Only the independently supplied leaf may sign, not an embedded certificate.
+	subprocess.run(["openssl", "cms", "-verify", "-binary", "-inform", "DER",
+			"-content", content, "-nointern", "-certfile", cert,
+			"-CAfile", cert, "-no-CApath", "-no-CAstore",
+			"-partial_chain", "-purpose", "any", "-out", "/dev/null"],
+		       input=data[end - size:end], check=True)
+	return data
+
+
+def finish_signing(plan, stage, output, cert):
+	manifest = json.loads((plan / "manifest.json").read_text())
+	fields = json.loads((plan / "packages.json").read_text())
+	record = json.loads((stage / "inventory.json").read_text())
+	kernels = [k["release"] for k in manifest["kernels"]]
+	if not check_target(manifest) or not kernels:
+		raise ValueError("module signing requires Ubuntu kernel targets")
+	expected = {f"{k}/{name}.ko" for k in kernels for name in MODULES}
+	sign = stage / "sign"
+	if any(p.is_symlink() for p in sign.rglob("*")) or sign.is_symlink():
+		raise ValueError("symlink in signing inputs")
+	files = {str(p.relative_to(sign)) for p in sign.rglob("*") if p.is_file()}
+	if files != expected or record["modules"].keys() != expected:
+		raise ValueError("unexpected or missing signing inputs")
+	if output.exists():
+		raise FileExistsError(output)
+	with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+		work = Path(tmp)
+		debs = work / "debs"
+		debs.mkdir()
+		for path in (stage / "debs").glob("*.deb"):
+			shutil.copyfile(path, debs / path.name)
+		if build_inputs(plan, debs) != record["inputs"]:
+			raise ValueError("plan or packages changed during signing")
+		for kernel in kernels:
+			root = work / kernel
+			dest = root / "lib/modules" / kernel / "updates/amlfs-lustre"
+			dest.mkdir(parents=True)
+			for name in MODULES:
+				key = f"{kernel}/{name}.ko"
+				data = verified_module(sign / key, record["modules"][key],
+						       cert, work)
+				(dest / (name + ".ko")).write_bytes(data)
+			name = DEB_KMOD + kernel
+			package(name, fields[name], root, debs, True, kernel)
+		expected_debs = {f"{n}_{f['Version']}_{f['Architecture']}.deb"
+				 for n, f in fields.items()}
+		if {p.name for p in debs.iterdir()} != expected_debs:
+			raise ValueError("incomplete package set after signing")
+		debs.rename(output)
+
+
+def build(plan, output, dkms_only=False, prebuilt_only=False, stage_signing=False):
 	manifest = json.loads((plan / "manifest.json").read_text())
 	fields = json.loads((plan / "packages.json").read_text())
 	deb = check_target(manifest, policy_only=prebuilt_only and not manifest["kernels"])
+	if stage_signing:
+		if not deb or not manifest["kernels"] or dkms_only or prebuilt_only:
+			raise ValueError("module signing requires a full Ubuntu build")
+		stage = output
+		stage.mkdir()
+		(stage / "sign").mkdir()
+		output = stage / "debs"
 	if dkms_only:
 		if not manifest["include_dkms"]:
 			raise ValueError("DKMS is not selected in this manifest")
@@ -252,7 +341,7 @@ def build(plan, output, dkms_only=False, prebuilt_only=False):
 		raise ValueError("--prebuilt-only requires AL3 or RHEL")
 	if not kernels and not prebuilt_only:
 		raise ValueError("utilities require at least one build kernel")
-	prefix = "linux-modules-amlfs-lustre-" if deb else "kmod-amlfs-lustre-client-"
+	prefix = DEB_KMOD if deb else "kmod-amlfs-lustre-client-"
 	sources = manifest["sources"]
 	shared = sources["userspace"]["commit"] == sources["modules"]["commit"]
 	output.mkdir()
@@ -271,8 +360,12 @@ def build(plan, output, dkms_only=False, prebuilt_only=False):
 			if prebuilt_only or i or not shared:
 				src = work / kernel
 				compile_client(plan / "modules", kernel, src)
-			stage_modules(src, kernel, root)
-			package(name, fields.pop(name), root, output, deb, kernel)
+			modules = stage_modules(src, kernel, root)
+			metadata = fields.pop(name)
+			if stage_signing:
+				shutil.copytree(modules, stage / "sign" / kernel)
+			else:
+				package(name, metadata, root, output, deb, kernel)
 		roles = [POLICY]
 		if prebuilt_only:
 			fields.pop(UTILS)
@@ -294,6 +387,12 @@ def build(plan, output, dkms_only=False, prebuilt_only=False):
 				source=plan / "modules")
 		if fields:
 			raise ValueError(f"unexpected packages: {list(fields)}")
+	if stage_signing:
+		sign = stage / "sign"
+		record = {"inputs": build_inputs(plan, output),
+			  "modules": {str(p.relative_to(sign)): digest(p)
+				      for p in sign.glob("*/*.ko")}}
+		(stage / "inventory.json").write_text(json.dumps(record, indent=2) + "\n")
 
 
 if __name__ == "__main__":
@@ -304,6 +403,18 @@ if __name__ == "__main__":
 			  help="build just a DKMS source package revision")
 	mode.add_argument("--prebuilt-only", action="store_true",
 			  help="build the RPM policy and requested kmods")
+	mode.add_argument("--stage-for-signing", action="store_true",
+			  help="prepare Ubuntu modules in OUTPUT/sign before packaging")
+	mode.add_argument("--finish-signing", type=Path, metavar="STAGE",
+			  help="verify and package externally signed Ubuntu modules")
+	parser.add_argument("--signer-cert", type=Path,
+			    help="trusted signing leaf certificate (PEM) for --finish-signing")
 	args = parser.parse_args()
-	build(RECIPES.parent, args.output.resolve(), args.dkms_only,
-	      args.prebuilt_only)
+	if bool(args.finish_signing) != bool(args.signer_cert):
+		parser.error("--finish-signing and --signer-cert must be used together")
+	if args.finish_signing:
+		finish_signing(RECIPES.parent, args.finish_signing, args.output.resolve(),
+			       args.signer_cert)
+	else:
+		build(RECIPES.parent, args.output.resolve(), args.dkms_only,
+		      args.prebuilt_only, args.stage_for_signing)

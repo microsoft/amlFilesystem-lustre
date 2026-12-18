@@ -17,6 +17,102 @@ from native_archive import valid_field
 builder = runpy.run_path(str(Path(__file__).with_name("build-source.py")))
 
 
+@unittest.skipUnless(shutil.which("dpkg-deb") and shutil.which("openssl"),
+		     "needs DEB tools and OpenSSL")
+class ModuleSigningTest(unittest.TestCase):
+	def setUp(self):
+		tmp = tempfile.TemporaryDirectory()
+		self.addCleanup(tmp.cleanup)
+		self.plan = Path(tmp.name)
+		self.stage = self.plan / "stage"
+		self.output = self.plan / "out"
+		self.cert = self.plan / "leaf.pem"
+		self.key = self.plan / "key.pem"
+		self.kernel = "6.8.0-1077-azure"
+		self.name = builder["DEB_KMOD"] + self.kernel
+		self.manifest = self.plan / "manifest.json"
+		self.manifest.write_text(json.dumps({"kernels": [{"release": self.kernel}]}))
+		fields = {"Package": self.name, "Architecture": "amd64", "Version": "1"}
+		(self.plan / "packages.json").write_text(json.dumps({self.name: fields}))
+		finish = builder["finish_signing"]
+		target = patch.dict(finish.__globals__, MODULES={"lustre": "lustre/llite"},
+				    check_target=Mock(return_value=True))
+		target.start()
+		self.addCleanup(target.stop)
+		self.module = self.stage / "sign" / self.kernel / "lustre.ko"
+		self.module.parent.mkdir(parents=True)
+		self.module.write_bytes(b"stripped fixture")
+		debs = self.stage / "debs"
+		debs.mkdir()
+		record = {"inputs": builder["build_inputs"](self.plan, debs),
+			  "modules": {self.kernel + "/lustre.ko": builder["digest"](self.module)}}
+		(self.stage / "inventory.json").write_text(json.dumps(record))
+
+	def finish(self):
+		builder["finish_signing"](self.plan, self.stage, self.output, self.cert)
+
+	def certificate(self):
+		subprocess.run(["openssl", "req", "-new", "-x509", "-newkey", "rsa:2048",
+				"-nodes", "-days", "1", "-subj", "/CN=Test signer",
+				"-keyout", self.key, "-out", self.cert],
+			       check=True, capture_output=True)
+
+	def sign(self):
+		self.certificate()
+		body = self.module.read_bytes()
+		sig = subprocess.check_output(
+			["openssl", "cms", "-sign", "-binary", "-noattr", "-outform", "DER",
+			 "-signer", self.cert, "-inkey", self.key], input=body)
+		self.module.write_bytes(body + sig + b"\0\0\2\0\0\0\0\0" +
+					len(sig).to_bytes(4, "big") + b"~Module signature appended~\n")
+
+	def test_archive_preserves_signed_bytes(self):
+		self.sign()
+		self.finish()
+		archive, = self.output.glob("*.deb")
+		dest = self.plan / "extract"
+		subprocess.run(["dpkg-deb", "-x", archive, dest], check=True)
+		payload, = dest.rglob("*.ko")
+		self.assertEqual(payload.read_bytes(), self.module.read_bytes())
+
+	def test_embedded_certificate_with_same_subject_is_not_trusted(self):
+		self.sign()
+		self.certificate()
+		with self.assertRaises(subprocess.CalledProcessError):
+			self.finish()
+		self.assertFalse(self.output.exists())
+
+	def test_valid_signature_over_replacement_is_not_enough(self):
+		self.module.write_bytes(b"replacement")
+		self.sign()
+		with self.assertRaisesRegex(ValueError, "changed during signing"):
+			self.finish()
+		self.assertFalse(self.output.exists())
+
+	def test_unsigned_missing_and_extra_modules_fail_closed(self):
+		with self.assertRaisesRegex(ValueError, "signature"):
+			self.finish()
+		self.module.with_name("extra.ko").touch()
+		with self.assertRaisesRegex(ValueError, "signing inputs"):
+			self.finish()
+		self.module.with_name("extra.ko").unlink()
+		self.module.unlink()
+		with self.assertRaisesRegex(ValueError, "signing inputs"):
+			self.finish()
+		self.assertFalse(self.output.exists())
+
+	def test_changed_plan_or_package_fails_before_packaging(self):
+		extra = self.stage / "debs/extra.deb"
+		extra.touch()
+		with self.assertRaisesRegex(ValueError, "plan or packages"):
+			self.finish()
+		extra.unlink()
+		self.manifest.write_text(self.manifest.read_text() + "\n")
+		with self.assertRaisesRegex(ValueError, "plan or packages"):
+			self.finish()
+		self.assertFalse(self.output.exists())
+
+
 class DkmsCleanupTest(unittest.TestCase):
 	def setUp(self):
 		tmp = tempfile.TemporaryDirectory()
