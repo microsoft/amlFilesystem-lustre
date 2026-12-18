@@ -82,6 +82,28 @@ class ModuleSigningTest(unittest.TestCase):
 			self.finish()
 		self.assertFalse(self.output.exists())
 
+	def test_onebranch_checks_issuer_and_signature_without_a_local_leaf(self):
+		self.sign()
+		finish = builder["finish_signing"]
+		args = self.plan, self.stage, self.output, None
+		with self.assertRaisesRegex(ValueError, "exactly one"):
+			finish(*args)
+		issuer = Mock(return_value="Other issuer")
+		with patch.dict(finish.__globals__, query=issuer):
+			with self.assertRaisesRegex(ValueError, "unexpected OneBranch"):
+				finish(*args, onebranch=True)
+			issuer.return_value = "Azure Services Linux Kmod PCA"
+			original = self.module.read_bytes()
+			changed = bytearray(original)
+			changed[-41] ^= 1  # Last CMS byte, leaving the trailer intact.
+			self.module.write_bytes(changed)
+			with self.assertRaises(subprocess.CalledProcessError):
+				finish(*args, onebranch=True)
+			self.assertFalse(self.output.exists())
+			self.module.write_bytes(original)
+			finish(*args, onebranch=True)
+		self.assertEqual(len(list(self.output.glob("*.deb"))), 1)
+
 	def test_valid_signature_over_replacement_is_not_enough(self):
 		self.module.write_bytes(b"replacement")
 		self.sign()

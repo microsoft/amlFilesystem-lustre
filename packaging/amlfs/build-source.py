@@ -237,7 +237,7 @@ def build_inputs(plan, debs):
 	}
 
 
-def verified_module(path, expected, cert, work):
+def verified_module(path, expected, cert, work, *, onebranch=False):
 	"""Verify the Linux PKCS#7 trailer over exactly the staged, stripped ELF."""
 	data = path.read_bytes()
 	magic = b"~Module signature appended~\n"
@@ -254,16 +254,27 @@ def verified_module(path, expected, cert, work):
 		raise ValueError(f"module changed during signing: {path}")
 	content = work / "unsigned.ko"
 	content.write_bytes(body)
-	# Only the independently supplied leaf may sign, not an embedded certificate.
+	if onebranch:
+		# The Official job controls signing in-place. Match its Azure issuer
+		# and verify the CMS signature, without a second local PKI store.
+		signed = work / "signed.ko"
+		signed.write_bytes(data)
+		if query("modinfo", "-F", "signer", signed) != "Azure Services Linux Kmod PCA":
+			raise ValueError(f"unexpected OneBranch module signer: {path}")
+		trust = ["-noverify"]
+	else:
+		# Offline verification must use the independently supplied leaf.
+		trust = ["-nointern", "-certfile", cert, "-CAfile", cert,
+			 "-no-CApath", "-no-CAstore", "-partial_chain", "-purpose", "any"]
 	subprocess.run(["openssl", "cms", "-verify", "-binary", "-inform", "DER",
-			"-content", content, "-nointern", "-certfile", cert,
-			"-CAfile", cert, "-no-CApath", "-no-CAstore",
-			"-partial_chain", "-purpose", "any", "-out", "/dev/null"],
+			"-content", content, *trust, "-out", "/dev/null"],
 		       input=data[end - size:end], check=True)
 	return data
 
 
-def finish_signing(plan, stage, output, cert):
+def finish_signing(plan, stage, output, cert, *, onebranch=False):
+	if bool(cert) == onebranch:
+		raise ValueError("select exactly one signing verification method")
 	manifest = json.loads((plan / "manifest.json").read_text())
 	fields = json.loads((plan / "packages.json").read_text())
 	record = json.loads((stage / "inventory.json").read_text())
@@ -294,7 +305,7 @@ def finish_signing(plan, stage, output, cert):
 			for name in MODULES:
 				key = f"{kernel}/{name}.ko"
 				data = verified_module(sign / key, record["modules"][key],
-						       cert, work)
+						       cert, work, onebranch=onebranch)
 				(dest / (name + ".ko")).write_bytes(data)
 			name = DEB_KMOD + kernel
 			package(name, fields[name], root, debs, True, kernel)
@@ -407,14 +418,17 @@ if __name__ == "__main__":
 			  help="prepare Ubuntu modules in OUTPUT/sign before packaging")
 	mode.add_argument("--finish-signing", type=Path, metavar="STAGE",
 			  help="verify and package externally signed Ubuntu modules")
-	parser.add_argument("--signer-cert", type=Path,
-			    help="trusted signing leaf certificate (PEM) for --finish-signing")
+	trust = parser.add_mutually_exclusive_group()
+	trust.add_argument("--signer-cert", type=Path,
+			   help="trusted signing leaf certificate (PEM) for --finish-signing")
+	trust.add_argument("--onebranch", action="store_true",
+			   help="only for the same Official job that just signed the modules")
 	args = parser.parse_args()
-	if bool(args.finish_signing) != bool(args.signer_cert):
-		parser.error("--finish-signing and --signer-cert must be used together")
+	if bool(args.finish_signing) != bool(args.signer_cert or args.onebranch):
+		parser.error("--finish-signing requires --signer-cert or --onebranch")
 	if args.finish_signing:
 		finish_signing(RECIPES.parent, args.finish_signing, args.output.resolve(),
-			       args.signer_cert)
+			       args.signer_cert, onebranch=args.onebranch)
 	else:
 		build(RECIPES.parent, args.output.resolve(), args.dkms_only,
 		      args.prebuilt_only, args.stage_for_signing)
