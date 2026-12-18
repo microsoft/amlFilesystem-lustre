@@ -1,0 +1,11 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0
+set -eu
+kernel=${1:?kernel release required}
+[[ -d /lib/modules/$kernel ]] || exit 0
+depmod -a "$kernel"
+if [[ -f /boot/initrd.img-$kernel ]]; then
+	update-initramfs -u -k "$kernel"
+elif [[ -f /boot/initramfs-$kernel.img ]]; then
+	dracut --force --kver "$kernel"
+fi

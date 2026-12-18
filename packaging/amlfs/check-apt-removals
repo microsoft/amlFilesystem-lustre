@@ -1,0 +1,72 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0
+"""Protect retained Lustre modules and optional Ubuntu family tracking."""
+
+import sys
+
+
+def actions(stream):
+	"""Read APT Pre-Install-Pkgs v2 without logging configuration data."""
+	if next(stream, "") != "VERSION 2\n":
+		sys.exit("AMLFS: expected APT hook protocol version 2")
+	for line in stream:
+		if line == "\n":
+			break
+	else:
+		sys.exit("AMLFS: incomplete APT configuration")
+	removed = set()
+	changed = set()
+	added = set()
+	for line in stream:
+		fields = line.rstrip("\n").split(maxsplit=4)
+		if len(fields) != 5:
+			sys.exit("AMLFS: incomplete APT action")
+		name, old, _, _, action = fields
+		if action == "**REMOVE**":
+			removed.add(name)
+			changed.discard(name)
+			added.discard(name)
+		elif action != "**CONFIGURE**":
+			removed.discard(name)
+			changed.add(name)
+			if old == "-":
+				added.add(name)
+	return removed, changed, added
+
+
+def check(removed, changed, added):
+	"""Allow paired kernel retirement or removal of the entire client."""
+	if {"amlfs-lustre-client", "amlfs-lustre-client-utils"} <= removed:
+		return
+	if "amlfs-lustre-client-dkms" in removed:
+		sys.exit("AMLFS: refusing to remove DKMS source under the client")
+	prefix = "linux-modules-amlfs-lustre-"
+	for package in sorted(removed):
+		if package.startswith(prefix):
+			kernel = package[len(prefix):]
+			if "linux-image-" + kernel not in removed:
+				sys.exit(f"AMLFS: {package} is needed for the "
+					 f"retained kernel {kernel}; postpone "
+					 "the Lustre update")
+	for family in ("azure-6.8", "azure-lts-24.04"):
+		tracker = "amlfs-lustre-client-track-" + family
+		names = {"linux-" + part + family for part in
+			 ("", "image-", "headers-", "tools-", "cloud-tools-")}
+		# Full-upgrade may discard either side to satisfy the other.
+		if ((tracker in removed and changed & names) or
+		    (tracker in changed and removed & names)):
+			sys.exit(f"AMLFS: refusing to split {family} kernel "
+				 "tracking; retry with apt upgrade")
+		if tracker not in removed:
+			continue
+		for image in sorted(added):
+			if (image.startswith("linux-image-6.8.0-") and
+			    image.endswith("-azure") and
+			    prefix + image[len("linux-image-"):] not in added):
+				sys.exit(f"AMLFS: refusing to remove {tracker} "
+					 f"and install {image} without its "
+					 "kmod; retry with apt upgrade")
+
+
+if __name__ == "__main__":
+	check(*actions(sys.stdin))

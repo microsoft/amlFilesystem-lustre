@@ -1,0 +1,331 @@
+# SPDX-License-Identifier: GPL-2.0
+"""Exercise source package generation without installing anything."""
+
+import json
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from native_archive import valid_field
+
+
+builder = runpy.run_path(str(Path(__file__).with_name("build-source.py")))
+
+
+class DkmsCleanupTest(unittest.TestCase):
+	def setUp(self):
+		tmp = tempfile.TemporaryDirectory()
+		self.addCleanup(tmp.cleanup)
+		self.root = Path(tmp.name)
+		self.kernel = "6.6.150.1-1.azl3"
+		module = "amlfs-lustre-client"
+		version = "2.17.0-24.101.gf517bc4c8335.azl3"
+		tree = self.root / "var/lib/dkms" / module
+		self.source = self.root / "usr/src" / f"{module}-{version}"
+		self.source.mkdir(parents=True)
+		(self.source / "amlfs-compile.sh").touch()
+		build = tree / version / self.kernel / "x86_64"
+		(build / "module").mkdir(parents=True)
+		(tree / version / "source").symlink_to(self.source)
+		(tree / f"kernel-{self.kernel}-x86_64").symlink_to(build)
+		self.dest = (self.root / "lib/modules" / self.kernel /
+			     "updates/amlfs-lustre/lustre.ko.xz")
+		self.dest.parent.mkdir(parents=True)
+		self.dest.write_bytes(b"original")
+		(build / "module" / self.dest.name).write_bytes(b"original")
+
+	def remove(self, running="other"):
+		# Redirect package paths into the fixture, not the host DKMS tree.
+		script = Path(__file__).with_name("dkms-client.sh").read_text()
+		for prefix in ("/var/lib/dkms", "/lib/modules", "/boot", "/usr"):
+			script = script.replace(prefix, f"$PWD{prefix}")
+		stubs = 'uname() { echo "$running"; }\ndkms() { echo "$@"; }\n'
+		return subprocess.run(["bash", "-c", stubs + script, "test", "remove"],
+				      env={"running": running}, cwd=self.root,
+				      text=True, capture_output=True)
+
+	def test_retired_running_kernel_is_not_removed(self):
+		result = self.remove(self.kernel)
+		self.assertNotEqual(result.returncode, 0)
+		self.assertIn("boot a retained kernel", result.stderr)
+		self.assertFalse(result.stdout)
+		self.assertTrue(self.source.exists())
+
+	def test_modified_retired_module_is_not_removed(self):
+		self.dest.write_bytes(b"replacement")
+		result = self.remove()
+		self.assertNotEqual(result.returncode, 0)
+		self.assertIn("modified retired module", result.stderr)
+		self.assertFalse(result.stdout)
+		self.assertTrue(self.source.exists())
+
+	def test_success_without_unregistering_preserves_source(self):
+		result = self.remove()
+		self.assertNotEqual(result.returncode, 0)
+		self.assertIn("DKMS did not remove", result.stderr)
+		self.assertTrue(self.source.exists())
+
+	def test_retained_kernel_with_referenced_source(self):
+		(self.root / "lib/modules" / self.kernel / "modules.builtin").touch()
+		result = self.remove()
+		self.assertNotEqual(result.returncode, 0)
+		self.assertIn("DKMS still references", result.stderr)
+		self.assertTrue(self.source.exists())
+
+
+class DnfFilterTest(unittest.TestCase):
+	def setUp(self):
+		# Exercise the actual hook without installing DNF on the build host.
+		with patch.dict(sys.modules, dnf=Mock(Plugin=object),
+				hawkey=Mock()):
+			module = runpy.run_path(str(Path(__file__).with_name(
+				"amlfs_lustre.py")))
+		self.plugin = module["AmlfsLustre"]()
+		self.plugin.base = Mock()
+		self.plugin.cli = Mock(command=None)
+		self.plugin.cli.demands.resolving = True
+
+	def test_queries_and_named_operations_leave_sack_untouched(self):
+		cli = self.plugin.cli
+		cli.demands.resolving = False
+		self.plugin.sack()
+		cli.demands.resolving = True
+		cli.command = Mock(aliases=("upgrade", "update"))
+		cli.command.opts.pkg_specs = ["kernel"]
+		self.plugin.sack()
+		cli.command = Mock(aliases=("remove",))
+		self.plugin.sack()
+		self.plugin.base.sack.query.assert_not_called()
+
+	def test_bad_metadata_leaves_resolution_to_rpm(self):
+		sack = self.plugin.base.sack
+		sack.query.side_effect = ValueError("bad metadata")
+		with self.assertLogs("dnf", level="WARNING") as log:
+			self.plugin.sack()
+		self.assertIn("relying on RPM", log.output[0])
+		sack.add_excludes.assert_not_called()
+
+
+class SourceTest(unittest.TestCase):
+	@unittest.skipUnless(shutil.which("dpkg-deb"), "needs DEB tools")
+	def test_solver_tracker_retains_breaks_and_trial_dependency(self):
+		name = "amlfs-lustre-client-track-azure-6.8"
+		rule = "linux-image-azure-6.8 (>> 6.8.0-1074.83)"
+		self.assertFalse(valid_field(name, "Breaks", rule, False))
+		self.assertFalse(valid_field(builder["POLICY"], "Breaks", rule, True))
+		self.assertFalse(valid_field(name, "Breaks", rule + "\n", True))
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			payload = root / "empty"
+			payload.mkdir()
+			metadata = root / "packages.json"
+			metadata.write_text(json.dumps({name: {
+				"Package": name, "Architecture": "amd64",
+				"Version": "6.8.0-1074.83+amlfs1",
+				"Depends": "kmod", "Breaks": rule}}))
+			script = Path(__file__).with_name("build-trial.py")
+			deb = root / "tracker.deb"
+			subprocess.run([sys.executable, "-B", script, metadata,
+					name, payload, deb], check=True)
+			query = builder["query"]
+			self.assertEqual(query("dpkg-deb", "-f", deb, "Breaks"), rule)
+			self.assertIn("amlfs-lustre-trial-environment",
+				      query("dpkg-deb", "-f", deb, "Depends"))
+
+	def test_el8_and_el9_allow_policy_only_not_client_compilation(self):
+		for major in ("8", "9"):
+			os = {"ID": "rhel", "VERSION_ID": major + ".0"}
+			manifest = {"distro": "rhel" + major, "kernels": [],
+				    "architecture": "x86_64"}
+			with self.subTest(major=major), \
+			     patch("platform.freedesktop_os_release", return_value=os), \
+			     patch("platform.machine", return_value="x86_64"):
+				check = builder["check_target"]
+				self.assertFalse(check(manifest, policy_only=True))
+				with self.assertRaisesRegex(ValueError, "unsupported"):
+					check(manifest)
+
+	@unittest.skipUnless(shutil.which("rpmbuild"), "needs RPM tools")
+	def test_solver_policy_includes_dnf_filter_and_trial_guard(self):
+		name = builder["POLICY"]
+		script = Path(__file__).with_name("build-trial.py")
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			payload = root / "empty"
+			payload.mkdir()
+			metadata = root / "packages.json"
+			metadata.write_text(json.dumps({name: {
+				"Name": name, "BuildArch": "x86_64",
+				"Version": "2.17.0", "Release": "28.3.gc7c975e74eab.el9",
+				"Requires": "module", "Provides": "policy"}}))
+			rpm = root / "trial.rpm"
+			subprocess.run([sys.executable, "-B", script, metadata,
+					name, payload, rpm], check=True)
+			files = builder["query"]("rpm", "-qlp", rpm).splitlines()
+			self.assertIn("/usr/lib/python3.9/site-packages/"
+				      "dnf-plugins/amlfs_lustre.py", files)
+			self.assertIn("/etc/dnf/plugins/amlfs_lustre.conf", files)
+			deps = builder["query"]("rpm", "-qp", "--requires", rpm)
+			for dep in ("python3-dnf", "python3-hawkey",
+				    "amlfs-lustre-trial-environment"):
+				self.assertIn(dep, deps.splitlines())
+
+	def test_only_rhel_policy_installs_filter(self):
+		name = builder["POLICY"]
+		package = builder["package"]
+		with tempfile.TemporaryDirectory() as tmp, \
+		     patch.dict(package.__globals__, build_rpm=Mock()):
+			for distro in ("el8", "el9", "el10", "azl3"):
+				root = Path(tmp) / distro
+				fields = {"Name": name, "Version": "2.17.0",
+					  "Release": "28.2.gc7c975e74eab." + distro,
+					  "BuildArch": "x86_64",
+					  "Requires": "module", "Provides": "policy"}
+				package(name, fields, root, Path(tmp), False)
+				config = root / "etc/dnf/plugins/amlfs_lustre.conf"
+				plugins = list(root.rglob("amlfs_lustre.py"))
+				if distro == "azl3":
+					self.assertFalse(config.exists() or plugins)
+					self.assertNotIn("python3-dnf", fields["Requires"])
+				else:
+					self.assertIn("enabled=1", config.read_text())
+					self.assertEqual(len(plugins), 1)
+					self.assertIn("python3-dnf", fields["Requires"])
+
+	def test_tdnf_minimum_tracks_only_al3_utility_source(self):
+		name = "amlfs-lustre-client-utils"
+		package = builder["package"]
+		with tempfile.TemporaryDirectory() as tmp, \
+		     patch.dict(package.__globals__, build_rpm=Mock()):
+			for build, revision, distro in ((24, 1, "azl3"), (28, 1, "azl3"),
+							(28, 2, "azl3"), (28, 2, "el10")):
+				release = f"{build}.{revision}.gc7c975e74eab.{distro}"
+				fields = {"Name": name, "Version": "2.17.0~rc1",
+					  "Release": release, "BuildArch": "x86_64"}
+				root = Path(tmp) / release
+				package(name, fields, root, Path(tmp), False)
+				files = list(root.rglob("*.conf"))
+				if distro == "el10":
+					self.assertFalse(files)
+					continue
+				minimum = f"2.17.0~rc1-{build}"
+				conf = root / "etc/tdnf/minversions.d" / f"{name}-{minimum}.conf"
+				self.assertEqual(files, [conf])
+				self.assertEqual(conf.read_text(), f"{name}={minimum}\n")
+
+	@unittest.skipUnless(shutil.which("rpmbuild"), "needs RPM tools")
+	def test_dkms_uses_transaction_trigger_only_on_al3(self):
+		name = "amlfs-lustre-client-dkms"
+		for distro in ("azl3", "el10"):
+			with self.subTest(distro=distro), tempfile.TemporaryDirectory() as tmp:
+				work = Path(tmp)
+				src = work / "src"
+				src.mkdir()
+				release = f"28.1.gc7c975e74eab.{distro}"
+				fields = {"Name": name, "Version": "2.17.0",
+					  "Release": release, "BuildArch": "noarch"}
+				builder["package"](name, fields, work / "root", work,
+						   False, source=src)
+				rpm, = work.glob("*.rpm")
+				triggers = builder["query"]("rpm", "-qp", "--filetriggers", rpm)
+				scripts = builder["query"]("rpm", "-qp", "--scripts", rpm)
+				command = f"dkms-client.sh '2.17.0-{release}'"
+				self.assertIn(command + " verify", scripts)
+				if distro == "azl3":
+					self.assertIn("-- /lib/modules", triggers)
+					self.assertIn(command + " kernel", triggers)
+					self.assertNotIn("postinstall scriptlet", scripts)
+				else:
+					self.assertFalse(triggers)
+					self.assertIn(command + "\n", scripts)
+
+	def test_rich_dependencies_only_for_rpm_policy_and_al3_kmod(self):
+		name = "amlfs-lustre-client-kernel-policy"
+		rule = "(module if (kernel = 0:6.6.150.1-1.azl3 and kmod))"
+		self.assertTrue(valid_field(name, "Requires", rule, False))
+		self.assertFalse(valid_field(name, "Conflicts", rule, True))
+		self.assertFalse(valid_field(name, "Release", rule, False))
+		self.assertFalse(valid_field("other", "Requires", rule, False))
+		kmod = "kmod-amlfs-lustre-client-6.6.150.1-1.azl3"
+		self.assertTrue(valid_field(kmod, "Requires", rule, False))
+		self.assertFalse(valid_field(kmod, "Conflicts", rule, False))
+		self.assertFalse(valid_field(kmod, "Requires", rule, True))
+		self.assertFalse(valid_field(kmod + ".el9", "Requires", rule, False))
+		for extra in ("\nRequires: extra", "%{version}"):
+			self.assertFalse(valid_field(name, "Requires",
+						     rule + extra, False))
+			self.assertFalse(valid_field(kmod, "Requires",
+						     rule + extra, False))
+
+	def test_prebuilt_rejects_empty_policy_before_build(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			plan = Path(tmp)
+			manifest = {"distro": "azurelinux3", "kernels": [],
+				    "architecture": "x86_64",
+				    "kernel_coverage": [{"release": "6.6.150.1-1.azl3"}]}
+			(plan / "manifest.json").write_text(json.dumps(manifest))
+			(plan / "packages.json").write_text(json.dumps({
+				"amlfs-lustre-client-kernel-policy": {}}))
+			os = {"ID": "azurelinux", "VERSION_ID": "3.0"}
+			with patch("platform.freedesktop_os_release", return_value=os), \
+			     patch("platform.machine", return_value="x86_64"), \
+			     self.assertRaisesRegex(ValueError, "coverage"):
+				builder["build"](plan, plan / "out", prebuilt_only=True)
+			self.assertFalse((plan / "out").exists())
+
+	def test_wrong_target_rejected_before_compile(self):
+		with patch("platform.freedesktop_os_release",
+			   return_value={"ID": "azurelinux", "VERSION_ID": "3.0"}):
+			with self.assertRaisesRegex(ValueError, "platform"):
+				builder["check_target"]({
+					"distro": "rhel10", "architecture": "x86_64"})
+
+	@unittest.skipUnless(shutil.which("dpkg-deb"), "needs DEB tools")
+	def test_dkms_revision_keeps_runtime_and_changes_registration(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			plan = Path(tmp)
+			modules = plan / "modules"
+			modules.mkdir()
+			version = "LUSTRE_VERSION = 2.17.0_28_gc7c975e\n"
+			(modules / "LUSTRE-VERSION-FILE").write_text(version)
+			manifest = {"distro": "ubuntu24.04", "kernels": [],
+				    "include_dkms": True, "architecture":
+				    subprocess.check_output(
+					    ["dpkg", "--print-architecture"],
+					    text=True).strip()}
+			(plan / "manifest.json").write_text(json.dumps(manifest))
+			for revision in (1, 2):
+				native = f"2.17.0-28.{revision}.gc7c975e74eab+ubuntu24.04"
+				self.check_dkms(plan, version, native)
+
+	def check_dkms(self, plan, version, native):
+		name = "amlfs-lustre-client-dkms"
+		fields = {"Package": name, "Architecture": "all",
+			  "Version": native, "Depends": "dkms"}
+		(plan / "packages.json").write_text(json.dumps({name: fields}))
+		output = plan / native
+		with patch("platform.freedesktop_os_release",
+			   return_value={"ID": "ubuntu", "VERSION_ID": "24.04"}):
+			builder["build"](plan, output, dkms_only=True)
+		archive, = output.glob("*.deb")
+		dest = output / "extract"
+		subprocess.run(["dpkg-deb", "-R", archive, dest], check=True)
+		src = dest / "usr/share/amlfs-lustre/dkms"
+		self.assertEqual((src / "LUSTRE-VERSION-FILE").read_text(),
+				 version)
+		self.assertIn(f'PACKAGE_VERSION="{native}"',
+			      (src / "dkms.conf").read_text())
+		self.assertIn(native, (dest / "DEBIAN/postinst").read_text())
+		self.assertTrue((src / "amlfs-compile.sh").is_file())
+		refresh = dest / "usr/lib/amlfs-lustre/refresh-kernel"
+		self.assertEqual(refresh.stat().st_mode & 0o777, 0o755)
+		self.assertFalse(list(dest.rglob("*.ko")))
+
+
+if __name__ == "__main__":
+	unittest.main()
