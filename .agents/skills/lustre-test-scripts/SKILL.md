@@ -36,8 +36,8 @@ ONLY_MINUTES=30 lustre/tests/auster -v sanity --only 56a
 - `llmount.sh` formats and mounts; `llmountcleanup.sh` unmounts and
   unloads.
 - Check that the code under test is really there: `lctl get_param -n
-  version` on the test node should match `git describe --match "[0-9]*"
-  --abbrev=7` of the build (with `-` shown as `_`), or version checks
+  version` on the test node should match `git describe --match
+  "[0-9]*.[0-9]*.[0-9]*" --abbrev=7` of the build (with `-` shown as `_`), or version checks
   will skip new tests and they "pass" without running.  Look for the
   test's own output in the log, not just PASS.
 
@@ -243,7 +243,8 @@ test needs a check only for a *peer* that might lack the change it tests:
   the version of the patched build itself:
   `(( MDS1_VERSION >= $(version_code 2.17.58.63) )) || skip "need MDS >=
   2.17.58.63 for ..."` (`OST1_VERSION` for an OST-side change).  Take the
-  number from `git describe --match "[0-9]*" HEAD` on the patch commit
+  number from `git describe --match "[0-9]*.[0-9]*.[0-9]*" HEAD` on the
+  patch commit
   (`2.17.58-63-g1234abc` -> `2.17.58.63`).  Never use the next release,
   which would skip the test on the patched build.  For a series, use the
   first patch's version for all of them.

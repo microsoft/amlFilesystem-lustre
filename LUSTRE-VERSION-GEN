@@ -15,8 +15,11 @@ LVF=LUSTRE-VERSION-FILE
 LF='
 '
 
+# Only use tags in the dotted X.Y.Z form.  A tag such as 2_15_9-RC1 also
+# starts with a digit, but configure cannot parse its version numbers.
 if test -d ${GIT_DIR:-.git} -o -f .git &&
-	VN=$(git describe --match "[0-9]*" --abbrev=7 HEAD 2>/dev/null) &&
+	VN=$(git describe --match "[0-9]*.[0-9]*.[0-9]*" --abbrev=7 HEAD \
+		2>/dev/null) &&
 	case "$VN" in
 	*$LF*) (exit 1) ;;
 	[0-9]*)
