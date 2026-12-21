@@ -3327,6 +3327,7 @@ static int mdt_reint_rename(struct mdt_thread_info *info,
 	struct mdt_lock_handle *lh_oldp = NULL;
 	struct mdt_lock_handle *lh_lookup = NULL;
 	struct mdt_lock_handle *lh_newp = NULL;
+	struct ldlm_enqueue_info *einfo = &info->mti_einfo;
 	struct lu_fid *old_fid = &info->mti_tmp_fid1;
 	struct lu_fid *new_fid = &info->mti_tmp_fid2;
 	struct lu_ucred *uc = mdt_ucred(info);
@@ -3365,6 +3366,7 @@ lock_bfl:
 	mold = mnew = NULL;
 	lh_oldp = lh_lookup = lh_newp = NULL;
 	lh_srcdirp = lh_tgtdirp = NULL;
+	memset(einfo, 0, sizeof(*einfo));
 	fid_zero(old_fid);
 	fid_zero(new_fid);
 
@@ -3655,10 +3657,11 @@ repeat:
 		 */
 		if (lu_fid_cmp(old_fid, new_fid) > 0) {
 			child_reverse_lock = true;
-			rc = mdt_object_check_lock(info, mtgtdir, mnew, lh_newp,
-						   MDS_INODELOCK_LOOKUP |
-						   MDS_INODELOCK_UPDATE,
-						   LCK_EX);
+			rc = mdt_object_stripes_lock(info, mtgtdir, mnew,
+						     lh_newp, einfo,
+						     MDS_INODELOCK_LOOKUP |
+						     MDS_INODELOCK_UPDATE,
+						     LCK_EX);
 			if (rc < 0)
 				GOTO(out_unlock_new, rc);
 		}
@@ -3680,10 +3683,11 @@ repeat:
 		 * lock. See LU-4002.
 		 */
 		if (!child_reverse_lock) {
-			rc = mdt_object_check_lock(info, mtgtdir, mnew, lh_newp,
-						   MDS_INODELOCK_LOOKUP |
-						   MDS_INODELOCK_UPDATE,
-						   LCK_EX);
+			rc = mdt_object_stripes_lock(info, mtgtdir, mnew,
+						     lh_newp, einfo,
+						     MDS_INODELOCK_LOOKUP |
+						     MDS_INODELOCK_UPDATE,
+						     LCK_EX);
 			if (rc != 0)
 				GOTO(out_unlock_new, rc);
 		}
@@ -3748,7 +3752,8 @@ repeat:
 	if (need_bfl && !got_bfl) {
 		/* drop child locks if we didn't get BFL with trylock above */
 		if (mnew != NULL)
-			mdt_object_unlock(info, mnew, lh_newp, 1);
+			mdt_object_stripes_unlock(info, mnew, lh_newp, einfo,
+						  1);
 		mdt_object_unlock(info, NULL, lh_lookup, 1);
 		mdt_object_unlock(info, mold, lh_oldp, 1);
 
@@ -3800,7 +3805,7 @@ repeat:
 out_unlock_new:
 	if (mnew != NULL)
 		/* mnew is gone, no need to keep lock */
-		mdt_object_unlock(info, mnew, lh_newp, 1);
+		mdt_object_stripes_unlock(info, mnew, lh_newp, einfo, 1);
 
 	mdt_object_unlock(info, NULL, lh_lookup, rc);
 	mdt_object_unlock(info, mold, lh_oldp, rc);
