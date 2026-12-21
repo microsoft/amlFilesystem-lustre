@@ -27,9 +27,9 @@ has_image()
 	   -f /lib/modules/$1/modules.builtin ]]
 }
 
-remove_retired()
+retired_kernel()
 {
-	local old=$1 k=$2 dir=/lib/modules/$2
+	local old=$1 k=$2 dir=/lib/modules/$2 phase=$3
 	local build=$tree/$1/$2/x86_64 link=$tree/kernel-$2-x86_64
 	local cached name file
 
@@ -51,6 +51,7 @@ remove_retired()
 			done
 		done
 	fi
+	[[ $phase != check ]] || return 0
 	# AL3 DKMS 3.0.11 infers compression from the now-removed modules.dep.
 	dkms remove -m "$module" -v "$old" -k "$k" --no-depmod \
 		--directive=module_compressed_suffix=.xz
@@ -84,18 +85,7 @@ for dir in /lib/modules/*; do
 done
 
 running=$(uname -r)
-if [[ $version == remove ]]; then
-	# A retained registration may sort after the one used by bootable
-	# kernels. Refuse the entire erase before touching either one.
-	if [[ $running == *.azl3 ]] && ! has_image "$running"; then
-		for registration in "$tree"/*.azl3/source; do
-			[[ -L $registration ]] || continue
-			build=${registration%/source}/$running/x86_64/module
-			[[ ! -d $build ]] || fail "boot a retained kernel" \
-				"before removing $module"
-		done
-	fi
-else
+if [[ $version != remove ]]; then
 	((${#kernels[@]})) || fail "no installed kernel found"
 	[[ $action != verify ]] || exit 0
 	# DKMS copies this tree to /usr/src. Retain the previous copy across
@@ -122,10 +112,11 @@ else
 	done
 fi
 
-for registration in "$tree"/*/source; do
-	[[ -L $registration ]] || continue
+cleanup_registration()
+{
+	local registration=$1 phase=$2 old copy abi k
 	old=$(basename "$(dirname "$registration")")
-	[[ $old != "$version" ]] || continue
+	[[ $old != "$version" ]] || return 0
 	copy=/usr/src/$module-$old
 	[[ ! -L $tree/$old && $(readlink "$registration") == "$copy" &&
 	   -f $copy/amlfs-compile.sh ]] || fail "unknown source: $registration"
@@ -138,18 +129,32 @@ for registration in "$tree"/*/source; do
 			k=${abi##*/}
 			has_image "$k" && continue
 			if [[ $k == "$running" ]]; then
+				[[ $version != remove ]] ||
+					fail "boot a retained kernel" \
+						"before removing $module"
 				echo "AMLFS DKMS: retaining $old" \
 					"for running kernel $k" >&2
-				continue 2
+				return 0
 			fi
-			remove_retired "$old" "$k"
+			retired_kernel "$old" "$k" "$phase"
 		done
 	fi
+	[[ $phase != check ]] || return 0
 	if [[ -L $registration ]]; then
 		dkms remove -m "$module" -v "$old" --all
 	fi
 	[[ ! -L $registration ]] || fail "DKMS still references $copy"
 	rm -r -- "$copy"
+}
+
+# Refuse a final erase before unregistering any version, regardless of
+# directory order. Recheck each registration when actually removing it.
+for phase in check remove; do
+	[[ $phase != check || $version == remove ]] || continue
+	for registration in "$tree"/*/source; do
+		[[ -L $registration ]] || continue
+		cleanup_registration "$registration" "$phase"
+	done
 done
 for k in "${kernels[@]}"; do
 	/usr/lib/amlfs-lustre/refresh-kernel "$k"

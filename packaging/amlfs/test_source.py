@@ -157,15 +157,18 @@ class DkmsCleanupTest(unittest.TestCase):
 		self.dest.write_bytes(b"original")
 		(build / "module" / self.dest.name).write_bytes(b"original")
 
-	def remove(self, running="other"):
+	def invoke(self, version, running="other", dkms='echo "$@"'):
 		# Redirect package paths into the fixture, not the host DKMS tree.
 		script = Path(__file__).with_name("dkms-client.sh").read_text()
 		for prefix in ("/var/lib/dkms", "/lib/modules", "/boot", "/usr"):
 			script = script.replace(prefix, f"$PWD{prefix}")
-		stubs = 'uname() { echo "$running"; }\ndkms() { echo "$@"; }\n'
-		return subprocess.run(["bash", "-c", stubs + script, "test", "remove"],
+		stubs = 'uname() { echo "$running"; }\ndkms() { ' + dkms + '; }\n'
+		return subprocess.run(["bash", "-c", stubs + script, "test", version],
 				      env={"running": running}, cwd=self.root,
 				      text=True, capture_output=True)
+
+	def remove(self, running="other"):
+		return self.invoke("remove", running)
 
 	def test_retired_running_kernel_is_not_removed(self):
 		result = self.remove(self.kernel)
@@ -174,24 +177,28 @@ class DkmsCleanupTest(unittest.TestCase):
 		self.assertFalse(result.stdout)
 		self.assertTrue(self.source.exists())
 
-	def test_running_kernel_blocks_erase_before_any_registration_changes(self):
+	def register_retained(self, revision):
 		module = "amlfs-lustre-client"
 		tree = self.root / "var/lib/dkms" / module
 		retained = "6.6.157.1-1.azl3"
 		image = self.root / "lib/modules" / retained / "modules.builtin"
-		image.parent.mkdir(parents=True)
+		image.parent.mkdir(parents=True, exist_ok=True)
 		image.touch()
+		version = f"2.17.0-24.{revision}.gf517bc4c8335.azl3"
+		source = self.source.parent / f"{module}-{version}"
+		source.mkdir()
+		(source / "amlfs-compile.sh").touch()
+		build = tree / version / retained / "x86_64"
+		(build / "module").mkdir(parents=True)
+		link = tree / version / "source"
+		link.symlink_to(source)
+		return retained, link
+
+	def test_running_kernel_blocks_erase_before_any_registration_changes(self):
 		# Revision 10 sorts before 9; 99 sorts after it.
 		for revision in (10, 99):
 			with self.subTest(revision=revision):
-				version = f"2.17.0-24.{revision}.gf517bc4c8335.azl3"
-				source = self.source.parent / f"{module}-{version}"
-				source.mkdir()
-				(source / "amlfs-compile.sh").touch()
-				build = tree / version / retained / "x86_64"
-				(build / "module").mkdir(parents=True)
-				link = tree / version / "source"
-				link.symlink_to(source)
+				_, link = self.register_retained(revision)
 				result = self.remove(self.kernel)
 				self.assertTrue(link.exists())
 				link.unlink()
@@ -199,6 +206,53 @@ class DkmsCleanupTest(unittest.TestCase):
 				self.assertIn("boot a retained kernel", result.stderr)
 				self.assertFalse(result.stdout)
 				self.assertTrue(self.source.exists())
+
+	def test_retired_file_refusal_precedes_retained_unregister_after_reboot(self):
+		retained, link = self.register_retained(10)
+		self.dest.write_bytes(b"replacement")
+		result = self.invoke("remove", retained, 'echo "$@"; unlink "$tree/$5/source"')
+		self.assertNotEqual(result.returncode, 0)
+		self.assertIn("modified retired module", result.stderr)
+		self.assertFalse(result.stdout)
+		self.assertTrue(link.exists())
+		self.assertTrue(self.source.exists())
+		self.assertEqual(self.dest.read_bytes(), b"replacement")
+
+	def test_build_all_kernels_before_replacement(self):
+		retained, link = self.register_retained(10)
+		for kernel in (self.kernel, retained):
+			root = self.root / "lib/modules" / kernel
+			(root / "modules.builtin").touch()
+			header = root / "build/include/generated/utsrelease.h"
+			header.parent.mkdir(parents=True)
+			header.write_text(f'#define UTS_RELEASE "{kernel}"\n')
+		refresh = self.root / "usr/lib/amlfs-lustre/refresh-kernel"
+		refresh.parent.mkdir(parents=True)
+		refresh.write_text("#!/bin/bash\nexit 0\n")
+		refresh.chmod(0o755)
+		stub = """
+		case "$1" in
+		build) echo "build $7"; [[ ! -f "fail-$7" ]] ;;
+		install) echo "install $8"; touch "$8" ;;
+		status) if [[ -f $7 ]]; then echo "verified $7" >&2; echo ": installed"; fi ;;
+		remove) echo remove >&2; unlink "$tree/$5/source" ;;
+		esac"""
+		version = link.parent.name
+		failure = self.root / f"fail-{retained}"
+		failure.touch()
+		failed = self.invoke(version, retained, stub)
+		self.assertNotEqual(failed.returncode, 0)
+		builds = [f"build {self.kernel}", f"build {retained}"]
+		self.assertEqual(failed.stdout.splitlines(), builds)
+		self.assertFalse(failed.stderr)
+		self.assertTrue(self.source.exists())
+		failure.unlink()
+		result = self.invoke(version, retained, stub)
+		self.assertEqual(result.returncode, 0, result.stderr)
+		self.assertEqual(result.stdout.splitlines(), builds +
+				 [f"install {self.kernel}", f"install {retained}"])
+		self.assertEqual(result.stderr.splitlines(),
+				 [f"verified {self.kernel}", f"verified {retained}", "remove"])
 
 	def test_modified_retired_module_is_not_removed(self):
 		self.dest.write_bytes(b"replacement")
@@ -230,9 +284,51 @@ class DnfFilterTest(unittest.TestCase):
 			module = runpy.run_path(str(Path(__file__).with_name(
 				"amlfs_lustre.py")))
 		self.plugin = module["AmlfsLustre"]()
+		self.exclusions = module["exclusions"]
 		self.plugin.base = Mock()
 		self.plugin.cli = Mock(command=None)
 		self.plugin.cli.demands.resolving = True
+
+	def test_one_policy_must_cover_retained_and_incoming_kernels(self):
+		client = "amlfs-lustre-client"
+		policy = client + "-kernel-policy"
+		pair = client + "-compat-test"
+		a, b = policy + "-A", policy + "-B"
+
+		def package(name, provides=(), requires=()):
+			p = Mock(provides=provides, requires=requires)
+			p.name = name
+			p.evr_cmp.return_value = 1
+			return p
+
+		old = package("kmod-" + client + "-A", requires=[pair, a])
+		new = package("kmod-" + client + "-B", requires=[pair, b])
+		core = package("kernel-core", ["kernel-uname-r = B"])
+		sack = self.plugin.base.sack
+
+		def installed(name=None, **filters):
+			if name == policy:
+				return [package(policy, [a])]
+			if name == "kernel-core":
+				return [package(name)]
+			if "provides" in filters:
+				return [old]
+			return [old, package(client, requires=[pair]),
+				package(client + "-utils", [pair])]
+
+		def available(name=None, **filters):
+			if name == policy:
+				return [replacement]
+			return [new] if "name__glob" in filters else [core]
+
+		sack.query().installed().filter.side_effect = installed
+		sack.query().available().filter.side_effect = available
+		for cumulative in (False, True):
+			with self.subTest(cumulative=cumulative):
+				replacement = package(policy, [a, b] if cumulative else [b])
+				blocked, reasons = self.exclusions(sack)
+				self.assertCountEqual(blocked, [] if cumulative else [replacement, core])
+				self.assertEqual(len(reasons), len(blocked))
 
 	def test_queries_and_named_operations_leave_sack_untouched(self):
 		cli = self.plugin.cli

@@ -48,14 +48,24 @@ def exclusions(sack):
 	sources = defaultdict(set)
 	current = {}
 	candidates = []
-	policies = set()
+	# Policy RPMs replace one another. Only count coverage from a single
+	# policy that also satisfies the installed prebuilt modules.
+	retained = {str(r) for p in modules for r in p.requires
+		    if str(r).startswith(POLICY + "-")}
+	coverage = set()
+	blocked = []
 	for query in (installed, available):
 		for p in query.filter(name=POLICY):
 			if query is installed:
 				current[p.name] = p
 			elif p.evr_cmp(current[POLICY]) <= 0:
 				continue
-			policies.update(str(r) for r in p.provides)
+			provides = {str(r) for r in p.provides}
+			if retained <= provides:
+				coverage.update(provides)
+			elif query is available:
+				# DNF best=True also tries to upgrade the policy itself.
+				blocked.append(p)
 		for p in query.filter(name__glob=[CLIENT, UTILS, KMOD + "*"]):
 			if query is installed:
 				current[p.name] = p
@@ -70,9 +80,11 @@ def exclusions(sack):
 		raise ValueError("no common installed client source")
 
 	# A pin or missing fallback kmod can make a client build incomplete.
-	blocked = [p for p, cap in candidates if cap not in valid]
-	reasons = ["%s: incomplete client set or local exclusion" % p
-		   for p in blocked]
+	reasons = ["%s: missing retained kernel coverage" % p for p in blocked]
+	for p, cap in candidates:
+		if cap not in valid:
+			blocked.append(p)
+			reasons.append("%s: incomplete client set or local exclusion" % p)
 	latest = max(installed.filter(name="kernel-core"),
 		     key=cmp_to_key(lambda a, b: a.evr_cmp(b)))
 	deferred = set()
@@ -81,7 +93,7 @@ def exclusions(sack):
 			continue
 		abi, = (str(r).split(" = ", 1)[1] for r in core.provides
 			if str(r).startswith("kernel-uname-r = "))
-		if POLICY + "-" + abi not in policies:
+		if POLICY + "-" + abi not in coverage:
 			reason = "no eligible kernel policy"
 		elif not sources[KMOD + abi] & valid:
 			reason = "no compatible kmod in enabled repositories"
