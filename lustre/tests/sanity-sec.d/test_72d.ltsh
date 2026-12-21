@@ -1,0 +1,237 @@
+# ---
+# summary: fileset inheritance for dynamic nodemap
+# commit:
+#   - 'e8c244e81e90 ("LU-17431 nodemap: fileset inheritance for dynamic nodemap")'
+#   - 'c4c0223868fb ("LU-18357 tests: fix interop for multiple fileset syntax")'
+#   - 'b32f37a0f64d ("LU-19426 nodemap: check parent when setting fileset")'
+#   - '2d91a30ae324 ("LU-19478 nodemap: clear dyn nodemaps when config is changed")'
+# description: >
+#   Create dynamic nodemaps on the OSS below a nodemap defined on the MGS,
+#   and check that they inherit its fileset and cannot set a fileset
+#   outside of it.
+# keywords: [nodemap, dynamic_nodemap, fileset]
+# requires:
+#   ost1_version: 2.16.57
+#   client_version: v2_17_50-11-g2d91a30ae324
+#   reason: multiple filesets
+# modifies: [nodemap]
+# observes: []
+# ...
+
+# After back-to-back MGS nodemap changes, a server can reload the config
+# once more up to 2 * mgc_requeue_timeout_min seconds after the last one,
+# even once wait_nm_sync sees it.  That drops its dynamic nodemaps.
+wait_nm_requeue_72d() {
+	local facet=$1
+	local tmo
+
+	[[ "$(facet_active_host mgs)" == "$(facet_active_host $facet)" ]] &&
+		return 0
+
+	tmo=$(do_facet $facet \
+		cat /sys/module/mgc/parameters/mgc_requeue_timeout_min)
+	sleep $((2 * ${tmo:-1} + 1))
+}
+
+cleanup_72d() {
+	local nm_name=${1:-"c0"}
+	local dynnm1=${2:-"dyn1"}
+	local dynnm2=${3:-"dyn2"}
+
+	do_facet ost1 $LCTL nodemap_del $dynnm1 || true
+	do_facet ost1 $LCTL nodemap_del $dynnm2 || true
+	do_facet mgs $LCTL nodemap_del $nm_name
+
+	do_facet mgs $LCTL nodemap_modify --name default \
+		--property admin --value 0
+	do_facet mgs $LCTL nodemap_modify --name default \
+		--property trusted --value 0
+	wait_nm_sync default trusted_nodemap
+}
+
+test_72d() {
+	local mgsnm=mgsnm
+	local nm=nm_test72d
+	local nm2=subnm_test72d
+	local val
+	local delete_dyn_nm=false
+
+	# When MGS and OST are colocated, we need to explicitly remove the
+	# dynamic nodemap on earlier versions (LU-19478) because nodemap
+	# synchronization does not explicitly wipe them.
+	[[ "$(facet_active_host mgs)" == "$(facet_active_host ost1)" ]] &&
+		(( OST1_VERSION < $(version_code 2.16.61) )) &&
+		delete_dyn_nm=true
+
+	stack_trap "cleanup_72d $mgsnm $nm $nm2" EXIT
+
+	do_facet mgs $LCTL nodemap_modify --name default \
+		--property admin --value 1
+	do_facet mgs $LCTL nodemap_modify --name default \
+		--property trusted --value 1
+
+	do_facet mgs $LCTL nodemap_add $mgsnm ||
+		error "adding $mgsnm on MGS failed"
+	wait_nm_sync $mgsnm id '' inactive
+	wait_nm_requeue_72d ost1
+
+	do_facet ost1 $LCTL nodemap_add -d -p $mgsnm $nm ||
+		error "dynamic nodemap on server failed (1)"
+	val=$(do_facet ost1 $LCTL get_param -n nodemap.$nm.id)
+	if [[ -z "$val" || "$val" == "0" ]]; then
+		error "dynamic nodemap wrong id $val (1)"
+	fi
+	val=$(do_facet_check_fileset ost1 $nm "" "primary")
+	[[ "$val" == "" ]] ||
+		error "$nm should have empty fileset (1)"
+
+	local filesetp="/subdir"
+	do_facet ost1 $LCTL nodemap_set_fileset --name $nm \
+		--fileset $filesetp ||
+		error "dynamic modify fileset to $filesetp failed"
+	val=$(do_facet_check_fileset ost1 $nm "$filesetp" "primary")
+	[[ "$val" == "$filesetp" ]] ||
+		error "$nm should have fileset $filesetp (1)"
+
+	do_facet ost1 $LCTL nodemap_fileset_del --name $nm \
+		--fileset $filesetp ||
+		error "dynamic del fileset $filesetp failed"
+	val=$(do_facet_check_fileset ost1 $nm "" "primary")
+	[[ "$val" == "" ]] ||
+		error "$nm should have empty fileset (2)"
+
+	do_facet mgs $LCTL nodemap_set_fileset --name $mgsnm \
+		--fileset $filesetp ||
+		error "modify fileset for $mgsnm on MGS failed"
+	wait_nm_sync $mgsnm fileset '' inactive
+
+	if $delete_dyn_nm; then
+		do_facet ost1 $LCTL nodemap_del $nm
+	fi
+
+	do_facet ost1 $LCTL nodemap_add -d -p $mgsnm $nm ||
+		error "dynamic nodemap on server failed (2)"
+	val=$(do_facet ost1 $LCTL get_param -n nodemap.$nm.id)
+	if [[ -z "$val" || "$val" == "0" ]]; then
+		error "dynamic nodemap wrong id $val (1)"
+	fi
+	val=$(do_facet_check_fileset ost1 $nm "$filesetp" "primary")
+	[[ "$val" == "$filesetp" ]] ||
+		error "$nm should have fileset $filesetp (2)"
+
+	local fileset1="/sub"
+	do_facet ost1 $LCTL nodemap_set_fileset --name $nm \
+		--fileset $fileset1 &&
+		error "dynamic modify fileset to $fileset1 should fail"
+	val=$(do_facet_check_fileset ost1 $nm "$filesetp" "primary")
+	[[ "$val" == "$filesetp" ]] ||
+		error "$nm should have fileset $filesetp (3)"
+
+	local fileset2="/subdirother"
+	do_facet ost1 $LCTL nodemap_set_fileset --name $nm \
+		--fileset $fileset2 &&
+		error "dynamic modify fileset to $fileset2 should fail"
+	val=$(do_facet_check_fileset ost1 $nm "$filesetp" "primary")
+	[[ "$val" == "$filesetp" ]] ||
+		error "$nm should have fileset $filesetp (4)"
+
+	local fileset3="/subdir/mydir"
+	do_facet ost1 $LCTL nodemap_set_fileset --name $nm \
+		--fileset $fileset3 ||
+		error "dynamic modify fileset to $fileset3 failed (1)"
+	val=$(do_facet_check_fileset ost1 $nm "$fileset3" "primary")
+	[[ "$val" == "$fileset3" ]] ||
+		error "$nm should have fileset $fileset3 (1)"
+
+	do_facet ost1 $LCTL nodemap_fileset_del --name $nm \
+		--fileset $fileset3 &&
+		error "dynamic del fileset $fileset3 should fail"
+	val=$(do_facet_check_fileset ost1 $nm "$fileset3" "primary")
+	[[ "$val" == "$fileset3" ]] ||
+		error "$nm should have fileset $fileset3 (2)"
+
+	do_facet ost1 $LCTL nodemap_add -d -p $nm $nm2 ||
+		error "dynamic nodemap on server failed (3)"
+	val=$(do_facet ost1 $LCTL get_param -n nodemap.$nm2.id)
+	if [[ -z "$val" || "$val" == "0" ]]; then
+		error "dynamic nodemap wrong id $val (2)"
+	fi
+	val=$(do_facet_check_fileset ost1 $nm2 "$fileset3" "primary")
+	[[ "$val" == "$fileset3" ]] ||
+		error "$nm2 should have fileset $fileset3 (1)"
+
+	local fileset4="/subdir/myd"
+	do_facet ost1 $LCTL nodemap_set_fileset --name $nm2 \
+		--fileset $fileset4 &&
+		error "dynamic modify fileset to $fileset4 should fail"
+	val=$(do_facet_check_fileset ost1 $nm2 "$fileset3" "primary")
+	[[ "$val" == "$fileset3" ]] ||
+		error "$nm2 should have fileset $fileset3 (2)"
+
+	local fileset5="/subdir/mydirother"
+	do_facet ost1 $LCTL nodemap_set_fileset --name $nm2 \
+		--fileset $fileset5 &&
+		error "dynamic modify fileset to $fileset5 should fail"
+	val=$(do_facet_check_fileset ost1 $nm2 "$fileset3" "primary")
+	[[ "$val" == "$fileset3" ]] ||
+		error "$nm2 should have fileset $fileset3 (3)"
+
+	local fileset6="/subdir/mydir/dir2"
+	do_facet ost1 $LCTL nodemap_set_fileset --name $nm2 \
+		--fileset $fileset6 ||
+		error "dynamic modify fileset to $fileset6 failed"
+	val=$(do_facet_check_fileset ost1 $nm2 "$fileset6" "primary")
+	[[ "$val" == "$fileset6" ]] ||
+		error "$nm2 should have fileset $fileset6 (4)"
+
+	do_facet ost1 $LCTL nodemap_set_fileset --name $nm2 \
+		--fileset $fileset3 ||
+		error "dynamic modify fileset to $fileset3 failed (2)"
+	val=$(do_facet_check_fileset ost1 $nm2 "$fileset3" "primary")
+	[[ "$val" == "$fileset3" ]] ||
+		error "$nm2 should have fileset $fileset3 (5)"
+
+	do_facet ost1 $LCTL get_param -R nodemap.*
+
+	# tests for LU-19426 below. Fix not included in 2.16.57
+	(( $MDS1_VERSION >= $(version_code 2.16.58) )) ||
+		return 0
+
+	do_facet ost1 $LCTL nodemap_del $nm ||
+		error "removing dynamic nodemap on server failed"
+	do_facet mgs $LCTL nodemap_fileset_del --name $mgsnm --all ||
+		error "deleting fileset for $mgsnm on MGS failed"
+	do_facet mgs $LCTL nodemap_fileset_add --name $mgsnm \
+		--fileset $filesetp --alt ||
+		error "adding alt fileset for $mgsnm on MGS failed"
+	wait_nm_sync_fileset $mgsnm "$filesetp" "$filesetp" "alternate"
+	wait_nm_requeue_72d ost1
+
+	do_facet ost1 $LCTL nodemap_add -d -p $mgsnm $nm ||
+		error "dynamic nodemap on server failed (4)"
+	val=$(do_facet ost1 $LCTL get_param -n nodemap.$nm.id)
+	if [[ -z "$val" || "$val" == "0" ]]; then
+		error "dynamic nodemap wrong id $val (3)"
+	fi
+	val=$(do_facet_check_fileset ost1 $nm "$filesetp" "alternate")
+	[[ "$val" == "$filesetp" ]] ||
+		error "$nm should have fileset $filesetp (6)"
+	local fileset7="/outsidedir"
+	# attempt to set fileset outside parent's namespace restrictions.
+	# previously succeeded and fixed by LU-19426
+	do_facet ost1 $LCTL nodemap_set_fileset --name $nm \
+		--fileset $fileset7 &&
+		error "dyn set fileset to $fileset7 should fail (out-of-bounds)"
+	do_facet ost1 $LCTL nodemap_fileset_add --name $nm \
+		--fileset $fileset7 &&
+		error "dyn add fileset to $fileset7 should fail (out-of-bounds)"
+	local fileset8="/subdir/mydir"
+	do_facet ost1 $LCTL nodemap_set_fileset --name $nm \
+		--fileset $fileset8 ||
+		error "dyn set prim fileset to $fileset8 failed"
+	do_facet ost1 $LCTL nodemap_set_fileset --name $nm --fileset 'clear' ||
+		error "remove prim fileset failed"
+	do_facet ost1 $LCTL nodemap_fileset_add --name $nm \
+		--fileset $fileset8 ||
+		error "dyn add prim fileset to $fileset8 failed"
+}
