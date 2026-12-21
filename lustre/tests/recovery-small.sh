@@ -630,45 +630,6 @@ test_18b() {
 }
 run_test 18b "eviction and reconnect clears page cache (2766)"
 
-test_18c() {
-	remote_ost_nodsh && skip "remote OST with nodsh" && return 0
-
-	do_facet_create_file client $TMP/$tfile 20K ||
-		{ error_noexit "Create file $TMP/$tfile" ; return 0; }
-
-	do_facet client mkdir -p $DIR/$tdir
-	f=$DIR/$tdir/$tfile
-
-	cancel_lru_locks osc
-	pgcache_empty || return 1
-
-	$LFS setstripe -i 0 -c 1 $f
-	stripe_index=$($LFS getstripe -i $f)
-	if [ $stripe_index -ne 0 ]; then
-		$LFS getstripe $f
-		error "$f: stripe_index $stripe_index != 0" && return
-	fi
-
-	do_facet client cp $TMP/$tfile $f
-	sync
-	ost_evict_client
-
-	# OBD_FAIL_OST_CONNECT_NET2
-	# lost reply to connect request
-	do_facet ost1 lctl set_param fail_loc=0x80000225
-	# force reconnect
-	sleep 1
-	$LFS df $MOUNT > /dev/null 2>&1
-	sleep 2
-	# my understanding is that there should be nothing in the page
-	# cache after the client reconnects?
-	rc=0
-	pgcache_empty || rc=2
-	rm -f $f $TMP/$tfile
-	return $rc
-}
-run_test 18c "Dropped connect reply after eviction handing (14755)"
-
 test_18d() {
 	(( OSTCOUNT >= 2 )) || skip "needs >= 2 OSTs"
 

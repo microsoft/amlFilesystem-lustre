@@ -1,0 +1,57 @@
+# ---
+# summary: Dropped connect reply after eviction handing (14755)
+# jira: LU-21680
+# commit:
+#   - '2860d16e2bb3 ("Client not clear own cache if answer to reconnect is lost. b=14775")'
+# keywords: [recovery, evict, ptlrpc, osc]
+# requires:
+#   client_version: 2.17.90.1
+#   reason: wait for the eviction to reach the client
+# modifies: [fail_loc]
+# observes: []
+# ...
+
+test_18c() {
+	remote_ost_nodsh && skip "remote OST with nodsh" && return 0
+
+	do_facet_create_file client $TMP/$tfile 20K ||
+		{ error_noexit "Create file $TMP/$tfile" ; return 0; }
+
+	do_facet client mkdir -p $DIR/$tdir
+	f=$DIR/$tdir/$tfile
+
+	cancel_lru_locks osc
+	pgcache_empty || return 1
+
+	$LFS setstripe -i 0 -c 1 $f
+	stripe_index=$($LFS getstripe -i $f)
+	if [ $stripe_index -ne 0 ]; then
+		$LFS getstripe $f
+		error "$f: stripe_index $stripe_index != 0" && return
+	fi
+
+	do_facet client cp $TMP/$tfile $f
+	sync
+	ost_evict_client
+
+	# OBD_FAIL_OST_CONNECT_NET2
+	# lost reply to connect request
+	do_facet ost1 lctl set_param fail_loc=0x80000225
+	# force reconnect
+	sleep 1
+	$LFS df $MOUNT > /dev/null 2>&1
+	# the client learns of the eviction only when its next request is
+	# answered, which can take longer than a fixed sleep (e.g. with SSK)
+	local i
+	for ((i = 0; i < TIMEOUT * 2; i++)); do
+		pgcache_empty > /dev/null && break
+		sleep 1
+	done
+	wait_osc_import_ready client ost1
+	# my understanding is that there should be nothing in the page
+	# cache after the client reconnects?
+	rc=0
+	pgcache_empty || rc=2
+	rm -f $f $TMP/$tfile
+	return $rc
+}
