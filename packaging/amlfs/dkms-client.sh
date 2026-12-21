@@ -31,24 +31,21 @@ retired_kernel()
 {
 	local old=$1 k=$2 dir=/lib/modules/$2 phase=$3
 	local build=$tree/$1/$2/x86_64 link=$tree/kernel-$2-x86_64
-	local cached name file
+	local cached file
 
 	if [[ $(readlink -f "$link") == "$build" ]]; then
 		[[ ! -L $dir && ! -L $dir/updates &&
 		   ! -L $dir/updates/amlfs-lustre ]] ||
 			fail "unexpected module directory for $k"
-		# DKMS unlinks every .ko* variant of each installed name.
-		for cached in "$build"/module/*.ko.xz; do
-			name=${cached##*/}
-			for file in "$dir/updates/amlfs-lustre/${name%.xz}"*; do
-				[[ -e $file || -L $file ]] || continue
-				[[ ${file##*/} == "$name" &&
-				   -f $file && ! -L $file &&
-				   -f $cached && ! -L $cached ]] ||
-					fail "unexpected retired module: $file"
-				cmp -s -- "$cached" "$file" ||
-					fail "modified retired module: $file"
-			done
+		# A missing cache entry must not hide an installed module.
+		for file in "$dir/updates/amlfs-lustre"/*.ko*; do
+			[[ -e $file || -L $file ]] || continue
+			cached=$build/module/${file##*/}
+			[[ $file == *.ko.xz && -f $file && ! -L $file &&
+			   -f $cached && ! -L $cached ]] ||
+				fail "unexpected retired module: $file"
+			cmp -s -- "$cached" "$file" ||
+				fail "modified retired module: $file"
 		done
 	fi
 	[[ $phase != check ]] || return 0
@@ -122,12 +119,17 @@ cleanup_registration()
 	   -f $copy/amlfs-compile.sh ]] || fail "unknown source: $registration"
 	if [[ $old == *.azl3 ]]; then
 		for abi in "$tree/$old"/[0-9]*.azl3; do
-			[[ -d $abi/x86_64/module ]] || continue
+			[[ -d $abi ]] || continue
 			[[ ! -L $abi && ! -L $abi/x86_64 &&
 			   ! -L $abi/x86_64/module ]] ||
 				fail "unexpected build: $abi"
 			k=${abi##*/}
 			has_image "$k" && continue
+			if [[ ! -d $abi/x86_64/module ]]; then
+				[[ $tree/kernel-$k-x86_64 -ef $abi/x86_64 ]] ||
+					continue
+				fail "missing retired module cache for $k"
+			fi
 			if [[ $k == "$running" ]]; then
 				[[ $version != remove ]] ||
 					fail "boot a retained kernel" \

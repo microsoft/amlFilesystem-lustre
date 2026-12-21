@@ -155,7 +155,8 @@ class DkmsCleanupTest(unittest.TestCase):
 			     "updates/amlfs-lustre/lustre.ko.xz")
 		self.dest.parent.mkdir(parents=True)
 		self.dest.write_bytes(b"original")
-		(build / "module" / self.dest.name).write_bytes(b"original")
+		self.cached = build / "module" / self.dest.name
+		self.cached.write_bytes(b"original")
 
 	def invoke(self, version, running="other", dkms='echo "$@"'):
 		# Redirect package paths into the fixture, not the host DKMS tree.
@@ -217,6 +218,26 @@ class DkmsCleanupTest(unittest.TestCase):
 		self.assertTrue(link.exists())
 		self.assertTrue(self.source.exists())
 		self.assertEqual(self.dest.read_bytes(), b"replacement")
+
+	def test_missing_cached_module_blocks_erase_before_any_unregister(self):
+		retained, link = self.register_retained(10)
+		for path in (self.cached, self.dest):
+			path.with_name("lnet.ko.xz").write_bytes(b"matching")
+		self.cached.unlink()
+		result = self.invoke("remove", retained, 'echo "$@"; unlink "$tree/$5/source"')
+		self.assertNotEqual(result.returncode, 0)
+		self.assertFalse(result.stdout)
+		self.assertIn(f"unexpected retired module: {self.dest}", result.stderr)
+		self.assertTrue(link.exists())
+		self.assertTrue(self.source.exists())
+		self.assertEqual(self.dest.read_bytes(), b"original")
+
+	def test_missing_active_cache_directory_blocks_erase(self):
+		self.cached.parent.rename(self.cached.parent.with_name("saved"))
+		result = self.remove()
+		self.assertNotEqual(result.returncode, 0)
+		self.assertFalse(result.stdout)
+		self.assertIn("missing retired module cache", result.stderr)
 
 	def test_build_all_kernels_before_replacement(self):
 		retained, link = self.register_retained(10)
