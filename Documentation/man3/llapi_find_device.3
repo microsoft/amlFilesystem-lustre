@@ -146,7 +146,14 @@ when
 is set and nothing is printed by name
 .RI ( fp_print_fid ,
 or a format without
-.BR %p ).
+.BR %p ),
+or
+.I fp_root_layout
+names a file that is not a regular file holding a layout.
+Opening or reading that file can also fail with an errno of its own, such as
+.B -ENOENT
+or
+.BR -EACCES .
 .TP 15
 .B -ENOTSUP
 this build has no scanning backend, or the search needs something a target
@@ -176,6 +183,10 @@ over an OST are refused too, because an OST object has no layout, and so are
 and
 .B --mdt
 over a target whose label carries no index.
+So is a layout option that can match a directory on an MDT other than
+MDT0000, when ROOT's layout is neither read off MDT0000 on this node nor in
+.I fp_root_layout
+(see NOTES).
 A search runs the scan single-threaded, since
 .I fp_lmd
 is one buffer for the whole of it.
@@ -345,9 +356,24 @@ A directory with no default layout of its own is compared against ROOT's, as
 a walk does, read from the
 .B trusted.lov
 of ROOT on MDT0000.
-Another MDT does not hold ROOT, so a scan of it compares stripe count 0 and
-stripe size 0, and when ROOT has a layout the layout options can answer
-differently from a walk there.
+Another MDT does not hold ROOT.
+A search of it with a layout option that can match a directory takes ROOT's
+layout from
+.IR fp_root_layout :
+a regular file holding it, as
+.B getfattr -n lustre.lov --only-values
+prints it for the mount point of a client mounting the whole filesystem, or
+.B \(dqnone\(dq
+when ROOT has none.
+If that is NULL and the MDT is mounted on this node beside MDT0000 of its
+filesystem, the layout is read off MDT0000, as it is on disk, and a failure
+to read it is returned.
+Without either the search is refused.
+A search whose
+.I fp_type
+cannot match a directory needs neither, nor does
+.IR fp_check_foreign ,
+which judges a directory by its striping and not by a default layout.
 .LP
 .I fp_max_depth
 may be 0, as

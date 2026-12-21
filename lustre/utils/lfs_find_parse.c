@@ -1031,6 +1031,8 @@ int lfs_find_parse(int argc, char **argv, struct find_param *param,
 /* getstripe { .val = 'q', .name = "quiet",	.has_arg = no_argument }, */
 /* getstripe { .val = 'r', .name = "recursive",	.has_arg = no_argument }, */
 /* getstripe { .val = 'R', .name = "raw",	.has_arg = no_argument }, */
+	{ .val = LFS_ROOT_LAYOUT_OPT,
+			.name = "root-layout",	.has_arg = required_argument },
 	{ .val = 's',	.name = "size",		.has_arg = required_argument },
 	{ .val = 'S',	.name = "stripe-size",	.has_arg = required_argument },
 	{ .val = 'S',	.name = "stripe_size",	.has_arg = required_argument },
@@ -1829,6 +1831,16 @@ int lfs_find_parse(int argc, char **argv, struct find_param *param,
 				goto out;
 			}
 			param->fp_fid2path_mnt = optarg;
+			break;
+		case LFS_ROOT_LAYOUT_OPT:
+			if (param->fp_root_layout != NULL) {
+				fprintf(stderr,
+					"error: %s: --root-layout given twice\n",
+					argv[0]);
+				ret = CMD_HELP;
+				goto out;
+			}
+			param->fp_root_layout = optarg;
 			break;
 		case LFS_PRINT_FID_OPT:
 			param->fp_print_fid = 1;

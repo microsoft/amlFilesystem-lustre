@@ -524,7 +524,8 @@ command_t cmdlist[] = {
 	 "usage: find <directory|filename> ...\n"
 	 "       find {--device DEVICE|--target NAME|--fsname NAME|--local|\n"
 	 "             BLOCKDEV}\n"
-	 "            [--internal] [--fid2path MOUNT] [--all-links] ...\n"
+	 "            [--internal] [--fid2path MOUNT] [--all-links]\n"
+	 "            [--root-layout FILE|none] ...\n"
 	 "     [[!] --atime|-A [+-]N[smhdwy]] [[!] --btime|-B [+-]N[smhdwy]]\n"
 	 "     [[!] --ctime|-C [+-]N[smhdwy]] [[!] --mtime|-M [+-]N[smhdwy]]\n"
 	 "     [[!] --attrs=[^]ATTR[,...]]\n"
@@ -8301,6 +8302,31 @@ static int lfs_find_device(char **argv, struct find_param *param,
 		}
 	}
 
+	/* --root-layout is one filesystem's, for its MDTs but MDT0000 */
+	if (param->fp_root_layout != NULL && tgts != &one) {
+		int first = -1;
+
+		for (i = 0; i < nr; i++) {
+			const char *dash = strrchr(tgts[i].lt_name, '-');
+
+			if (!lfs_find_label_is(tgts[i].lt_name, "MDT") ||
+			    strcmp(dash, "-MDT0000") == 0)
+				continue;
+			if (first < 0)
+				first = i;
+			else if (!lfs_find_label_same_fs(tgts[first].lt_name,
+							 tgts[i].lt_name))
+				break;
+		}
+		if (i < nr) {
+			fprintf(stderr,
+				"%s: --root-layout is ROOT's of one filesystem, and this sweep reads more than one; name it with --fsname\n",
+				argv[0]);
+			ret = -EINVAL;
+			goto out;
+		}
+	}
+
 	/*
 	 * The MDT answers layout options, and with --fid2path names each file
 	 * once.  With no MDT, or with --ost, each OST answers for itself.
@@ -8410,11 +8436,13 @@ static int lfs_find(int argc, char **argv)
 		ret = lfs_find_device(argv, param, pathstart, pathend);
 		goto err;
 	}
-	if (param->fp_scan_internal || param->fp_fid2path_mnt != NULL) {
+	if (param->fp_scan_internal || param->fp_fid2path_mnt != NULL ||
+	    param->fp_root_layout != NULL) {
 		fprintf(stderr,
 			"error: %s: --%s needs a target: --device, --target, --fsname, --local or a block device\n",
 			argv[0],
-			param->fp_scan_internal ? "internal" : "fid2path");
+			param->fp_scan_internal ? "internal" :
+			param->fp_fid2path_mnt ? "fid2path" : "root-layout");
 		ret = CMD_HELP;
 		goto err;
 	}

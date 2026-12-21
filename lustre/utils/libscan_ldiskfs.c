@@ -170,7 +170,8 @@ const __u32 scan_ldiskfs_abi = LLAPI_SCAN_BACKEND_ABI;
  * The FID of ROOT, read by name: its LMA, or the IGIF of its inode on a
  * filesystem from before 2.4 that has none.  LU_ROOT_FID if there is no
  * ROOT, as on an OST.  Also ROOT's trusted.lov into tt_root_lov, if it has
- * one, freed by scan_ldiskfs_close().
+ * one, freed by scan_ldiskfs_close(), or why it was not read into
+ * tt_root_lov_rc.
  */
 static void scan_ldiskfs_root(struct scan_ldiskfs_tgt *t,
 			      struct llapi_scan_tgt *tgt)
@@ -186,12 +187,19 @@ static void scan_ldiskfs_root(struct scan_ldiskfs_tgt *t,
 	errcode_t err;
 
 	*fid = LU_ROOT_FID;
-	if (ext2fs_namei(fs, EXT2_ROOT_INO, EXT2_ROOT_INO, "ROOT", &ino) ||
-	    ext2fs_read_inode(fs, ino, &inode))
+	err = ext2fs_namei(fs, EXT2_ROOT_INO, EXT2_ROOT_INO, "ROOT", &ino);
+	if (err == EXT2_ET_FILE_NOT_FOUND)
 		return;
-
-	if (ext2fs_xattrs_open(fs, ino, &h) || ext2fs_xattrs_read(h))
+	if (err == 0)
+		err = ext2fs_read_inode(fs, ino, &inode);
+	if (err == 0)
+		err = ext2fs_xattrs_open(fs, ino, &h);
+	if (err == 0)
+		err = ext2fs_xattrs_read(h);
+	if (err != 0) {
+		tgt->tt_root_lov_rc = scan_errcode(err);
 		goto out;
+	}
 	err = ext2fs_xattr_get(h, XATTR_NAME_LMA, &val, &len);
 	/* only a missing LMA means IGIF; a failed read keeps LU_ROOT_FID */
 	if (err == EXT2_ET_EA_KEY_NOT_FOUND) {
@@ -203,9 +211,12 @@ static void scan_ldiskfs_root(struct scan_ldiskfs_tgt *t,
 		fid->f_ver = __le32_to_cpu(lma->lma_self_fid.f_ver);
 	}
 	/* the default layout a directory without its own one is given */
-	if (ext2fs_xattr_get(h, XATTR_NAME_LOV, &t->st_root_lov, &len) == 0) {
+	err = ext2fs_xattr_get(h, XATTR_NAME_LOV, &t->st_root_lov, &len);
+	if (err == 0) {
 		tgt->tt_root_lov = t->st_root_lov;
 		tgt->tt_root_lovsize = len;
+	} else if (err != EXT2_ET_EA_KEY_NOT_FOUND) {
+		tgt->tt_root_lov_rc = scan_errcode(err);
 	}
 out:
 	if (val != NULL)

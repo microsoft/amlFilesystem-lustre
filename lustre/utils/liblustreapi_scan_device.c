@@ -1169,6 +1169,46 @@ int scan_device_target(const char *device, struct llapi_scan_tgt *tgt)
 }
 
 /*
+ * ROOT's trusted.lov off @device, which has to be MDT0000, into a buffer
+ * the caller frees.  *@lov is NULL if ROOT has none.
+ */
+int scan_device_root_lov(const char *device, void **lov, __u32 *size)
+{
+	struct llapi_scan_backend *be;
+	struct llapi_scan_tgt tgt = { 0 };
+	void *handle = NULL;
+	int rc = 0;
+
+	*lov = NULL;
+	*size = 0;
+	pthread_once(&scan_backend_once, scan_backend_load);
+	be = scan_backend;
+	if (!be)
+		return -ENOTSUP;
+
+	rc = be->sb_open(device, &handle, &tgt);
+	if (rc < 0)
+		return rc;
+	if (!(tgt.tt_flags & LLAPI_SCAN_TGT_MDT) ||
+	    !(tgt.tt_flags & LLAPI_SCAN_TGT_INDEX) || tgt.tt_index != 0) {
+		rc = -ENODEV;
+	} else if (tgt.tt_root_lov_rc < 0) {
+		rc = tgt.tt_root_lov_rc;
+	} else if (tgt.tt_root_lov != NULL) {
+		*lov = malloc(tgt.tt_root_lovsize);
+		if (*lov == NULL) {
+			rc = -ENOMEM;
+		} else {
+			memcpy(*lov, tgt.tt_root_lov, tgt.tt_root_lovsize);
+			*size = tgt.tt_root_lovsize;
+		}
+	}
+	be->sb_close(handle);
+
+	return rc;
+}
+
+/*
  * The fsname is everything before the label's last eight characters,
  * which are the target and the separator mkfs.lustre writes to say how it
  * was last registered: "testfs-MDT0000" once registered, "testfs:MDT0000"
@@ -1869,18 +1909,23 @@ int scan_device_lfu_root(const struct llapi_scan *lfu, struct lu_fid *root)
 	return 0;
 }
 
-/* ROOT's trusted.lov as on disk, or NULL: valid until the stream closes */
-const void *scan_device_lfu_root_lov(const struct llapi_scan *lfu,
-				     __u32 *size)
+/*
+ * ROOT's trusted.lov as on disk, or NULL if none: valid until the stream
+ * closes.  A negative errno if it could not be read.
+ */
+int scan_device_lfu_root_lov(const struct llapi_scan *lfu, const void **lov,
+			     __u32 *size)
 {
 	const struct lfu_dev *ld;
 
+	*lov = NULL;
 	*size = 0;
 	if (lfu == NULL || lfu->lf_ops != &lfu_dev_ops)
-		return NULL;
+		return 0;
 	ld = lfu->lf_priv;
+	*lov = ld->ld_dev.sd_tgt_info.tt_root_lov;
 	*size = ld->ld_dev.sd_tgt_info.tt_root_lovsize;
-	return ld->ld_dev.sd_tgt_info.tt_root_lov;
+	return ld->ld_dev.sd_tgt_info.tt_root_lov_rc;
 }
 
 /**

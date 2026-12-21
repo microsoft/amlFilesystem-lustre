@@ -132,7 +132,8 @@ struct llapi_scan_tgt {
 	/* ROOT's trusted.lov as on disk, NULL if none; kept until sb_close() */
 	const void *tt_root_lov;
 	__u32	tt_root_lovsize;
-	__u32	tt_padding;
+	/* why tt_root_lov could not be read, or 0: a NULL one is then none */
+	__s32	tt_root_lov_rc;
 };
 
 /**

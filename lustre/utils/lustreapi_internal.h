@@ -1060,6 +1060,8 @@ bool scan_linkea_overflowed(const void *buf, size_t len);
 /* liblustreapi_scan_device.c: the target's label and index, without a scan */
 struct llapi_scan_tgt;
 int scan_device_target(const char *device, struct llapi_scan_tgt *tgt);
+/* and ROOT's trusted.lov off MDT0000, in a buffer the caller frees */
+int scan_device_root_lov(const char *device, void **lov, __u32 *size);
 int common_param_init(struct find_param *param, char *path);
 void find_param_fini(struct find_param *param);
 int parallel_find(char *path, llapi_find_cb_t cb_init, llapi_find_cb_t cb_fini,

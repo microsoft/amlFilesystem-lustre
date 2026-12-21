@@ -520,6 +520,12 @@ struct find_param {
 	 * objects.  NULL: an MDT's paths start with "./".
 	 */
 	const char		*fp_fid2path_mnt;
+	/*
+	 * lfs find --root-layout: a file holding ROOT's lustre.lov as a
+	 * client gives it, or "none", for a scan of an MDT other than
+	 * MDT0000, which does not hold ROOT.
+	 */
+	const char		*fp_root_layout;
 };
 
 /* Work unit for parallel directory processing */

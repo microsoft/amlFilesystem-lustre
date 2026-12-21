@@ -1416,15 +1416,22 @@ static bool find_skip_file(struct find_param *param)
 	return false;
 }
 
-/* the options only a layout answers; not --projid, which an OST has */
-static bool find_asks_layout(const struct find_param *param)
+/* the layout options a directory answers off its default layout */
+static bool find_asks_lov(const struct find_param *param)
 {
 	return param->fp_check_pool || param->fp_check_stripe_count ||
 	       param->fp_check_stripe_size || param->fp_check_layout ||
 	       param->fp_check_comp_count || param->fp_check_comp_end ||
 	       param->fp_check_comp_start || param->fp_check_comp_flags ||
-	       param->fp_check_mirror_count || param->fp_check_foreign ||
+	       param->fp_check_mirror_count ||
 	       param->fp_check_mirror_state || param->fp_check_ext_size;
+}
+
+/* the options only a layout answers; not --projid, which an OST has */
+static bool find_asks_layout(const struct find_param *param)
+{
+	/* --foreign reads a directory's LMV */
+	return find_asks_lov(param) || param->fp_check_foreign;
 }
 
 static bool find_check_lmm_info(struct find_param *param)
@@ -4020,6 +4027,10 @@ struct find_device_state {
 	/* ROOT's layout, NULL if none, while a target's stream is open */
 	const void		*fds_root_lov;
 	__u32			 fds_root_lovsize;
+	/* on an MDT without ROOT: its layout as given or read off MDT0000 */
+	bool			 fds_root_given;
+	void			*fds_given_lov;
+	__u32			 fds_given_lovsize;
 	bool			 fds_printf_path; /* -printf has a %p */
 	__u64			 fds_got;	/* the scan's lfsp_got */
 	bool			 fds_by_fid;	/* an OST, with no mount */
@@ -4685,6 +4696,164 @@ static bool find_rec_root_lov(const struct llapi_scan_rec *rec,
 	return true;
 }
 
+/* only -type with a type other than a directory cannot match one */
+static bool find_type_may_dir(const struct find_param *param)
+{
+	if (param->fp_type == 0)
+		return true;
+	return (param->fp_type == S_IFDIR) != !!param->fp_exclude_type;
+}
+
+/* a layout option that can match a directory, which may have ROOT's */
+static bool find_needs_root_lov(const struct find_param *param)
+{
+	return find_asks_lov(param) && find_type_may_dir(param);
+}
+
+/*
+ * ROOT's layout as --root-layout gives it: "none", or a file holding its
+ * trusted.lov as getfattr --only-values prints it.
+ *
+ * Return: 0, *@lov NULL for "none", or a negative errno.
+ */
+static int find_root_lov_read(const char *arg, void **lov, __u32 *size)
+{
+	struct stat st;
+	ssize_t len = 0;
+	char *buf;
+	int rc = 0;
+	int fd;
+
+	*lov = NULL;
+	*size = 0;
+	if (strcmp(arg, "none") == 0)
+		return 0;
+
+	/* not a pipe: each MDT of a sweep reads it again */
+	fd = open(arg, O_RDONLY | O_NONBLOCK);
+	if (fd < 0) {
+		rc = -errno;
+		llapi_error(LLAPI_MSG_ERROR, rc, "cannot open '%s'", arg);
+		return rc;
+	}
+	if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+		close(fd);
+		llapi_error(LLAPI_MSG_ERROR | LLAPI_MSG_NO_ERRNO, -EINVAL,
+			    "'%s' is not a regular file", arg);
+		return -EINVAL;
+	}
+	/* one byte more than any xattr, to see a file that is too long */
+	buf = malloc(XATTR_SIZE_MAX + 1);
+	if (buf == NULL) {
+		close(fd);
+		return -ENOMEM;
+	}
+	while (len <= XATTR_SIZE_MAX) {
+		ssize_t n = read(fd, buf + len, XATTR_SIZE_MAX + 1 - len);
+
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n < 0) {
+			rc = -errno;
+			llapi_error(LLAPI_MSG_ERROR, rc, "cannot read '%s'",
+				    arg);
+			goto out;
+		}
+		if (n == 0)
+			break;
+		len += n;
+	}
+	if (len > XATTR_SIZE_MAX ||
+	    !find_lmm_fits((struct lov_user_md *)buf, len)) {
+		rc = -EINVAL;
+		llapi_error(LLAPI_MSG_ERROR | LLAPI_MSG_NO_ERRNO, rc,
+			    "'%s' does not hold a trusted.lov", arg);
+		goto out;
+	}
+	*lov = buf;
+	*size = len;
+	buf = NULL;
+out:
+	free(buf);
+	close(fd);
+
+	return rc;
+}
+
+/*
+ * ROOT's layout off MDT0000 of @label's filesystem, if that is mounted here.
+ * The fsname is all of @label but its last eight characters, "-MDT0001".
+ *
+ * Return: 0, -ENOENT if it is not mounted here, or another negative errno,
+ * reported, if it is and could not be read.
+ */
+static int find_root_lov_local(const char *label, void **lov, __u32 *size)
+{
+	size_t fslen = strlen(label);
+	char pattern[PATH_MAX];
+	glob_t paths = { 0 };
+	size_t devlen = 0;
+	char *dev = NULL;
+	int rc;
+
+	if (fslen <= 8)
+		return -ENOENT;
+	snprintf(pattern, sizeof(pattern), "osd-*/%.*s-MDT0000/mntdev",
+		 (int)(fslen - 8), label);
+	if (llapi_param_get_paths(pattern, &paths) != 0)
+		return -ENOENT;
+	rc = llapi_param_get_value(paths.gl_pathv[0], &dev, &devlen);
+	llapi_param_paths_free(&paths);
+	if (rc != 0)
+		return -ENOENT;
+	dev[strcspn(dev, "\n")] = '\0';
+	rc = scan_device_root_lov(dev, lov, size);
+	if (rc < 0) {
+		llapi_error(LLAPI_MSG_ERROR, rc,
+			    "cannot read ROOT's layout off '%s': give it with --root-layout FILE or --root-layout none",
+			    dev);
+		/* -ENOENT says it is not mounted here */
+		if (rc == -ENOENT)
+			rc = -EIO;
+	}
+	free(dev);
+
+	return rc;
+}
+
+/*
+ * A directory with no layout of its own has ROOT's, which only MDT0000
+ * holds.  On another MDT take the one given, or for a target in service here
+ * read it off MDT0000 if that is mounted here too.  Without it the layout
+ * options would answer wrong, so they are refused.
+ */
+static int find_root_lov_get(const struct find_param *param, const char *label,
+			     bool in_service, struct find_device_state *st)
+{
+	int rc = -ENOENT;
+
+	/* the one given wins: the disk may not have a new layout yet */
+	if (param->fp_root_layout != NULL)
+		rc = find_root_lov_read(param->fp_root_layout,
+					&st->fds_given_lov,
+					&st->fds_given_lovsize);
+	else if (in_service)
+		rc = find_root_lov_local(label, &st->fds_given_lov,
+					 &st->fds_given_lovsize);
+	if (rc == 0) {
+		st->fds_root_given = true;
+		return 0;
+	}
+	/* either of them has said why */
+	if (param->fp_root_layout != NULL || rc != -ENOENT)
+		return rc;
+	llapi_error(LLAPI_MSG_ERROR | LLAPI_MSG_NO_ERRNO, -ENOTSUP,
+		    "'%s' does not hold ROOT, whose layout a directory without its own has, and MDT0000 is not in service with it on this node: give it with --root-layout FILE or --root-layout none",
+		    label);
+
+	return -ENOTSUP;
+}
+
 /*
  * Where the Lustre mount at @mnt is rooted: the filesystem root, or the
  * directory a fileset in the mount source ("mgs:/fsname/sub") or a nodemap
@@ -5138,8 +5307,20 @@ static int find_device_scan(const char *target, struct llapi_scan_param *sp,
 	llapi_scan_info(lfu, &info);
 	if (chk->tc_root != NULL)
 		scan_device_lfu_root(lfu, chk->tc_root);
-	st->fds_root_lov = scan_device_lfu_root_lov(lfu,
-						    &st->fds_root_lovsize);
+	if (st->fds_root_given) {
+		st->fds_root_lov = st->fds_given_lov;
+		st->fds_root_lovsize = st->fds_given_lovsize;
+	} else {
+		rc = scan_device_lfu_root_lov(lfu, &st->fds_root_lov,
+					      &st->fds_root_lovsize);
+		if (rc < 0 && info.lsi_kind == LFU_KIND_MDT_INODES &&
+		    find_needs_root_lov(st->fds_param)) {
+			llapi_error(LLAPI_MSG_ERROR, rc,
+				    "cannot read ROOT's layout off '%s'",
+				    target);
+			goto out_close;
+		}
+	}
 
 	/* what the caller needs the target to be, from the label just read */
 	if (chk->tc_label != NULL)
@@ -5327,6 +5508,14 @@ int llapi_find_device(const char *target, struct find_param *param)
 		 */
 		if (param->fp_mdt_uuid)
 			param->fp_file_mdt_index = (int)tgt.tt_index;
+	}
+	if (find_needs_root_lov(param) &&
+	    (tgt.tt_flags & LLAPI_SCAN_TGT_MDT) &&
+	    (tgt.tt_flags & LLAPI_SCAN_TGT_INDEX) && tgt.tt_index != 0) {
+		rc = find_root_lov_get(param, tgt.tt_label,
+				       find_device_in_service(target), &st);
+		if (rc < 0)
+			goto out;
 	}
 
 	st.fds_param = param;
@@ -5530,6 +5719,7 @@ int llapi_find_device(const char *target, struct find_param *param)
 
 out:
 	scan_names_free(st.fds_names);
+	free(st.fds_given_lov);
 	if (st.fds_mnt_fd >= 0)
 		close(st.fds_mnt_fd);
 	param->fp_lazy = lazy;

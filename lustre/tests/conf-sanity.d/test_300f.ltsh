@@ -1,0 +1,129 @@
+# ---
+# summary: lfs find --device takes ROOT's layout on another MDT
+# jira: LU-21649
+# description: >
+#   A directory without a default layout of its own has the one of ROOT,
+#   which only MDT0000 holds.  A layout search of another MDT must be
+#   refused unless that layout is read off MDT0000 on the same node or
+#   given with --root-layout, and must then answer as a walk does.
+# keywords: [lfs, llapi, find, dne, layout]
+# duration: 80
+# requires:
+#   mdtcount: 2
+#   mds1_fstype: ldiskfs
+#   mds1_version: 2.17.90.1
+#   client_version: 2.17.90.1
+#   reason: lfs find --root-layout
+# modifies: [layout, mount]
+# observes: []
+# ...
+
+test_300f() {
+	remote_mds_nodsh && skip "remote MDS with nodsh"
+
+	local mdt2=$(mdsdevname 2)
+	local mdt2svc=$(facet_svc mds2)
+	local q="-type d --stripe-count 2"
+	local fmt="-printf '%LF\n'"
+	local tree=$TMP/$tfile.tree
+	local walk=$TMP/$tfile.walk
+	local dev=$TMP/$tfile.dev
+	local err=$TMP/$tfile.err
+	local lov=$TMP/$tfile.lov
+	local host1=$(facet_active_host mds1)
+	local out rc i fid
+	local near=0
+
+	stack_trap "rm -f $TMP/$tfile.*"
+	$LFS mkdir -i 1 -c 1 $DIR/$tdir || error "mkdir $tdir failed"
+	# an MDT on the node of MDT0000, if there is one
+	for ((i = 2; i <= MDSCOUNT; i++)); do
+		[[ $(facet_active_host mds$i) == $host1 ]] || continue
+		near=$i
+		$LFS mkdir -i $((i - 1)) -c 1 $DIR/$tdir.near ||
+			error "mkdir $tdir.near failed"
+		fid=$($LFS path2fid $DIR/$tdir.near | tr -d '[]')
+		break
+	done
+	$LFS mkdir -i 1 $DIR/$tdir/inh $DIR/$tdir/c1 $DIR/$tdir/c2 ||
+		error "mkdir failed"
+	$LFS setstripe -c 1 $DIR/$tdir/c1 || error "setstripe c1 failed"
+	$LFS setstripe -c 2 $DIR/$tdir/c2 || error "setstripe c2 failed"
+	touch $DIR/$tdir/file || error "touch file failed"
+	save_layout_restore_at_exit $MOUNT
+	$LFS setstripe -c 2 $MOUNT || error "setstripe $MOUNT failed"
+	getfattr -n lustre.lov --only-values $MOUNT > $lov ||
+		error "cannot read the layout of $MOUNT"
+
+	# the walk's answers: inh and $tdir have ROOT's layout
+	$LFS find $DIR/$tdir -printf "%LF\n" | sort -u > $tree
+	$LFS find $DIR/$tdir $q -printf "%LF\n" | sort > $walk
+	$LFS path2fid $DIR/$tdir/c2 | tr -d '[]' > $walk.none
+	(( $(wc -l < $walk) == 3 )) || error "walk found $(cat $walk)"
+
+	# in service once all of it is on disk: read off MDT0000 if it is here
+	stopall
+	setupall
+	if (( near > 0 )); then
+		local svc=$(facet_svc mds$near)
+
+		do_facet mds$near "$LFS find --target $svc $q $fmt" > $dev.near
+		grep -Fxq "$fid" $dev.near ||
+			error "ROOT's layout was not read off MDT0000 for $svc"
+		# the one given wins
+		do_facet mds$near "$LFS find --target $svc \
+			--root-layout none $q $fmt" > $dev.near ||
+			error "--root-layout none on $svc failed"
+		grep -Fxq "$fid" $dev.near &&
+			error "--root-layout none was not used for $svc"
+	fi
+	if [[ $(facet_active_host mds2) != $host1 ]]; then
+		out=$(do_facet mds2 "$LFS find --target $mdt2svc $q" \
+			2>/dev/null)
+		rc=$?
+		[[ $rc == 95 && -z "$out" ]] ||
+			error "'$q' on $mdt2svc gave rc $rc, '$out'"
+	fi
+
+	stopall
+	stack_trap setupall
+
+	# refused with EOPNOTSUPP and nothing printed, unless it is given
+	out=$(do_facet mds2 "$LFS find --device $mdt2 $q" 2> $err)
+	rc=$?
+	[[ $rc == 95 && -z "$out" ]] ||
+		error "'$q' on $mdt2 without ROOT's layout gave rc $rc, '$out'"
+	grep -q -- --root-layout $err || error "no --root-layout: $(cat $err)"
+
+	# nor a search that cannot match a directory, nor --foreign
+	do_facet mds2 "$LFS find --device $mdt2 -type f --stripe-count 1" \
+		> /dev/null || error "-type f on $mdt2 failed"
+	do_facet mds2 "$LFS find --device $mdt2 --foreign" > /dev/null ||
+		error "--foreign on $mdt2 failed"
+	# nor one --mdt rules out: nothing found, and no error
+	out=$(do_facet mds2 "$LFS find --device $mdt2 --mdt 0 $q") ||
+		error "--mdt 0 $q on $mdt2 failed"
+	[[ -z "$out" ]] || error "--mdt 0 on $mdt2 printed '$out'"
+
+	do_facet mds2 "echo $(base64 -w0 < $lov) | base64 -d > $lov"
+	do_facet mds2 "$LFS find --device $mdt2 --root-layout $lov $q $fmt" |
+		sort | grep -Fxf $tree > $dev.file
+	diff -u $walk $dev.file || error "--root-layout FILE differs"
+
+	do_facet mds2 "$LFS find --device $mdt2 --root-layout none $q $fmt" |
+		sort | grep -Fxf $tree > $dev.none
+	diff -u $walk.none $dev.none || error "--root-layout none differs"
+
+	# a file that is not there, and one that is not a layout
+	do_facet mds2 "$LFS find --device $mdt2 --root-layout $lov.no $q" \
+		2>/dev/null
+	rc=$?
+	(( rc == 2 )) || error "--root-layout $lov.no gave rc $rc"
+	do_facet mds2 "echo junk > $lov.bad"
+	out=$(do_facet mds2 \
+		"$LFS find --device $mdt2 --root-layout $lov.bad $q" \
+		2>/dev/null)
+	rc=$?
+	[[ $rc == 22 && -z "$out" ]] ||
+		error "--root-layout $lov.bad gave rc $rc, '$out'"
+}

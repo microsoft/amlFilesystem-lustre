@@ -179,6 +179,9 @@ lfs-find \- Lustre utility to list files with specific attributes
 .RB [ --fid2path
 .IR MOUNT ]
 .RB [ --all-links ]
+.RB [ --root-layout
+.IR FILE \c
+.RB | none ]
 .RI [ OPTION ]...
 .YS
 .SH DESCRIPTION
@@ -932,8 +935,8 @@ and
 .BR --stripe-count ,
 so a sweep that reads an MDT skips the OSTs of its filesystem.
 A directory with no default layout of its own is compared against the layout
-of ROOT only on MDT0000; on another MDT against stripe count 0, where a walk
-sees the layout of ROOT.
+of ROOT, which only MDT0000 holds; see
+.BR --root-layout .
 With no MDT of the filesystem to read, or with
 .BR --ost ,
 each OST fails as one that cannot answer them.
@@ -1020,6 +1023,32 @@ or a
 format without
 .BR %p ,
 which print no name.
+.TP
+.BI --root-layout " FILE" \fR|\fBnone
+The default layout of ROOT, for an MDT other than MDT0000,
+which does not hold ROOT.
+A directory with no default layout of its own has the one of ROOT,
+so a layout option such as
+.B --stripe-count
+cannot be answered for it without that layout.
+Without this option, the layout is read off MDT0000
+for an MDT mounted on this node beside MDT0000 of its filesystem,
+as it is on disk, so one set a moment ago may not be seen yet.
+Elsewhere such a search is refused.
+.IR FILE ,
+a regular file, holds it as
+.B getfattr -n lustre.lov --only-values
+prints it for the mount point of a client mounting the whole filesystem,
+and
+.B none
+says ROOT has none.
+A search with
+.B -type
+of anything but a directory needs neither, nor does
+.BR --foreign ,
+which judges a directory by its striping and not by a default layout.
+A sweep whose MDTs other than MDT0000 belong to more than one filesystem
+refuses the option.
 .PP
 A target holds names and parent FIDs, not paths,
 so a pathname is composed for each match, as for a walk:
