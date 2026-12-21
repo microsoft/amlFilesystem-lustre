@@ -103,7 +103,6 @@ if [[ "${sanity_STRIPEPARAMS:-$fs_STRIPEPARAMS}" =~ "-E" ]]; then
 	always_except LU-20618 56wc 56xb 56xd 56xe 56xf 56Ec 65r 270h
 	always_except LU-17694 184d
 	always_except LU-17655 204a 204e
-	always_except LU-20341 600a
 	always_except LU-20638 853
 fi
 
@@ -41443,72 +41442,6 @@ enable_mlock_pages_check() {
 	stack_trap "$LCTL set_param llite.*.enable_mlock_pages=$enabled"
 	$LCTL set_param llite.*.enable_mlock_pages=1
 }
-
-test_600a() {
-	local file=$DIR/$tfile
-	local size_mb=100
-	local pcnt=$((size_mb * 1024 * 1024 / PAGE_SIZE))
-
-	which vmtouch || skip_env "This test needs vmtouch utility"
-	check_fallocate_or_skip ost1 alloc # Probe for feature support
-	check_set_fallocate_or_skip
-	disable_page_cache_shrink
-	enable_mlock_pages_check
-
-	fallocate -l ${size_mb}M $file || error "failed to fallocate $file"
-	stack_trap "pkill -9 vmtouch || true"
-	vmtouch -vltdw -m 1g $file || error "failed to vmtouch $file"
-
-	local rcnt=$(resident_pages $file)
-
-	echo "before drop_caches (0):"
-	grep Mlocked: /proc/meminfo
-	$LCTL get_param llite.*.max_cached_mb
-	echo "drop page caches (1):"
-	echo 1 > /proc/sys/vm/drop_caches
-	grep Mlocked: /proc/meminfo
-	$LCTL get_param llite.*.max_cached_mb
-	vmtouch $file
-	(( $pcnt == $rcnt )) || error "resident pages are $rcnt, expected $pcnt"
-
-	local unevict_mb
-
-	$LCTL set_param llite.*.unevict_cached_mb=clear
-	$LCTL get_param llite.*.unevict_cached_mb
-	unevict_mb=$($LCTL get_param -n llite.*.unevict_cached_mb)
-	(( $unevict_mb == $size_mb )) ||
-		error "unevict_cached_mb is $unevict_mb, expected $size_mb"
-
-	$LCTL set_param $OSC.*$OSC*.osc_unevict_cached_mb=clear
-	$LCTL get_param $OSC.*$OSC*.osc_unevict_cached_mb
-	unevict_mb=$($LCTL get_param -n $OSC.*$OSC*.osc_unevict_cached_mb |
-		     awk '{sum += $1 } END { print sum }')
-	(( $unevict_mb == $size_mb )) ||
-		error "osc_unevict_cached_mb is $unevict_mb, expected $size_mb"
-
-	# The lock revocation will evict the cached pages protected by it.
-	# This is desired behavior for conflict access from the remote client.
-	# But how to deal with the lock revocation triggered by LRU lock
-	# shrinking on client side, should this kind of locks that protected
-	# the mlocked pages be canceled in this case? Or the lock protecting
-	# mlock()ed pages should not put into lock LRU list?
-	cancel_lru_locks $OSC
-	echo "drop lru DLM lock:"
-	grep Mlocked: /proc/meminfo
-	$LCTL get_param llite.*.max_cached_mb
-	$LCTL get_param osc.*.osc_cached_mb
-	rcnt=$(resident_pages $file)
-	(( $rcnt == 0 )) || error "resident pages are $rcnt, expected zero"
-	unevict_mb=$($LCTL get_param -n llite.*.unevict_cached_mb)
-	(( $unevict_mb == 0 )) ||
-		error "unevict_cached_mb is $unevict_mb, expected 0"
-	unevict_mb=$($LCTL get_param -n $OSC.*$OSC*.osc_unevict_cached_mb |
-		     awk '{sum += $1 } END { print sum }')
-	(( $unevict_mb == 0 )) ||
-		error "osc_unevict_cached_mb is $unevict_mb, expected $size_mb"
-
-}
-run_test 600a "basic test for mlock()ed file"
 
 test_600b() {
 	local file=$DIR/$tfile

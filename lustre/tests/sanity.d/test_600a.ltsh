@@ -1,0 +1,78 @@
+# ---
+# summary: basic test for mlock()ed file
+# jira: LU-20341
+# commit:
+#   - '2a3ec2fea384 ("LU-17463 osc: add support for unevictable mlock()ed pages")'
+#   - 'bb2d6cf73b84 ("LU-14157 osd-zfs: Add fallocate PUNCH for ZFS")'
+#   - '6602cc38ea03 ("LU-16904 tests: allow sanity to run with PFL layout")'
+# keywords: [osc, llite, mlock]
+# requires:
+#   tools: [vmtouch]
+#   client_version: v2_15_65-41-g2a3ec2fea384
+# ...
+
+mlock_osc_unevict_pages() {
+	local stats
+
+	stats=$($LCTL get_param -n "$OSC.*$OSC*.osc_cached_mb") || return
+	awk '/^unevict_cnt:/ { sum += $2; found = 1 }
+	     END { if (!found) exit 1; print sum + 0 }' <<< "$stats"
+}
+
+test_600a() {
+	local file=$DIR/$tfile
+	local size_mb=100
+	local pcnt=$((size_mb * 1024 * 1024 / PAGE_SIZE))
+
+	check_fallocate_or_skip ost1 alloc # Probe for feature support
+	check_set_fallocate_or_skip
+	disable_page_cache_shrink
+	enable_mlock_pages_check
+
+	fallocate -l ${size_mb}M $file || error "failed to fallocate $file"
+	stack_trap "pkill -9 vmtouch || true"
+	vmtouch -vltdw -m 1g $file || error "failed to vmtouch $file"
+
+	echo "before drop_caches (0):"
+	grep Mlocked: /proc/meminfo
+	$LCTL get_param llite.*.max_cached_mb
+	echo "drop page caches (1):"
+	echo 1 > /proc/sys/vm/drop_caches
+	grep Mlocked: /proc/meminfo
+	$LCTL get_param llite.*.max_cached_mb
+	local rcnt=$(resident_pages "$file")
+	local llite_cache="llite.*.unevict_cached_mb"
+	local osc_cache="$OSC.*$OSC*.osc_unevict_cached_mb"
+	local unevict
+
+	(( rcnt == pcnt )) || error "resident pages are $rcnt, expected $pcnt"
+
+	wait_update "$HOSTNAME" "$LCTL set_param -n $llite_cache=clear &&
+		$LCTL get_param -n $llite_cache" "$size_mb" "$TIMEOUT" ||
+		error "llite unevictable cache did not reach $size_mb MiB"
+
+	$LCTL set_param "$osc_cache=clear" || error "OSC cache clear failed"
+	unevict=$(mlock_osc_unevict_pages) || error "(0) cannot read OSC cache"
+	(( unevict == pcnt )) ||
+		error "OSC unevictable pages are $unevict, expected $pcnt"
+
+	# The lock revocation will evict the cached pages protected by it.
+	# This is desired behavior for conflict access from the remote client.
+	# But how to deal with the lock revocation triggered by LRU lock
+	# shrinking on client side, should this kind of locks that protected
+	# the mlocked pages be canceled in this case? Or the lock protecting
+	# mlock()ed pages should not put into lock LRU list?
+	cancel_lru_locks $OSC
+	echo "drop lru DLM lock:"
+	grep Mlocked: /proc/meminfo
+	$LCTL get_param llite.*.max_cached_mb
+	$LCTL get_param osc.*.osc_cached_mb
+	rcnt=$(resident_pages $file)
+	(( $rcnt == 0 )) || error "resident pages are $rcnt, expected zero"
+	unevict=$($LCTL get_param -n "$llite_cache")
+	(( unevict == 0 )) ||
+		error "unevict_cached_mb is $unevict, expected 0"
+	unevict=$(mlock_osc_unevict_pages) || error "(1) cannot read OSC cache"
+	(( unevict == 0 )) ||
+		error "OSC unevictable pages are $unevict, expected 0"
+}
