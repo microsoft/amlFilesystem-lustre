@@ -1403,6 +1403,13 @@ nrs_tbf_conds_free(struct list_head *cond_list)
 #define NRS_TBF_CONJUNCTION_DELIM	("&")
 #define NRS_TBF_EXPRESSION_DELIM	("=")
 
+/*
+ * TBF opcode bitmaps are indexed by the RPC opcode itself, not by its
+ * opcode_offset(), so they must hold the largest opcode, and a request's
+ * opcode is range-checked before it is looked up.
+ */
+#define NRS_TBF_OPCODE_BITS		LFSCK_LAST_OPC
+
 static int
 nrs_tbf_opcode_list_parse(char *str, unsigned long **bitmaptr);
 static int
@@ -1627,7 +1634,8 @@ nrs_tbf_expression_match(struct nrs_tbf_expression *expr,
 	case NRS_TBF_FIELD_JOBID:
 		return nrs_tbf_jobid_list_match(&expr->te_cond, cli->tc_jobid);
 	case NRS_TBF_FIELD_OPCODE:
-		return test_bit(cli->tc_opcode, expr->te_opcodes);
+		return cli->tc_opcode < NRS_TBF_OPCODE_BITS &&
+		       test_bit(cli->tc_opcode, expr->te_opcodes);
 	case NRS_TBF_FIELD_UID:
 		return nrs_tbf_id_list_match(&expr->te_cond, cli->tc_id.ti_uid,
 					     NRS_TBF_FLAG_UID);
@@ -1726,14 +1734,13 @@ err:
 	return ERR_PTR(rc);
 }
 
-#define MAX_OPCODE_LEN	32
 static int
 nrs_tbf_opcode_set_bit(char *id, unsigned long *opcodes)
 {
 	int op;
 
 	op = ll_str2opcode(id);
-	if (op < 0)
+	if (op < 0 || op >= NRS_TBF_OPCODE_BITS)
 		return -EINVAL;
 
 	set_bit(op, opcodes);
@@ -1752,7 +1759,7 @@ nrs_tbf_opcode_list_parse(char *orig, unsigned long **bitmaptr)
 	orig = kstrdup(orig, GFP_KERNEL);
 	if (!orig)
 		return -ENOMEM;
-	opcodes = bitmap_zalloc(LUSTRE_MAX_OPCODES, GFP_KERNEL);
+	opcodes = bitmap_zalloc(NRS_TBF_OPCODE_BITS, GFP_KERNEL);
 	if (!opcodes) {
 		kfree(orig);
 		return -ENOMEM;

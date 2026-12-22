@@ -1,0 +1,45 @@
+# ---
+# summary: TBF opcode rules handle large RPC opcode numbers
+# jira: LU-18537
+# keywords: [ptlrpc, nrs, tbf]
+# requires:
+#   mds1_version: 2.17.90
+#   client_version: 2.17.90
+#   reason: TBF opcode bitmap sized by largest opcode
+# modifies: [tunables]
+# observes: []
+# ...
+
+test_77jc() {
+	local policies=mds.MDS.mdt.nrs_policies
+	local rules=mds.MDS.mdt.nrs_tbf_rule
+	local rule=opc_77jc
+	# one opcode from each range past MDS and LDLM, up to the largest
+	local opcodes="obd_ping mgs_connect llog_origin_handle_open"
+	opcodes+=" quota_acquire seq_query sec_ctx_init fld_query out_update"
+	opcodes+=" lfsck_query"
+
+	local policy
+
+	stack_trap "do_facet mds1 $LCTL set_param $policies=fifo"
+	for policy in "tbf opcode" "tbf"; do
+		do_facet mds1 "$LCTL set_param $policies='$policy'" ||
+			error "set $policies='$policy' failed"
+		do_facet mds1 "$LCTL set_param \
+			$rules='start $rule opcode={$opcodes} rate=10000'" ||
+			error "start $rule with '$policy' failed"
+
+		# OBD_PING requests must be classified by the new rule
+		$LCTL get_param mdc.$FSNAME-MDT0000-mdc-*.ping ||
+			error "ping MDT0000 failed"
+		do_facet mds1 $LCTL get_param $rules
+		local refs
+
+		refs=$(do_facet mds1 $LCTL get_param -n $rules |
+			awk -v r=$rule '$1 == r { n += $NF } END { print n }')
+		(( refs > 0 )) || error "$rule ('$policy') no OBD_PING refs"
+
+		do_facet mds1 "$LCTL set_param $rules='stop $rule'" ||
+			error "stop $rule with '$policy' failed"
+	done
+}
