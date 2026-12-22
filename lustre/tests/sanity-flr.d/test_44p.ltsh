@@ -1,0 +1,72 @@
+# ---
+# summary: mirror delete and split resync each file and selected mirror
+# jira: LU-21718
+# description: >
+#   lfs resyncs a file before it removes the last non-stale mirror, as
+#   the MDS refuses to leave only stale ones.  It checked the layout of
+#   the first file for all files of the command, and the wrong mirror if
+#   it was selected by pool or component ID, so the split failed with
+#   EPERM.
+# keywords: [lfs, flr, mirror, split, resync, pool]
+# duration: 10
+# requires:
+#   ostcount: 2
+#   client_version: 2.17.90.1
+#   reason: resync before split of any file or mirror
+# modifies: [pools]
+# observes: []
+# ...
+
+# create file $1 with data $2, and options $3 for the only in-sync mirror 1
+create_stale_mirror_44p() {
+	local tf=$1
+	local data="$2"
+	local opts="$3"
+
+	$LFS mirror create -N --flags=prefer -c1 $opts -N -c1 $tf ||
+		error "create mirrored file $tf failed"
+	echo "$data" > $tf || error "write $tf failed"
+	$LFS getstripe --mirror-id=2 $tf | grep -q "lcme_flags:.*stale" ||
+		{ $LFS getstripe $tf; error "mirror 2 of $tf is not stale"; }
+}
+
+check_split_44p() {
+	local tf=$1
+	local data="$2"
+
+	verify_mirror_count $tf 1
+	$LFS getstripe $tf | grep "lcme_flags:.*stale" &&
+		error "$tf has a stale mirror after split"
+	cancel_lru_locks osc
+	[[ "$(cat $tf)" == "$data" ]] || error "wrong data in $tf after split"
+}
+
+test_44p() {
+	local tf=$DIR/$tdir/$tfile
+	local id
+
+	test_mkdir $DIR/$tdir || error "mkdir $tdir failed"
+	stack_trap "rm -rf $DIR/$tdir"
+
+	# the first file needs no resync, the second one does
+	create_stale_mirror_44p $tf.1 "one"
+	$LFS mirror resync $tf.1 || error "resync $tf.1 failed"
+	create_stale_mirror_44p $tf.2 "two"
+	$LFS mirror delete --mirror-id=1 $tf.1 $tf.2 ||
+		error "delete mirror 1 of two files failed"
+	check_split_44p $tf.1 "one"
+	check_split_44p $tf.2 "two"
+
+	create_stale_mirror_44p $tf.comp "comp"
+	id=$($LFS getstripe --mirror-id=1 -I $tf.comp)
+	$LFS mirror split --component-id=$id $tf.comp ||
+		error "split the mirror with component id $id failed"
+	check_split_44p $tf.comp "comp"
+
+	pool_add $TESTNAME || error "pool_add failed"
+	pool_add_targets $TESTNAME 0 1 || error "pool_add_targets failed"
+	create_stale_mirror_44p $tf.pool "pool" "-p $TESTNAME"
+	$LFS mirror delete --pool=$TESTNAME $tf.pool ||
+		error "delete the mirror in pool $TESTNAME failed"
+	check_split_44p $tf.pool "pool"
+}

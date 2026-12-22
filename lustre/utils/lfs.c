@@ -3789,6 +3789,95 @@ static bool file_stays_redundant(struct llapi_layout *layout, __u16 mirror_id)
 	return false;
 }
 
+/**
+ * find_split_mirror() - Find the mirror that a split request selects.
+ * @layout:    Layout of the file to be split.
+ * @id:        Mirror or component id, depending on @mflags.
+ * @pool:      Pool name, for MF_COMP_POOL.
+ * @mflags:    How the mirror is selected.
+ * @mirror_id: Id of the mirror found [out]
+ *
+ * Return: LLAPI_LAYOUT_ITER_STOP if the mirror was found,
+ * LLAPI_LAYOUT_ITER_CONT if the file has no such mirror, else negative.
+ */
+static int find_split_mirror(struct llapi_layout *layout, __u32 id,
+			     const char *pool, enum mirror_flags mflags,
+			     __u32 *mirror_id)
+{
+	int rc;
+
+	if (mflags & MF_COMP_POOL) {
+		struct pool_to_id_cbdata data = { .pool = pool };
+
+		rc = llapi_layout_comp_iterate(layout, find_mirror_id_by_pool,
+					       &data);
+		*mirror_id = data.id;
+	} else if (mflags & MF_COMP_ID) {
+		rc = llapi_layout_comp_iterate(layout, find_comp_id, &id);
+		*mirror_id = mirror_id_of(id);
+	} else if (mflags & MF_FOREIGN) {
+		rc = llapi_layout_comp_iterate(layout, find_foreign_id, &id);
+		*mirror_id = id;
+	} else {
+		rc = llapi_layout_comp_iterate(layout, find_mirror_id, &id);
+		*mirror_id = id;
+	}
+
+	return rc;
+}
+
+/**
+ * mirror_split_resync() - Resync a file if a split needs it.
+ * @fname:               File to be split.
+ * @id:                  Mirror or component id, depending on @mflags.
+ * @pool:                Pool name, for MF_COMP_POOL.
+ * @mflags:              How the mirror is selected.
+ * @stats_interval_sec:  Interval of the resync statistics.
+ * @bandwidth_bytes_sec: Bandwidth limit of the resync.
+ *
+ * The MDS refuses to split the last non-stale mirror from a file, so the
+ * others must be resynced from it first.  Skip that when no data mirror would
+ * remain: mirror_split() refuses such a split, and resyncing first would
+ * recompute parity over the whole file only for it to fail.
+ *
+ * Return: 0 if the split can go on or mirror_split() will report why not,
+ * else a negative errno.
+ */
+static int mirror_split_resync(const char *fname, __u32 id, const char *pool,
+			       enum mirror_flags mflags,
+			       long stats_interval_sec,
+			       long bandwidth_bytes_sec)
+{
+	struct ll_ioc_lease *ioc;
+	struct llapi_layout *layout;
+	__u32 mirror_id;
+	bool resync;
+	int rc;
+
+	layout = llapi_layout_get_by_path(fname, 0);
+	if (!layout)
+		return 0;
+
+	rc = find_split_mirror(layout, id, pool, mflags, &mirror_id);
+	resync = rc == LLAPI_LAYOUT_ITER_STOP &&
+		 data_mirror_remains(layout, mirror_id) &&
+		 last_non_stale_mirror(mirror_id, layout);
+	llapi_layout_free(layout);
+	if (!resync)
+		return 0;
+
+	ioc = calloc(1, sizeof(*ioc) + sizeof(__u32) * IOC_IDS_MAX);
+	rc = ioc ? lfs_mirror_resync_file(fname, ioc, NULL, 0,
+					  stats_interval_sec,
+					  bandwidth_bytes_sec, false) : -ENOMEM;
+	if (rc)
+		fprintf(stderr, "error %s: cannot resync '%s' before split: %s\n",
+			progname, fname, strerror(-rc));
+	free(ioc);
+
+	return rc;
+}
+
 static int mirror_split(const char *fname, __u32 id, const char *pool,
 			enum mirror_flags mflags, const char *victim_file)
 {
@@ -3859,22 +3948,7 @@ skip_sanity:
 		goto free_layout;
 	}
 
-	if (mflags & MF_COMP_POOL) {
-		struct pool_to_id_cbdata data = { .pool = pool };
-
-		rc = llapi_layout_comp_iterate(layout, find_mirror_id_by_pool,
-					       &data);
-		mirror_id = data.id;
-	} else if (mflags & MF_COMP_ID) {
-		rc = llapi_layout_comp_iterate(layout, find_comp_id, &id);
-		mirror_id = mirror_id_of(id);
-	} else if (mflags & MF_FOREIGN) {
-		rc = llapi_layout_comp_iterate(layout, find_foreign_id, &id);
-		mirror_id = id;
-	} else {
-		rc = llapi_layout_comp_iterate(layout, find_mirror_id, &id);
-		mirror_id = id;
-	}
+	rc = find_split_mirror(layout, id, pool, mflags, &mirror_id);
 	if (rc < 0) {
 		fprintf(stderr, "error %s: failed to iterate layout of '%s'\n",
 			progname, fname);
@@ -7649,34 +7723,11 @@ create_mirror:
 				goto usage_error;
 			}
 
-			/* If the mirror is the only non-stale mirror,
-			 * do resync before mirror_split().  Skip it when no
-			 * data mirror would remain: mirror_split() refuses
-			 * that split, and resyncing first would recompute
-			 * parity over the whole file only for it to fail.
-			 */
-			result = 0;
-			if (!layout)
-				layout = layout_get_by_name_or_fid(template ?:
-						fname, fname, 0, O_RDONLY);
-			if (data_mirror_remains(layout, mirror_id) &&
-			    last_non_stale_mirror(mirror_id, layout)) {
-				struct ll_ioc_lease *ioc = NULL;
-
-				ioc = calloc(1, sizeof(*ioc) +
-						sizeof(__u32) * IOC_IDS_MAX);
-				if (ioc) {
-					result = lfs_mirror_resync_file(fname,
-							ioc, NULL, 0,
-							stats_interval_sec,
-							bandwidth_bytes_sec,
-							false);
-					if (result)
-						fprintf(stderr,
-							"Cannot resync file\n");
-					free(ioc);
-				}
-			}
+			result = mirror_split_resync(fname, comp_id,
+						     lsa.lsa_pool_name,
+						     mirror_flags,
+						     stats_interval_sec,
+						     bandwidth_bytes_sec);
 			if (!result)
 				result = mirror_split(fname, comp_id,
 						lsa.lsa_pool_name, mirror_flags,
