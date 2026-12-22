@@ -421,6 +421,7 @@ static int tgt_handle_request0(struct tgt_session_info *tsi,
 	int	 serious = 0;
 	int	 rc;
 	__u32    opc = lustre_msg_get_opc(req->rq_reqmsg);
+	u64	 fail_id;
 
 	ENTRY;
 
@@ -458,7 +459,10 @@ static int tgt_handle_request0(struct tgt_session_info *tsi,
 	 * network failure. Do not send any reply in case any of NET related
 	 * fail_id has occured.
 	 */
-	if (CFS_FAIL_CHECK_ORSET(h->th_fail_id, CFS_FAIL_ONCE))
+	fail_id = h->th_fail_name ?
+		  cfs_fail_named_cached(&h->th_fail_id, h->th_fail_name) :
+		  h->th_fail_id;
+	if (CFS_FAIL_CHECK_ORSET(fail_id, CFS_FAIL_ONCE))
 		RETURN(0);
 	if (unlikely(lustre_msg_get_opc(req->rq_reqmsg) == MDS_REINT &&
 		     CFS_FAIL_CHECK(OBD_FAIL_MDS_REINT_MULTI_NET)))

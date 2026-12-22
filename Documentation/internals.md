@@ -338,7 +338,10 @@ and slaves on every target (`qsd_*`); LFSCK (`lfsck/`, see
   `CFS_FAIL_CHECK(CFS_FAIL_NAMED(MDT_FOO))` in the code and
   `fail_loc=MDT_FOO,once` in the test, with an ID hashed from the name
   into bits 32-62 of the 64-bit `fail_loc`, so they need no entry in
-  `obd_support.h`.
+  `obd_support.h`.  A target RPC handler added with a
+  `TGT_*_HDL_NAMED()` macro is named by its
+  `TGT_RPC_CFS_FAIL_NAMED(<OPC>_NET)` argument, and drops one request of
+  that opcode without a reply.
   `contrib/scripts/check_fail_names.sh` runs at build time to catch two
   names with the same ID, and test names missing from the code.
 

@@ -72,6 +72,10 @@ Newer locations are named, compiled into the code as
 .BI CFS_FAIL_NAMED( NAME ),
 and are set by that name, for example
 .BR fail_loc=LIBCFS_FAIL_LOC_READ .
+A server RPC handler can have a named location too, by convention its
+opcode followed by
+.BR _NET ,
+which drops a request with that opcode without replying.
 The name may have an
 .B OBD_FAIL_
 or

@@ -282,8 +282,11 @@ test needs a check only for a *peer* that might lack the change it tests:
   ```
 
   The ID is a hash of the name, so a new fault point needs no number and
-  no entry in `lustre/include/obd_support.h`.  If two names get the same
-  ID, or a test sets a name that is not in the code, the build fails
+  no entry in `lustre/include/obd_support.h`.  A new server RPC handler
+  added with a `TGT_*_HDL_NAMED()` macro is named by its
+  `TGT_RPC_CFS_FAIL_NAMED(<OPC>_NET)` argument, and drops a request of
+  that opcode without replying.  If two names get the same ID, or a test
+  sets a name that is not in the code, the build fails
   (`contrib/scripts/check_fail_names.sh`): rename the new point.  Older
   servers reject a name with an error, so keep the usual server version
   check for a new test.  `fail_loc_id NAME` prints the ID, to check a

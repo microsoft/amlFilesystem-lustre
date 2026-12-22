@@ -471,6 +471,8 @@ struct tgt_handler {
 	const char		*th_name;
 	/* Fail id, check at the beginning */
 	u64			 th_fail_id;
+	/* Named fail_loc to check instead, its ID cached in th_fail_id */
+	const char		*th_fail_name;
 	/* Operation code */
 	__u32			 th_opc;
 	/* Flags in enum tgt_handler_flags */
@@ -776,6 +778,22 @@ static inline int is_serious(int rc)
 }
 #define TGT_RPC_HANDLER(base, flags, opc, fn, fmt, version)		\
 	TGT_RPC_HANDLER_HP(base, flags, opc, fn, NULL, fmt, version)
+/*
+ * Name of a handler's fail_loc, which drops its request without a reply, by
+ * convention <opc>_NET.  check_fail_names.sh finds it as CFS_FAIL_NAMED().
+ */
+#define TGT_RPC_CFS_FAIL_NAMED(name)	#name
+/* As TGT_RPC_HANDLER(), with @fail from TGT_RPC_CFS_FAIL_NAMED() */
+#define TGT_RPC_HANDLER_NAMED(base, flags, opc, fn, fmt, version, fail)	\
+[opc - base] = {							\
+	.th_name	= #opc,						\
+	.th_fail_name	= fail,						\
+	.th_opc		= opc,						\
+	.th_flags	= flags,					\
+	.th_act		= fn,						\
+	.th_fmt		= fmt,						\
+	.th_version	= version,					\
+}
 
 /* MDT Request with a format known in advance */
 #define TGT_MDT_HDL(flags, name, fn)					\
