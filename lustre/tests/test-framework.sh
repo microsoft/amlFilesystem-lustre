@@ -11856,7 +11856,6 @@ pool_add_targets() {
 	local last=${3:-$first}
 	local step=${4:-1}
 	local mdscount=${5:-$MDSCOUNT}
-	local lovname="lov.$FSNAME-*.pools.$poolname"
 
 	local list=$(seq $first $step $last)
 
@@ -11894,6 +11893,8 @@ pool_add_targets() {
 			return 2
 		}
 	done
+
+	local lovname="lov.$FSNAME-clilov-*.pools.$poolname"
 	wait_update $HOSTNAME "$LCTL get_param -n $lovname | $filter" "$t" || {
 		$LCTL get_param $lovname
 		error_noexit "client: Add '$t' to pool failed"
