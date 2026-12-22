@@ -1342,12 +1342,23 @@ int jt_ptl_ping(int argc, char **argv)
 	}
 
 	if (argc > 2) {
-		timeout = 1000 * atol(argv[2]);
-		if (timeout > 120 * 1000) {
+		char *end;
+		long secs;
+
+		secs = strtol(argv[2], &end, 10);
+		if (end == argv[2] || *end != '\0') {
+			fprintf(stderr, "Invalid timeout '%s'\n", argv[2]);
+			return -EINVAL;
+		}
+		if (secs > 120) {
 			fprintf(stderr, "Timeout %s is to large\n",
 				argv[2]);
 			return -EINVAL;
 		}
+		/* any negative value asks the kernel for its default */
+		if (secs < 0)
+			secs = -1;
+		timeout = 1000 * secs;
 	} else {
 		timeout = 1000; /* default 1 second timeout */
 	}
@@ -1407,6 +1418,8 @@ int jt_ptl_ping(int argc, char **argv)
 		goto emitter_error;
 
 	if (timeout != 1000) {
+		char time[23];
+
 		yaml_scalar_event_initialize(&event, NULL,
 					     (yaml_char_t *)YAML_STR_TAG,
 					     (yaml_char_t *)"timeout",
@@ -1416,10 +1429,12 @@ int jt_ptl_ping(int argc, char **argv)
 		if (rc == 0)
 			goto emitter_error;
 
+		/* the kernel expects the timeout in milliseconds */
+		snprintf(time, sizeof(time), "%d", timeout);
 		yaml_scalar_event_initialize(&event, NULL,
 					     (yaml_char_t *)YAML_INT_TAG,
-					     (yaml_char_t *)argv[2],
-					     strlen(argv[2]), 1, 0,
+					     (yaml_char_t *)time,
+					     strlen(time), 1, 0,
 					     YAML_PLAIN_SCALAR_STYLE);
 		rc = yaml_emitter_emit(&request, &event);
 		if (rc == 0)

@@ -1,4 +1,4 @@
-.TH LCTL 8 2026-09-22 Lustre "Lustre Configuration Utilities"
+.TH LCTL 8 2026-12-22 Lustre "Lustre Configuration Utilities"
 .SH NAME
 lctl \- Lustre filesystem administrator configuration tool
 .SH SYNOPSIS
@@ -129,11 +129,14 @@ Print the known peers for a given
 .B NETWORK
 type.
 .TP
-.BI ping " NID TIMEOUT"
-Check LNET connectivity via an LNET ping. This will use the fabric
-appropriate to the specified NID. By default lctl will attempt to
-reach the remote node up to 120 seconds and then timeout. To disable
-the timeout just specify an negative timeout value.
+.BI ping " NID " \fR[ TIMEOUT \fR]
+Check LNET connectivity via an LNET ping.
+This will use the fabric appropriate to the specified NID.
+.I TIMEOUT
+is in seconds, at most 120.
+If
+.I TIMEOUT
+is omitted, or is 1 or less, the LNet default of 180 seconds is used.
 .TP
 .BI replace_nids " DEVICE_NAME NIDS_LIST"
 Replace the LNet NIDs. See

@@ -1,0 +1,46 @@
+# ---
+# summary: lctl ping timeout argument is in seconds
+# jira: LU-21714
+# description: >
+#   lctl ping takes its timeout in seconds, and the kernel reads the
+#   Netlink timeout in milliseconds.  lctl sent the argument string
+#   unchanged, so "lctl ping NID 10" timed out after 10 ms.  Delay each
+#   GET to the local NID by 1 s, and check that a ping with a 10 s
+#   timeout succeeds.  Also check that a timeout that is not a number
+#   is rejected.
+# keywords: [utils, lnet, ping]
+# duration: 5
+# start: stopped
+# requires:
+#   client_version: 2.17.90.1
+#   reason: lctl ping sends its timeout in milliseconds
+# modifies: [lnet]
+# observes: []
+# ...
+test_308() {
+	[[ $NETTYPE != kfi* ]] || skip "kfi doesn't support delay rules"
+
+	reinit_dlc || return $?
+	add_net "${NETTYPE}" "${INTERFACES[0]}" || return $?
+
+	local nid
+
+	nid=$($LCTL list_nids | head -n 1)
+
+	[[ -n $nid ]] || error "no local NID after add_net"
+
+	$LCTL ping "$nid" abc && error "lctl ping $nid abc did not fail"
+
+	# Delay each GET to the local NID by 1 s, so a ping takes over 1 s
+	add_delay_rule -s "*@${NETTYPE}" -d "$nid" -l 1 -r 1 -m GET
+	stack_trap "del_delay_rule -a"
+
+	# A 10 s timeout must not expire against the 1 s delay
+	local start=$SECONDS
+
+	$LCTL ping "$nid" 10 || error "lctl ping $nid 10 failed with 1 s delay"
+
+	# The ping must have waited for the delay, or the test proves nothing
+	(( SECONDS - start >= 1 )) ||
+		error "lctl ping $nid 10 not delayed: $((SECONDS - start)) s"
+}
