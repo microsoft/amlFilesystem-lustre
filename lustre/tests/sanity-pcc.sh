@@ -4226,7 +4226,9 @@ test_49() {
 	mount -o remount,ro $mntpt || error "remount $mntpt ro failed"
 	stack_trap "mount -o remount,rw $mntpt" EXIT
 	stat $file > /dev/null || error "stat $file failed"
-	$MULTIOP $file oO_RDWR:c && error "open $file O_RDWR should fail"
+	# the PCC copy cannot be opened read-write, so use Lustre
+	$MULTIOP $file oO_RDWR:c || error "open $file O_RDWR failed"
+	check_lpcc_state $file "none" client
 
 	cancel_lru_locks mdc
 	do_nodes $(comma_list $(mdts_nodes)) \
@@ -4234,7 +4236,7 @@ test_49() {
 		grep -F "$fid" && error "$fid is still open on the MDT"
 	return 0
 }
-run_test 49 "failed PCC open should close the MDT open handle"
+run_test 49 "failed PCC open falls back to Lustre"
 
 test_50a() {
 	local src=$DIR/$tfile

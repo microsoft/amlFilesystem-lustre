@@ -1,0 +1,42 @@
+# ---
+# jira: LU-21609
+# keywords: [pcc, llite]
+# modifies: [mount, tunables, hsm]
+# requires:
+#   client_version: 2.17.90.1
+# subtests:
+#   132: failed PCC-RW open closes the MDT open handle
+# ...
+
+test_132() {
+	local loopfile="$TMP/$tfile"
+	local mntpt="/mnt/pcc.$tdir"
+	local hsm_root="$mntpt/$tdir"	# PCC backend for setup_pcc_mapping
+	local file=$DIR/$tfile
+	local fid
+
+	# Create it first: a file created under the rule is already attached
+	do_facet $SINGLEAGT "echo QQQQQ > $file" ||
+		error "(1) echo $file failed"
+	setup_loopdev $SINGLEAGT $loopfile $mntpt 60
+	copytool setup -m "$MOUNT" -a "$HSM_ARCHIVE_NUMBER"
+	setup_pcc_mapping $SINGLEAGT \
+		"projid={0}\ rwid=$HSM_ARCHIVE_NUMBER\ auto_attach=0\ pccrw=1"
+
+	fid=$($LFS path2fid $file | tr -d '[]')
+	do_facet $SINGLEAGT $LFS pcc attach -w -i $HSM_ARCHIVE_NUMBER $file ||
+		error "(2) attach $file failed"
+	check_lpcc_state $file "readwrite"
+
+	do_facet $SINGLEAGT mount -o remount,ro $mntpt ||
+		error "(3) remount $mntpt ro failed"
+	stack_trap "do_facet $SINGLEAGT mount -o remount,rw $mntpt" EXIT
+	do_facet $SINGLEAGT $MULTIOP $file oO_RDWR:c &&
+		error "(4) open $file O_RDWR should fail"
+
+	cancel_lru_locks mdc
+	do_nodes $(comma_list $(mdts_nodes)) \
+		$LCTL get_param -n "mdt.*.exports.*.open_files" |
+		grep -F "$fid" && error "(5) $fid is still open on the MDT"
+	return 0
+}

@@ -3036,6 +3036,26 @@ int pcc_file_open(struct inode *inode, struct file *file)
 	}
 
 	rc = pcc_file_open_copy(inode, file, pcci);
+	/* A PCC-RO file is still readable from Lustre. A signal must fail
+	 * the open instead, not detach a healthy copy.
+	 */
+	if (rc < 0 && rc != -EINTR && rc != -ERESTARTSYS &&
+	    pcci->pcci_type == LU_PCC_READONLY) {
+		CDEBUG_LIMIT(D_WARNING,
+			     "%s: cannot open PCC-RO copy of "DFID", use Lustre: rc = %d\n",
+			     ll_i2sbi(inode)->ll_fsname,
+			     PFID(ll_inode2fid(inode)), rc);
+		while (pcc_inode_detach_wait(inode, pcci)) {
+			pcci = ll_i2pcci(inode);
+			if (!pcci || !pcc_inode_has_layout(pcci))
+				break;
+		}
+		if (pcci && pcc_inode_has_layout(pcci) &&
+		    pcci->pcci_type == LU_PCC_READONLY)
+			pcc_inode_detach_put(inode);
+		pcc_file_fallback_set(lli, pccf);
+		rc = 0;
+	}
 
 out_unlock:
 	pcc_inode_unlock(inode);
