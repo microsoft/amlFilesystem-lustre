@@ -1249,28 +1249,6 @@ test_26b() {      # bug 10140 - evict dead exports by pinger
 }
 run_test 26b "evict dead exports"
 
-test_27() {
-	mkdir_on_mdt0 $DIR/$tdir
-	writemany -q -a $DIR/$tdir/$tfile 0 5 &
-	CLIENT_PID=$!
-	sleep 1
-	local save_FAILURE_MODE=$FAILURE_MODE
-	FAILURE_MODE="SOFT"
-	facet_failover $SINGLEMDS
-#define OBD_FAIL_OSC_SHUTDOWN            0x407
-	do_facet $SINGLEMDS lctl set_param fail_loc=0x80000407
-	# need to wait for reconnect
-	echo waiting for fail_loc
-	wait_update_facet $SINGLEMDS "lctl get_param -n fail_loc" "-2147482617"
-	facet_failover $SINGLEMDS
-	#no crashes allowed!
-        kill -USR1 $CLIENT_PID
-	wait $CLIENT_PID
-	true
-	FAILURE_MODE=$save_FAILURE_MODE
-}
-run_test 27 "fail LOV while using OSC's"
-
 test_28() {      # bug 6086 - error adding new clients
 	do_facet client mcreate $DIR/$tfile       || return 1
 	drop_bl_callback_once "chmod 0777 $DIR/$tfile" ||
@@ -1304,109 +1282,6 @@ test_29b() { # bug 22273 - error adding new clients
 	return 0
 }
 run_test 29b "error adding new clients doesn't cause LBUG (bug 22273)"
-
-test_50() {
-	mkdir -p $DIR/$tdir
-	# put a load of file creates/writes/deletes
-	writemany -q $DIR/$tdir/$tfile 0 5 &
-	CLIENT_PID=$!
-	echo writemany pid $CLIENT_PID
-	sleep 10
-	FAILURE_MODE="SOFT"
-	fail $SINGLEMDS
-	sleep 10
-	fail $SINGLEMDS
-	sleep 10
-	fail $SINGLEMDS
-	# client process should see no problems even though MDS went down
-	sleep 10
-        kill -USR1 $CLIENT_PID
-	wait $CLIENT_PID
-	rc=$?
-	echo writemany returned $rc
-	#these may fail because of eviction due to slow AST response.
-	[ $rc -eq 0 ] ||
-		error_ignore bz13652 "writemany returned rc $rc" || true
-}
-run_test 50 "failover MDS under load"
-
-test_51() {
-	#define OBD_FAIL_MDS_SYNC_CAPA_SL                    0x1310
-	do_facet ost1 lctl set_param fail_loc=0x00001310
-
-	mkdir_on_mdt0 $DIR/$tdir
-	# put a load of file creates/writes/deletes
-	writemany -q $DIR/$tdir/$tfile 0 5 &
-	CLIENT_PID=$!
-	sleep 1
-	FAILURE_MODE="SOFT"
-	facet_failover $SINGLEMDS
-	# failover at various points during recovery
-	SEQ="1 5 10 $(seq $TIMEOUT 5 $(($TIMEOUT+10)))"
-	echo will failover at $SEQ
-	for i in $SEQ; do
-		#echo failover in $i sec
-		log "$TESTNAME: failover in $i sec"
-		sleep $i
-		facet_failover $SINGLEMDS
-        done
-	# client process should see no problems even though MDS went down
-	# and recovery was interrupted
-	sleep $TIMEOUT
-	kill -USR1 $CLIENT_PID
-	wait $CLIENT_PID
-	rc=$?
-	echo writemany returned $rc
-	[ $rc -eq 0 ] ||
-		error_ignore bz13652 "writemany returned rc $rc" || true
-}
-run_test 51 "failover MDS during recovery"
-
-test_52_guts() {
-	local running=$TMP/$tfile.running
-
-	do_facet client "mkdir -p $DIR/$tdir"
-	do_facet client "touch $running" || error "create writer sentinel"
-	stack_trap "do_facet client rm -f $running"
-	do_facet client "
-		while [[ -e $running ]]; do
-			writemany -q -a $DIR/$tdir/$tfile 30 5 || exit \\\$?
-		done" &
-	CLIENT_PID=$!
-	echo writemany pid $CLIENT_PID
-	sleep 10
-	FAILURE_MODE="SOFT"
-	fail ost1
-	do_facet client "rm -f $running"
-	rc=0
-	wait $CLIENT_PID || rc=$?
-	# active client process should see an EIO for down OST
-	[ $rc -eq 5 ] && { echo "writemany correctly failed $rc" && return 0; }
-	# but timing or failover setup may allow success
-	[ $rc -eq 0 ] && { echo "writemany succeeded" && return 0; }
-	echo "writemany returned $rc"
-	return $rc
-}
-
-test_52() {
-	remote_ost_nodsh && skip "remote OST with nodsh" && return 0
-
-	mkdir -p $DIR/$tdir
-	test_52_guts
-	rc=$?
-	[ $rc -ne 0 ] && { return $rc; }
-	# wait for client to reconnect to OST
-	sleep 30
-	test_52_guts
-	rc=$?
-	[ $rc -ne 0 ] && { return $rc; }
-	sleep 30
-	test_52_guts
-	rc=$?
-	client_reconnect
-	#return $rc
-}
-run_test 52 "failover OST under load"
 
 # test of open reconstruct
 test_53a() {

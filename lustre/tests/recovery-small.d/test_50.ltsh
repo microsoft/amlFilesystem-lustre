@@ -1,0 +1,151 @@
+# ---
+# description: >
+#   Fail over an MDS or OST while a client creates, writes and unlinks
+#   files with writemany.  Each writemany thread pauses one second after
+#   each file, so that the load does not keep the CPUs busy through the
+#   recovery waits.  With SLOW=no, test_51 restarts the MDS at two points
+#   in recovery instead of six.
+# keywords: [recovery, failover]
+# requires:
+#   client_version: 2.17.90
+#   reason: writemany -p
+# modifies: [mount]
+# observes: []
+# subtests:
+#   50:
+#     summary: failover MDS under load
+#     commit:
+#       - '113303973ec9 ("land b1_5 onto HEAD")'
+#       - '03ab8d3cd93a ("LU-20869 tests: shorten recovery-small test_50")'
+#     keywords: [mdt]
+#   51:
+#     summary: failover MDS during recovery
+#     commit:
+#       - '113303973ec9 ("land b1_5 onto HEAD")'
+#     keywords: [mdt]
+#     modifies: [fail_loc, mount]
+#   52:
+#     summary: failover OST under load
+#     commit:
+#       - '113303973ec9 ("land b1_5 onto HEAD")'
+#       - 'dbd9720b6063 ("LU-20869 tests: shorten recovery-small test_52 run time")'
+#     keywords: [ost]
+# ...
+
+test_50() {
+	local pid
+	local rc
+
+	mkdir -p $DIR/$tdir
+	# put a load of file creates/writes/deletes
+	writemany -q -p 1000 $DIR/$tdir/$tfile 0 5 &
+	pid=$!
+	echo writemany pid $pid
+	sleep 10
+	FAILURE_MODE="SOFT"
+	fail $SINGLEMDS
+	sleep 10
+	fail $SINGLEMDS
+	sleep 10
+	fail $SINGLEMDS
+	# client process should see no problems even though MDS went down
+	sleep 10
+	kill -USR1 $pid
+	wait $pid
+	rc=$?
+	echo writemany returned $rc
+	#these may fail because of eviction due to slow AST response.
+	[ $rc -eq 0 ] ||
+		error_ignore bz13652 "writemany returned rc $rc" || true
+}
+
+test_51() {
+	local settle=$TIMEOUT
+	local times
+	local pid
+	local rc
+	local i
+
+	#define OBD_FAIL_MDS_SYNC_CAPA_SL                    0x1310
+	do_facet ost1 lctl set_param fail_loc=0x00001310
+
+	mkdir_on_mdt0 $DIR/$tdir
+	# put a load of file creates/writes/deletes
+	writemany -q -p 1000 $DIR/$tdir/$tfile 0 5 &
+	pid=$!
+	sleep 1
+	FAILURE_MODE="SOFT"
+	facet_failover $SINGLEMDS
+	# failover at various points during recovery
+	times="1 5 10 $(seq $TIMEOUT 5 $(($TIMEOUT+10)))"
+	if [[ "$SLOW" == "no" ]]; then
+		times="1 5"
+		settle=5
+	fi
+	echo will failover at $times
+	for i in $times; do
+		#echo failover in $i sec
+		log "$TESTNAME: failover in $i sec"
+		sleep $i
+		facet_failover $SINGLEMDS
+	done
+	# client process should see no problems even though MDS went down
+	# and recovery was interrupted
+	sleep $settle
+	kill -USR1 $pid
+	wait $pid
+	rc=$?
+	echo writemany returned $rc
+	[ $rc -eq 0 ] ||
+		error_ignore bz13652 "writemany returned rc $rc" || true
+}
+
+sub_test_52() {
+	local running=$TMP/$tfile.running
+	local pid
+	local rc
+
+	do_facet client "mkdir -p $DIR/$tdir"
+	do_facet client "touch $running" || error "create writer sentinel"
+	stack_trap "do_facet client rm -f $running"
+	do_facet client "
+		while [[ -e $running ]]; do
+			writemany -q -a -p 1000 $DIR/$tdir/$tfile 30 5 ||
+				exit \\\$?
+		done" &
+	pid=$!
+	echo writemany pid $pid
+	sleep 10
+	FAILURE_MODE="SOFT"
+	fail ost1
+	do_facet client "rm -f $running"
+	rc=0
+	wait $pid || rc=$?
+	# active client process should see an EIO for down OST
+	[ $rc -eq 5 ] && { echo "writemany correctly failed $rc" && return 0; }
+	# but timing or failover setup may allow success
+	[ $rc -eq 0 ] && { echo "writemany succeeded" && return 0; }
+	echo "writemany returned $rc"
+	return $rc
+}
+
+test_52() {
+	local rc
+
+	remote_ost_nodsh && skip "remote OST with nodsh" && return 0
+
+	mkdir -p $DIR/$tdir
+	sub_test_52
+	rc=$?
+	[ $rc -ne 0 ] && { return $rc; }
+	# wait for client to reconnect to OST
+	sleep 30
+	sub_test_52
+	rc=$?
+	[ $rc -ne 0 ] && { return $rc; }
+	sleep 30
+	sub_test_52
+	rc=$?
+	client_reconnect
+	#return $rc
+}

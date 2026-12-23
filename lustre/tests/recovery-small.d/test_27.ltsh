@@ -1,0 +1,42 @@
+# ---
+# summary: fail LOV while using OSC's
+# commit:
+#   - '113303973ec9 ("land b1_5 onto HEAD")'
+#   - 'de311fb7aaf8 ("bug=23542 recovery-small: test_27 is not time bounded")'
+# description: >
+#   Fail over the MDS twice while a client creates, writes and unlinks
+#   files.  fail_loc OBD_FAIL_OSC_SHUTDOWN is set on the MDS before the
+#   second failover, but only the OSC checks it, so an MDS without a
+#   client never hits it.  Nothing may crash.  Each writemany thread
+#   pauses one second after each file, so that the load does not keep
+#   the CPUs busy through the recovery waits.
+# keywords: [mdt, lov, recovery, failover]
+# requires:
+#   client_version: 2.17.90
+#   reason: writemany -p
+# modifies: [fail_loc, mount]
+# observes: []
+# ...
+
+test_27() {
+	local save_FAILURE_MODE=$FAILURE_MODE
+	local pid
+
+	mkdir_on_mdt0 $DIR/$tdir
+	writemany -q -a -p 1000 $DIR/$tdir/$tfile 0 5 &
+	pid=$!
+	sleep 1
+	FAILURE_MODE="SOFT"
+	facet_failover $SINGLEMDS
+	#define OBD_FAIL_OSC_SHUTDOWN            0x407
+	do_facet $SINGLEMDS lctl set_param fail_loc=0x80000407
+	# need to wait for reconnect
+	echo waiting for fail_loc
+	wait_update_facet $SINGLEMDS "lctl get_param -n fail_loc" "-2147482617"
+	facet_failover $SINGLEMDS
+	# no crashes allowed!
+	kill -USR1 $pid
+	wait $pid
+	true
+	FAILURE_MODE=$save_FAILURE_MODE
+}

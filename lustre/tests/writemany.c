@@ -23,6 +23,7 @@
 char cmdname[512];
 int o_abort;
 int o_quiet;
+struct timespec o_pause;
 
 static void usage(char *name)
 {
@@ -30,6 +31,7 @@ static void usage(char *name)
 		name);
 	fprintf(stderr, "  -q quiet\n");
 	fprintf(stderr, "  -a abort other children on first err\n");
+	fprintf(stderr, "  -p <msec> pause after each file\n");
 	exit(1);
 }
 
@@ -196,6 +198,9 @@ static int run_one_child(char *file, int thread, int seconds)
 				break;
 			}
 		}
+
+		if (o_pause.tv_sec || o_pause.tv_nsec)
+			nanosleep(&o_pause, NULL);
 	}
 
 	diff = difftime(cur.tv_sec, start.tv_sec);
@@ -215,6 +220,7 @@ int main(int argc, char *argv[])
 	int threads = 0;
 	char *end;
 	char *directory;
+	unsigned long pause_ms;
 	int i = 1, rc = 0;
 
 	snprintf(cmdname, sizeof(cmdname), "%s", argv[0]);
@@ -226,6 +232,18 @@ int main(int argc, char *argv[])
 			break;
 		case 'a':
 			o_abort++;
+			break;
+		case 'p':
+			if (++i >= argc)
+				usage(argv[0]);
+			pause_ms = strtoul(argv[i], &end, 10);
+			if (*end || end == argv[i] || argv[i][0] == '-') {
+				fprintf(stderr, "%s: error: bad pause '%s'\n",
+					cmdname, argv[i]);
+				exit(2);
+			}
+			o_pause.tv_sec = pause_ms / 1000;
+			o_pause.tv_nsec = (pause_ms % 1000) * 1000000;
 			break;
 		}
 		i++;
