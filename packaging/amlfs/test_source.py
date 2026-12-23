@@ -373,6 +373,47 @@ class DnfFilterTest(unittest.TestCase):
 
 
 class SourceTest(unittest.TestCase):
+	@unittest.skipUnless(shutil.which("make"), "needs make")
+	def test_lnet_uses_only_the_generated_client_unit(self):
+		with tempfile.TemporaryDirectory() as tmp:
+			source = Path(tmp)
+			scripts = source / "lustre/scripts/systemd"
+			scripts.mkdir(parents=True)
+			(scripts / "Makefile").write_text(
+				"lnet.service: lnet.service.in\n"
+				"\tsed 's,@sbindir@,/usr/sbin,g' $< > $@\n")
+			(scripts / "lnet.service.in").write_text("ExecStart=@sbindir@/lnetctl\n")
+			(scripts / "lsvcgss.service").touch()
+			for distro, lib in (("ubuntu22.04", "lib"), ("ubuntu24.04", "usr/lib"),
+					    ("rhel10", "usr/lib"), ("azurelinux3", "usr/lib")):
+				with self.subTest(distro=distro):
+					root = source / distro
+					(root / "usr/sbin").mkdir(parents=True)
+					for helper in ("lnetctl", "lustre_rmmod"):
+						(root / "usr/sbin" / helper).touch(mode=0o755)
+					init = root / "etc/init.d/lnet"
+					init.parent.mkdir(parents=True)
+					init.touch()
+					builder["stage_lnet"](source, root, distro)
+					unit = root / lib / "systemd/system/lnet.service"
+					self.assertEqual(list(root.rglob("*.service")), [unit])
+					self.assertEqual(unit.read_text(), "ExecStart=/usr/sbin/lnetctl\n")
+					self.assertFalse(init.exists())
+
+	def test_lnet_rejects_unrendered_unit_and_missing_stop_helper(self):
+		with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run"):
+			root = Path(tmp)
+			unit = root / "lustre/scripts/systemd/lnet.service"
+			unit.parent.mkdir(parents=True)
+			unit.write_text("ExecStop=@sbindir@/lustre_rmmod\n")
+			with self.assertRaisesRegex(ValueError, "unresolved"):
+				builder["stage_lnet"](root, root, "ubuntu24.04")
+			unit.write_text("ExecStop=/usr/sbin/lustre_rmmod\n")
+			(root / "usr/sbin").mkdir(parents=True)
+			(root / "usr/sbin/lnetctl").touch(mode=0o755)
+			with self.assertRaisesRegex(ValueError, "lustre_rmmod"):
+				builder["stage_lnet"](root, root, "ubuntu24.04")
+
 	@unittest.skipUnless(shutil.which("dpkg-deb"), "needs DEB tools")
 	def test_solver_tracker_retains_breaks_and_trial_dependency(self):
 		name = "amlfs-lustre-client-track-azure-6.8"

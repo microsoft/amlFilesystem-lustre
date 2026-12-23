@@ -83,6 +83,26 @@ def compile_client(source, kernel, dest, utils=None):
 				raise ValueError(f"missing {path}")
 
 
+def stage_lnet(source, root, distro):
+	"""Ship the userspace unit without installing upstream server units."""
+	scripts = source / "lustre/scripts/systemd"
+	subprocess.run(["make", "lnet.service"], cwd=scripts, check=True)
+	unit = scripts / "lnet.service"
+	if re.search(r"@\w+@", unit.read_text()):
+		raise ValueError("unresolved substitution in lnet.service")
+	for helper in ("lnetctl", "lustre_rmmod"):
+		path = root / "usr/sbin" / helper
+		if not path.is_file() or not path.stat().st_mode & 0o111:
+			raise ValueError(f"missing executable {helper}")
+	# RHEL stages a SysV alternative when systemd installation is disabled.
+	(root / "etc/init.d/lnet").unlink(missing_ok=True)
+	lib = "lib" if distro == "ubuntu22.04" else "usr/lib"
+	dest = root / lib / "systemd/system/lnet.service"
+	dest.parent.mkdir(parents=True, exist_ok=True)
+	shutil.copyfile(unit, dest)
+	dest.chmod(0o644)
+
+
 def stage_modules(source, kernel, root):
 	dest = root / "lib/modules" / kernel / "updates/amlfs-lustre"
 	dest.mkdir(parents=True)
@@ -363,6 +383,7 @@ def build(plan, output, dkms_only=False, prebuilt_only=False, stage_signing=Fals
 			utils.mkdir(parents=True)
 			compile_client(plan / "userspace", kernels[0],
 				       work / "utils", utils)
+			stage_lnet(work / "utils", utils, manifest["distro"])
 			package(UTILS, fields.pop(UTILS), utils, output, deb)
 		for i, kernel in enumerate(kernels):
 			name = prefix + kernel
