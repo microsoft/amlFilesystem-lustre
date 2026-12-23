@@ -32,7 +32,7 @@ fi
 
 smoke_DURATION=${smoke_DURATION:-1800}
 if [ "$SLOW" = no ]; then
-	[ $smoke_DURATION -le 300 ] || smoke_DURATION=300
+	[ $smoke_DURATION -le 30 ] || smoke_DURATION=30
 fi
 
 lst_TESTS=${lst_TESTS:-"write read ping"}

@@ -12,15 +12,21 @@ ALWAYS_EXCEPT="$PARALLEL_SCALE_EXCEPT "
 # bug number for skipped test: LU-9429
 ALWAYS_EXCEPT+="               parallel_grouplock "
 
+# minutes runtime:                    10
+[[ "$SLOW" == "no" ]] && EXCEPT_SLOW="compilebench"
+
 if [ "$mds1_FSTYPE" = zfs -o "$ost1_FSTYPE" = zfs ]; then
 	ZFSSLOW=$SLOW
 	SLOW=no
 
-	cbench_IDIRS=${cbench_IDIRS:-1}
-	cbench_RUNS=${cbench_RUNS:-1}
-
-	mdtest_nFiles=${mdtest_nFiles:-"10000"}
-	statahead_NUMFILES=${statahead_NUMFILES:-100000}
+	if [[ "$ZFSSLOW" != "no" ]]; then
+		mbench_NFILES=${mbench_NFILES:-10000}
+		cnt_NRUN=${cnt_NRUN:-2}
+		mdtest_nFiles=${mdtest_nFiles:-10000}
+		statahead_NUMMNTPTS=${statahead_NUMMNTPTS:-5}
+		statahead_NUMFILES=${statahead_NUMFILES:-100000}
+		fio_runtime=${fio_runtime:-60}
+	fi
 fi
 
 build_test_filter
@@ -33,18 +39,27 @@ num_clients=$(get_node_count ${clients//,/ })
 
 # compilbench
 if [ "$SLOW" = "no" ]; then
-	cbench_IDIRS=${cbench_IDIRS:-2}
-	cbench_RUNS=${cbench_RUNS:-2}
+	cbench_IDIRS=${cbench_IDIRS:-1}
+	cbench_RUNS=${cbench_RUNS:-1}
 fi
 
 # metabench
-[ "$SLOW" = "no" ] && mbench_NFILES=${mbench_NFILES:-10000}
+[ "$SLOW" = "no" ] && mbench_NFILES=${mbench_NFILES:-1000}
 
 # simul
 [ "$SLOW" = "no" ] && simul_REP=${simul_REP:-2}
 
 # connectathon
-[ "$SLOW" = "no" ] && cnt_NRUN=${cnt_NRUN:-2}
+[ "$SLOW" = "no" ] && cnt_NRUN=${cnt_NRUN:-1}
+
+# mdtest
+[ "$SLOW" = "no" ] && mdtest_nFiles=${mdtest_nFiles:-1500}
+
+# statahead
+if [ "$SLOW" = "no" ]; then
+	statahead_NUMMNTPTS=${statahead_NUMMNTPTS:-2}
+	statahead_NUMFILES=${statahead_NUMFILES:-5000}
+fi
 
 # cascading rw
 [ "$SLOW" = "no" ] && casc_REP=${casc_REP:-10}

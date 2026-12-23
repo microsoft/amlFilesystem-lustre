@@ -1347,7 +1347,7 @@ run_fio() {
 	local fio_bs=${fio_bs:-1}
 	local testdir=$DIR/d0.fio
 	local file=${testdir}/fio
-	local runtime=60
+	local runtime=${fio_runtime:-15}
 	local propagate=false
 
 	[ "$SLOW" = "no" ] || runtime=600

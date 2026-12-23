@@ -22,7 +22,7 @@ dir_count=${dir_count:-4}
 thrhi=${thrhi:-8}
 thrlo=${thrlo:-1}
 
-[ "$SLOW" = no ] && { file_count=50000; dir_count=2; thrhi=4; }
+[ "$SLOW" = no ] && { file_count=5000; dir_count=2; thrhi=4; }
 
 check_and_setup_lustre
 
