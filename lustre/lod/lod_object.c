@@ -3966,6 +3966,81 @@ out:
 }
 
 /*
+ * A source with one data mirror and a PCC-RO foreign mirror, whether or not
+ * it is still cached, merges only its data mirror. Return the bytes the
+ * foreign component and its entry take in the source layout and set *pcc_idx
+ * to its entry, -EBUSY for any other mirrored source or, unless the merge is
+ * stale, a stale data mirror, or -EINVAL for a malformed one.
+ */
+static ssize_t lod_layout_merge_pcc_size(const struct lu_buf *mbuf,
+					 bool stale, int *pcc_idx)
+{
+	struct lov_comp_md_v1 *lcm = mbuf->lb_buf;
+	struct lov_comp_md_entry_v1 *lcme;
+	struct lov_foreign_md *foreign;
+	__u16 count = le16_to_cpu(lcm->lcm_entry_count);
+	__u16 data_id = 0;
+	__u16 pcc_id = 0;
+	ssize_t pcc_size = 0;
+	__u32 offset;
+	__u32 size;
+	int pcc = -1;
+	int i;
+
+	if (le16_to_cpu(lcm->lcm_mirror_count) != 1 || count < 2)
+		return -EBUSY;
+	if (le32_to_cpu(lcm->lcm_size) > mbuf->lb_len ||
+	    count > (mbuf->lb_len - sizeof(*lcm)) / sizeof(*lcme))
+		return -EINVAL;
+
+	for (i = 0; i < count; i++) {
+		lcme = &lcm->lcm_entries[i];
+		offset = le32_to_cpu(lcme->lcme_offset);
+		size = le32_to_cpu(lcme->lcme_size);
+		if (offset > mbuf->lb_len || size < sizeof(__u32) ||
+		    size > mbuf->lb_len - offset)
+			return -EINVAL;
+
+		foreign = mbuf->lb_buf + offset;
+		if (le32_to_cpu(foreign->lfm_magic) != LOV_MAGIC_FOREIGN) {
+			if (size < sizeof(struct lov_mds_md_v1))
+				return -EINVAL;
+			if (!stale &&
+			    le32_to_cpu(lcme->lcme_flags) & LCME_FL_STALE)
+				return -EBUSY;
+			continue;
+		}
+
+		if (size < sizeof(*foreign))
+			return -EINVAL;
+		if (le32_to_cpu(foreign->lfm_type) != LU_FOREIGN_TYPE_PCCRO ||
+		    pcc >= 0)
+			return -EBUSY;
+		pcc = i;
+		pcc_id = mirror_id_of(le32_to_cpu(lcme->lcme_id));
+		pcc_size = sizeof(*lcme) + size;
+	}
+	if (pcc < 0)
+		return -EBUSY;
+	if (le32_to_cpu(lcm->lcm_size) < sizeof(*lcm) + pcc_size)
+		return -EINVAL;
+
+	data_id = mirror_id_of(le32_to_cpu(
+			lcm->lcm_entries[pcc ? 0 : 1].lcme_id));
+	if (data_id == pcc_id)
+		return -EBUSY;
+	for (i = 0; i < count; i++) {
+		if (i != pcc &&
+		    mirror_id_of(le32_to_cpu(lcm->lcm_entries[i].lcme_id)) !=
+		    data_id)
+			return -EBUSY;
+	}
+
+	*pcc_idx = pcc;
+	return pcc_size;
+}
+
+/*
  * Merge layouts to form a mirrored file.
  */
 static int lod_declare_layout_merge(const struct lu_env *env,
@@ -3989,7 +4064,10 @@ static int lod_declare_layout_merge(const struct lu_env *env,
 	__u32 id = 0;
 	__u16 mirror_id = 0;
 	__u32 mirror_count;
-	int rc, i;
+	size_t excluded_size = 0;
+	int pcc_idx = -1;
+	int first_idx;
+	int rc, i, k;
 	bool merge_has_dom;
 
 	ENTRY;
@@ -4004,9 +4082,16 @@ static int lod_declare_layout_merge(const struct lu_env *env,
 
 	merge_entry_count = le16_to_cpu(merge_lcm->lcm_entry_count);
 
-	/* do not allow to merge two mirrored files */
-	if (le16_to_cpu(merge_lcm->lcm_mirror_count))
-		RETURN(-EBUSY);
+	/* do not allow to merge two mirrored files, but for a PCC mirror */
+	if (le16_to_cpu(merge_lcm->lcm_mirror_count)) {
+		ssize_t pcc_size = lod_layout_merge_pcc_size(mbuf, stale,
+							      &pcc_idx);
+
+		if (pcc_size < 0)
+			RETURN(pcc_size);
+		excluded_size = pcc_size;
+		merge_entry_count--;
+	}
 
 	/* verify the target buffer */
 	rc = lod_get_lov_ea(env, lo);
@@ -4041,7 +4126,8 @@ static int lod_declare_layout_merge(const struct lu_env *env,
 
 	/* size of new layout */
 	size = le32_to_cpu(cur_lcm->lcm_size) +
-	       le32_to_cpu(merge_lcm->lcm_size) - sizeof(*cur_lcm);
+	       le32_to_cpu(merge_lcm->lcm_size) - sizeof(*cur_lcm) -
+	       excluded_size;
 
 	memset(buf, 0, sizeof(*buf));
 	lu_buf_alloc(buf, size);
@@ -4082,23 +4168,27 @@ static int lod_declare_layout_merge(const struct lu_env *env,
 	mirror_id = mirror_id_of(id) + 1;
 
 	/* check if first entry in new layout is DOM */
+	first_idx = pcc_idx == 0 ? 1 : 0;
 	lmm = (struct lov_mds_md_v1 *)((char *)merge_lcm +
-					merge_lcm->lcm_entries[0].lcme_offset);
+		le32_to_cpu(merge_lcm->lcm_entries[first_idx].lcme_offset));
 	merge_has_dom = lov_pattern(le32_to_cpu(lmm->lmm_pattern)) &
 			LOV_PATTERN_MDT;
 
-	for (i = 0; i < merge_entry_count; i++) {
+	for (i = 0, k = 0; k < merge_entry_count; i++) {
 		struct lov_comp_md_entry_v1 *merge_lcme;
 
+		if (i == pcc_idx)
+			continue;
+
 		merge_lcme = &merge_lcm->lcm_entries[i];
-		lcme = &lcm->lcm_entries[cur_entry_count + i];
+		lcme = &lcm->lcm_entries[cur_entry_count + k];
 
 		*lcme = *merge_lcme;
 		lcme->lcme_offset = cpu_to_le32(offset);
-		if ((merge_has_dom && i == 0) || stale)
+		if ((merge_has_dom && k == 0) || stale)
 			lcme->lcme_flags |= cpu_to_le32(LCME_FL_STALE);
 
-		id = pflr_id(mirror_id, i + 1);
+		id = pflr_id(mirror_id, k + 1);
 		lcme->lcme_id = cpu_to_le32(id);
 
 		memcpy((char *)lcm + offset,
@@ -4106,6 +4196,7 @@ static int lod_declare_layout_merge(const struct lu_env *env,
 		       le32_to_cpu(lcme->lcme_size));
 
 		offset += le32_to_cpu(lcme->lcme_size);
+		k++;
 	}
 
 	/*

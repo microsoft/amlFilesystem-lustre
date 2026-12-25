@@ -1,0 +1,142 @@
+# ---
+# jira: LU-21622
+# keywords: [pcc, flr, mirror, extend, split]
+# modifies: [mount, tunables, hsm]
+# requires:
+#   mdtcount: 2
+#   ostcount: 2
+#   mds1_version: 2.17.90.1
+#   client_version: 2.17.90.1
+#   reason: merge of a PCC-RO source as a data mirror
+# subtests:
+#   156:
+#     summary: merge cached, written and reordered PCC-RO sources
+#     description: >
+#       Merge with "lfs mirror extend -f" a source cached by PCC-RO, one
+#       written after caching and one whose PCC mirror comes before its
+#       data mirror, and check that the PCC foreign mirror is dropped
+#       and the data is intact.  A source with two data mirrors is
+#       still refused with EBUSY.  LOD refused every cached source as
+#       mirrored.  Also split a data mirror of the merged file to another
+#       MDT (LU-14177).
+# ...
+
+test_156() {
+	local loopfile="$TMP/$tfile"
+	local mntpt="/mnt/pcc.$tdir"
+	local hsm_root="$mntpt/$tdir"
+	local root=$DIR/$tdir
+	local file=$root/file
+	local src=$root/src
+	local written=$root/written
+	local mirrored=$root/mirrored
+	local rev=$root/rev
+	local file2=$root/file2
+	local victim=$root/remote/victim
+	local ref="$TMP/$tfile.ref"
+	local expected
+	local actual
+	local f
+
+	$LCTL get_param -n mdc.*.connect_flags | grep -q pcc_ro ||
+		skip "Server does not support PCC-RO"
+
+	setup_loopdev $SINGLEAGT $loopfile $mntpt 100
+	do_facet $SINGLEAGT mkdir $hsm_root || error "(0) mkdir failed"
+	mkdir_on_mdt0 $root || error "(1) MDT0 directory failed"
+	stack_trap "do_facet $SINGLEAGT rm -rf $root $ref"
+	$LFS setdirstripe -i 1 $root/remote ||
+		error "(2) MDT1 directory failed"
+	do_facet $SINGLEAGT $LFS setstripe -c1 -i0 $file ||
+		error "(3) target setstripe failed"
+	do_facet $SINGLEAGT $LFS setstripe -c1 -i1 $src ||
+		error "(4) source setstripe failed"
+	do_facet $SINGLEAGT $LFS setstripe -c1 -i1 $written ||
+		error "(5) written source setstripe failed"
+	do_facet $SINGLEAGT $LFS mirror create -N2 -c1 $mirrored ||
+		error "(6) mirrored source create failed"
+	do_facet $SINGLEAGT $LFS setstripe -c1 -i0 $file2 ||
+		error "(6a) second target setstripe failed"
+	do_facet $SINGLEAGT $LFS setstripe -c1 -i1 $rev ||
+		error "(6b) reordered source setstripe failed"
+	do_facet $SINGLEAGT dd if=/dev/urandom of=$ref \
+		bs=1M count=1 status=none || error "(7) data write failed"
+	for f in $file $file2 $src $written $mirrored $rev; do
+		do_facet $SINGLEAGT cp $ref $f ||
+			error "(8) write $f failed"
+		do_facet $SINGLEAGT $LFS project -p 100 $f ||
+			error "(9) project ID of $f failed"
+	done
+	setup_pcc_mapping $SINGLEAGT \
+		"projid={100}\\ roid=$HSM_ARCHIVE_NUMBER\\ open_attach=1\\ pccro=1"
+	expected=$(do_facet $SINGLEAGT sha256sum $ref |
+		cut -d' ' -f1)
+	for f in $src $written $rev; do
+		actual=$(do_facet $SINGLEAGT sha256sum $f |
+			cut -d' ' -f1)
+		[[ $actual == "$expected" ]] ||
+			error "(10) $f data differs"
+		check_lpcc_state $f "readonly"
+	done
+
+	# a write clears PCC-RO but leaves the PCC foreign mirror
+	do_facet $SINGLEAGT dd if=$ref of=$written bs=1M conv=notrunc \
+		status=none || error "(11) written source rewrite failed"
+	check_lpcc_state $written "none"
+	actual=$(do_facet $SINGLEAGT $LFS getstripe -N $written)
+	(( actual == 2 )) ||
+		error "(12) written source has $actual mirrors, expected 2"
+
+	do_facet $SINGLEAGT $LFS mirror extend --no-verify -N -f $mirrored \
+		$file 2>&1 | grep -q "Device or resource busy" ||
+		error "(13) merge of a two data mirror source was not refused"
+	do_facet $SINGLEAGT test -e $mirrored ||
+		error "(14) refused merge removed the source file"
+	do_facet $SINGLEAGT $LFS mirror extend --no-verify \
+		-N -f $src $file || error "(15) cached source merge failed"
+	do_facet $SINGLEAGT test ! -e $src ||
+		error "(16) merge left the source file"
+	do_facet $SINGLEAGT $LFS mirror extend --no-verify \
+		-N -f $written $file || error "(17) written source merge failed"
+	do_facet $SINGLEAGT test ! -e $written ||
+		error "(18) merge left the written source file"
+	actual=$(do_facet $SINGLEAGT $LFS getstripe -N $file)
+	(( actual == 3 )) ||
+		error "(19) merged file has $actual mirrors, expected 3"
+	do_facet $SINGLEAGT $LFS mirror verify $file ||
+		error "(20) merged data mirrors differ"
+	actual=$(do_facet $SINGLEAGT sha256sum $file |
+		cut -d' ' -f1)
+	[[ $actual == "$expected" ]] ||
+		error "(21) merged file data differs"
+	check_lpcc_state $file "readonly"
+	do_facet $SINGLEAGT $LFS mirror split \
+		--mirror-id 1 -f $victim $file ||
+		error "(22) cached data mirror split failed"
+	actual=$(do_facet $SINGLEAGT sha256sum $victim |
+		cut -d' ' -f1)
+	[[ $actual == "$expected" ]] ||
+		error "(23) split victim data differs"
+	actual=$(do_facet $SINGLEAGT sha256sum $file |
+		cut -d' ' -f1)
+	[[ $actual == "$expected" ]] ||
+		error "(24) split source data differs"
+
+	# splitting the data mirror off a cached file leaves the PCC mirror
+	# ahead of the remaining data mirror
+	do_facet $SINGLEAGT $LFS mirror extend -N $rev ||
+		error "(25) extend of cached source failed"
+	do_facet $SINGLEAGT $LFS mirror split -d --mirror-id 1 $rev ||
+		error "(26) split of the first mirror failed"
+	do_facet $SINGLEAGT $LFS mirror extend --no-verify \
+		-N -f $rev $file2 || error "(27) reordered source merge failed"
+	do_facet $SINGLEAGT test ! -e $rev ||
+		error "(28) merge left the reordered source file"
+	actual=$(do_facet $SINGLEAGT $LFS getstripe -N $file2)
+	(( actual == 2 )) ||
+		error "(29) merged file has $actual mirrors, expected 2"
+	actual=$(do_facet $SINGLEAGT sha256sum $file2 |
+		cut -d' ' -f1)
+	[[ $actual == "$expected" ]] ||
+		error "(30) reordered source data differs"
+}
