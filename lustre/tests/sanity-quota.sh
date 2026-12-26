@@ -8602,6 +8602,7 @@ test_95b()
 {
 	local cmd="do_facet mgs $LCTL get_param -n "
 	local trusted
+	local admin
 	local projid
 	local act
 	local size
@@ -8614,6 +8615,14 @@ test_95b()
 		--property trusted --value 0"
 	stack_trap "do_facet mgs $LCTL nodemap_modify --name default \
 		--property trusted --value $trusted"
+
+	# MDS < 2.16.52.39 does not squash projid 0 with admin=1, which
+	# an earlier suite (e.g. sanity-hsm test_411) may leave set
+	admin=$($cmd nodemap.default.admin_nodemap)
+	do_facet mgs "$LCTL nodemap_modify --name default \
+		--property admin --value 0"
+	stack_trap "do_facet mgs $LCTL nodemap_modify --name default \
+		--property admin --value $admin"
 
 	projid=$($cmd nodemap.default.squash_projid)
 	do_facet mgs "$LCTL nodemap_modify --name default \
