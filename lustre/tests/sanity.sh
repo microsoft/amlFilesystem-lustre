@@ -8656,6 +8656,8 @@ run_test 51e "check file nlink limit"
 test_51f() {
 	# 100000 files open on the client, split over nproc processes
 	local max=100000
+	local minfiles=1000 # for each process
+	local kbfile=16 # client memory for each open file
 	local nproc=5
 	local ulimit_old=$(ulimit -n)
 	local spare=100 # number of spare fd's for scripts/libraries, etc.
@@ -8664,10 +8666,22 @@ test_51f() {
 	local rc=0
 	local state
 	local fds
+	local node
 	local pid
 	local i
 
 	[[ "$SLOW" == "yes" ]] && nproc=1
+	# an MDT or OST on the client node about doubles the memory used
+	for node in $(tgts_nodes | tr ',' ' '); do
+		[[ $node == "$HOSTNAME" ]] || local_node $node || continue
+		kbfile=32
+		break
+	done
+	local memmax=$(awk -v kb=$kbfile '/^MemAvailable:/ {
+		print int($2 / kb) }' /proc/meminfo)
+
+	(( memmax >= nproc * minfiles )) ||
+		skip "memory allows $memmax files, need $((nproc * minfiles))"
 	test_mkdir -c $MDSCOUNT $DIR/$tdir || error "cannot create striped dir"
 	# one directory per process, as creates and unlinks in a shared one
 	# serialize on the parent directory lock
@@ -8678,8 +8692,9 @@ test_51f() {
 	local mdt=$($LFS getstripe -m $DIR/$tdir)
 	local numfree=$($LFS df --mdt=$mdt --output=ifree $DIR/$tdir)
 
-	echo "MDT$mdt numfree=$numfree, max=$max, nproc=$nproc"
+	echo "MDT$mdt numfree=$numfree, memmax=$memmax, max=$max, nproc=$nproc"
 	[[ $numfree -gt $max ]] && numfree=$max || numfree=$((numfree * 7 / 8))
+	(( numfree <= memmax )) || numfree=$memmax
 	local count=$((numfree / nproc))
 	if (( count + spare > ulimit_old )); then
 		while ! ulimit -n $((count + spare)); do
