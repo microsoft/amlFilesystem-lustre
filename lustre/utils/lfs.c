@@ -3889,7 +3889,7 @@ static int mirror_split(const char *fname, __u32 id, const char *pool,
 	struct llapi_layout *layout;
 	char parent[PATH_MAX];
 	char victim[PATH_MAX];
-	int flags = O_CREAT | O_EXCL | O_LOV_DELAY_CREATE | O_NOFOLLOW;
+	int flags = O_RDWR | O_CREAT | O_EXCL | O_LOV_DELAY_CREATE | O_NOFOLLOW;
 	char *ptr;
 	struct ll_ioc_lease *data;
 	uint16_t mirror_count;
