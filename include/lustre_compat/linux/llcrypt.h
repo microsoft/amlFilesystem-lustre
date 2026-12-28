@@ -94,7 +94,7 @@ static inline void folio_bounce_private(struct folio *dst, s32 dstpg,
 					struct folio *src, s32 srcpg)
 {
 	s32 spg = srcpg > 0 ? srcpg : 0;
-	s32 dpg = dstpg > 0 ? srcpg : 0;
+	s32 dpg = dstpg > 0 ? dstpg : 0;
 
 	if (dpg) {
 		struct page *vmpg;
