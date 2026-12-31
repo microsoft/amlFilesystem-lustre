@@ -342,7 +342,7 @@ test_0d() { # LU-3397
 	imp_client_version=$(lustre_build_version client)
 	imp_val=$(version_code $imp_client_version)
 	(( "$exp_val" == "$imp_val" )) ||
-		error "exp version '$exp_client_version'($exp_val) != '$(imp_client_version)'($imp_val)"
+		error "exp version '$exp_client_version'($exp_val) != '$imp_client_version'($imp_val)"
 }
 run_test 0d "check export proc"
 

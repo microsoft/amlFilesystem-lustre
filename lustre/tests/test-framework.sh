@@ -845,6 +845,7 @@ export LINUX_VERSION_CODE=$(version_code ${LINUX_VERSION//\./ })
 # not the module version, though they are usually the same.
 #
 # Various commands and their output format for different Lustre versions:
+# lctl get_param version:	2.18.0_RC1
 # lctl get_param version:	2.9.55
 # lctl get_param version:	lustre: 2.8.53
 # lctl get_param version:	lustre: 2.6.52
@@ -871,8 +872,9 @@ lustre_build_version_node() {
 	local lver=$(grep -E -i "lustre: |version: " <<<"$ver" | head -n 1)
 	[ -n "$lver" ] && ver="$lver"
 
-	lver=$(sed -e 's/[^:]*: //' -e 's/^v//' -e 's/[ -].*//' <<<$ver |
-	       tr _ . | cut -d. -f1-4)
+	# "2.18.0_RC1" is 2.18.0 in the kernel and on the wire, not 2.18.0.1
+	lver=$(sed -e 's/[^:]*: //' -e 's/^v//' -e 's/[ -].*//' \
+		   -e 's/_RC.*//' <<<$ver | tr _ . | cut -d. -f1-4)
 
 	echo $lver
 }
